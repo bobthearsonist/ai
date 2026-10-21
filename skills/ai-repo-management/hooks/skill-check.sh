@@ -10,6 +10,8 @@
 # is not reliably detectable by path, so it stays a SessionStart reminder):
 #   *.code-workspace                        -> workspace-management
 #   .../ai/permissions/**/permissions.yaml  -> permissions-yaml
+#   .../ai/skills/**, ~/.claude/skills/**,
+#   ~/.copilot/skills/** (synced output)    -> ai-repo-management
 #
 # PreToolUse contract: print a JSON permissionDecision to stdout, exit 0.
 # (Exit 0 + no output = allow.)
@@ -18,10 +20,16 @@ input=$(cat)
 f=$(printf '%s' "$input" | jq -r '.tool_input.file_path // ""')
 sid=$(printf '%s' "$input" | jq -r '.session_id // "nosession"')
 
+# Windows tools pass backslash paths in any case; normalise them so the
+# forward-slash patterns below match.
+f=${f//\\//}
+shopt -s nocasematch
+
 skill=""
 case "$f" in
   *.code-workspace)                     skill="workspace-management" ;;
   */ai/permissions/*permissions.yaml)   skill="permissions-yaml" ;;
+  */ai/skills/*|*/.claude/skills/*|*/.copilot/skills/*) skill="ai-repo-management" ;;
 esac
 
 # No mapping -> allow silently.
