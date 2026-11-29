@@ -288,10 +288,11 @@ commands:
     # Entries tagged not-claude are NOT synced to Claude Code. There an ask rule
     # overrides auto mode's classifier and its working-directory scoping, so these
     # everyday commands would prompt on every use: temp-file deletes, copies, new
-    # directories, and Obsidian note writes through `obsidian eval`, which the
-    # note-taking skills run constantly. The classifier still blocks irreversible
-    # actions outside the project. Clients without such a check (OpenCode,
-    # Copilot, Kilo) keep the ask.
+    # directories and empty files, and Obsidian note writes through `obsidian
+    # eval`, which the note-taking skills run constantly. Give them no Claude rule
+    # rather than an allow: an allow rule skips the classifier, which still blocks
+    # irreversible actions outside the project. Clients without such a check
+    # (OpenCode, Copilot, Kilo) keep the ask.
     - "rm*"     # not-claude
     - "rmdir*"  # not-claude
     - "del*"
@@ -301,7 +302,7 @@ commands:
     - "cp*"     # not-claude
     - "copy*"
     - "mkdir*"  # not-claude
-    - "touch*"
+    - "touch*"  # not-claude
     - "chmod*"
     - "chown*"
     - "chgrp*"
