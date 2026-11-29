@@ -230,9 +230,15 @@ file_access:
     - "**/id_ed25519*"                 # SSH ED25519 keys
 
   # ---------------------------------------------------------------------------
-  # DENY - Never allow access (uncomment to hard-block)
+  # DENY - Never allow access
   # ---------------------------------------------------------------------------
-  # deny:
+  deny:
+    # Keeper Commander data dir. config.json normally only points at the session
+    # in the OS keychain, but Commander writes the whole session (device key,
+    # clone code) here in plain text when KEEPER_CONFIG_STORAGE=file is set or a
+    # keychain write fails.
+    - "{{HOME}}/.keeper/**"
+  # Candidates to hard-block:
   #   - "{{HOME}}/.password-store/**"  # Pass password manager
   #   - "{{HOME}}/.gnupg/private-keys-v1.d/**"
 
@@ -278,6 +284,28 @@ commands:
     - "dd*"
     - "fdisk*"
     - "diskpart*"
+    # --- Keeper Commander (Claude, OpenCode) ---
+    # A persistent login hands the whole vault to any process running as the user.
+    # These subcommands copy records out of the vault (sr, sf and ots are aliases)
+    # or wipe it. The leading * also catches wrappers such as bash -c, xargs, env
+    # and a full path, so a commit message or grep quoting one is blocked too.
+    - "*keeper export*"
+    - "*keeper delete-all*"
+    - "*keeper share-record*"
+    - "*keeper sr *"
+    - "*keeper share-folder*"
+    - "*keeper sf *"
+    - "*keeper one-time-share*"
+    - "*keeper ots *"
+    # Moves the session out of the keychain into plain-text ~/.keeper/config.json.
+    - "*KEEPER_CONFIG_STORAGE*"
+    # The keychain item holding the session (security, python -m keyring). Other
+    # keychain items stay readable for scripts that use them.
+    - "*KeeperCommander*"
+    - "security dump-keychain*"
+    # The data dir from the shell (cat, cp, tar); the Read deny covers file tools.
+    - "*/.keeper*"
+    - "* .keeper*"
 
   # ---------------------------------------------------------------------------
   # ASK - From OpenCode
@@ -356,6 +384,12 @@ commands:
     # --- Docker (compose config prints .env and env_file values in plain text) ---
     - "docker compose config*"
     - "docker-compose config*"
+    # --- Keeper Commander (Claude, OpenCode) ---
+    # Every call that mentions keeper prompts, search and ls included: in Claude
+    # Code ask beats allow, so read-only subcommands can't be carved out without
+    # listing every risky one. Matching anywhere catches full paths, bash -c,
+    # xargs and python subprocess calls that spell the binary name.
+    - "*keeper*"
 
   # ---------------------------------------------------------------------------
   # ALLOW - Union from all configs
