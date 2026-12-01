@@ -103,6 +103,9 @@ refresh_collection_ref() {
 # under `plugins:` in local.yaml also delivers. Clients that load plugins would
 # otherwise see them twice.
 plugin_delivered=()
+# Skill names local.yaml lists under plugins.<name>.delivers, checked once the
+# sync has created everything it will create.
+local_delivers=()
 
 plugin_configured() {
     [[ -n "$1" && -f "$LOCAL_CONFIG" ]] || return 1
@@ -170,6 +173,10 @@ build_view() {
 failed_skills=()
 finish() {
     echo "=== Views for clients that load plugins ==="
+    local name
+    for name in "${local_delivers[@]}"; do
+        [[ -e "skills/$name" || -L "skills/$name" ]]             || echo "  ⚠️  local.yaml delivers $name, but skills/$name does not exist — nothing to hide"
+    done
     build_view skills
     build_view agents
 
@@ -212,12 +219,21 @@ for ((i=0; i<count; i++)); do
 done
 
 # Skills a plugin listed in local.yaml also ships on this machine, named under
-# plugins.<name>.delivers. It hides entries this manifest registers, such as this
-# repo's internal skills, without naming a machine-specific plugin in shared files.
+# plugins.<name>.delivers as one name or a list. It hides any skills/ entry, such
+# as this repo's internal skills, without naming a machine-specific plugin in
+# shared files.
 if [[ -f "$LOCAL_CONFIG" ]]; then
     while IFS= read -r delivered; do
-        [[ -n "$delivered" ]] && plugin_delivered+=("skills/$delivered")
-    done < <(yq e '.plugins // {} | .[] | .delivers // [] | .[]' "$LOCAL_CONFIG")
+        delivered="${delivered%/}"
+        if [[ -z "$delivered" ]]; then
+            continue
+        elif [[ "$delivered" == */* || "$delivered" == "." || "$delivered" == ".." ]]; then
+            echo "  ⚠️  local.yaml delivers '$delivered', which is not a skill name — skipping"
+        else
+            plugin_delivered+=("skills/$delivered")
+            local_delivers+=("$delivered")
+        fi
+    done < <(yq e '.plugins // {} | .[] | .delivers // [] | (select(tag == "!!str"), (select(tag == "!!seq") | .[]))' "$LOCAL_CONFIG")
 fi
 
 # === Sync collections from local.yaml ===
