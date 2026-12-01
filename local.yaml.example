@@ -142,7 +142,7 @@ plugins:
     mode: dev                     # dev | published
     path: my-plugin               # working copy, relative to dev_marketplace.root
     marketplace: my-marketplace   # where the published copy comes from
-    delivers: [my-skill]          # optional: skills/ entries this plugin also ships on this machine
+    delivers: [my-skill]          # optional: bare skill names this plugin also ships on this machine
   # A third-party plugin you only install published.
   # obsidian:
   #   mode: published
