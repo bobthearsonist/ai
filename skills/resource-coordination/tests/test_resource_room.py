@@ -587,7 +587,8 @@ class CoordinatorCliTests(unittest.TestCase):
             "    raise SystemExit(2)\n"
             "active = pathlib.Path(target['config']['world']).exists()\n"
             "print(json.dumps({'status': 'running' if active else 'stopped', 'ready': active,\n"
-            "                  'state': {'launchId': 'adopted'} if active and request['action'] == 'InspectAdopt' else {},\n"
+            "                  'state': ({'launchId': 'adopted'} if request['action'] == 'InspectAdopt' else {})\n"
+            "                           if active else {'inventory': 'stopped'},\n"
             "                  'blockers': []}))\n",
             encoding="utf-8",
         )
@@ -654,6 +655,20 @@ class CoordinatorCliTests(unittest.TestCase):
         self.assertEqual([item["state"] for item in state["targets"]], [{}, {}])
         self.assertFalse(state["runtime"]["owned"])
         self.assertIsNone(state["runtime"]["targetId"])
+        self.assertEqual(state["operation"]["status"], "faulted")
+        self.assertNotIn("adoptCandidate", state["operation"])
+        self.assertFalse(any("adoptCandidate" in item for item in state.get("history", [])))
+
+    def test_stopped_adopt_inspection_is_recorded_like_inspect(self):
+        target, world, log, _ = self.faulted_adopt_scenario()
+        world.unlink()
+        process, failure = self.adopt(target)
+        self.assertNotEqual(process.returncode, 0, failure)
+        self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"InspectAdopt"})
+        state = self.action("inspect")["data"]["state"]
+        self.assertEqual(state["targets"][0]["state"], {"inventory": "stopped"})
+        self.assertFalse(state["runtime"]["owned"])
+        self.assertNotIn("adoptCandidate", state["operation"] or {})
 
     def test_concurrent_processes_cannot_both_claim_exclusively(self):
         processes = []

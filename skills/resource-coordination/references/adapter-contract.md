@@ -66,7 +66,8 @@ with `confirm: "EXPAND_STOPPED"`. That request keeps the same target ID, preserv
 every existing identity/mode tuple unchanged, and adds at least one new tuple. Without
 that confirmation the action cannot silently move, drop or add physical resources.
 
-Normal lifecycle actions called by the core are **Inspect**, **Start**, **Stop**. A domain
+Normal lifecycle actions called by the core are **Inspect**, **Start**, **Stop**, and
+**InspectAdopt** during explicit adoption. A domain
 adapter may separately expose **Resolve** for its consumer to produce a descriptor;
 the coordinator never invokes Resolve.
 
@@ -83,8 +84,11 @@ Explicit adoption during `recover mode:"adopt"` uses **InspectAdopt**. The reque
 the same envelope as Inspect with `"action":"InspectAdopt"`, sent only for the target
 being adopted; every other target receives plain Inspect. An adapter reports an
 externally started scope as running only for `InspectAdopt`; plain Inspect of such a
-scope must stay `unknown`. The core stores an InspectAdopt result as an operation
-candidate and writes target state only after adoption succeeds. An adapter that does
+scope must stay `unknown`. Like Inspect, InspectAdopt is read-only and must never
+Start or Stop anything. The core holds a running or unknown InspectAdopt result as an
+operation candidate, writes target state only after adoption succeeds, and discards
+the candidate when the recover faults; a stopped result is recorded like Inspect. An
+adapter that does
 not implement InspectAdopt must exit nonzero: the recover then faults and grants no
 ownership. There is no fallback to plain Inspect.
 
@@ -103,7 +107,7 @@ coordinator appends that line, truncated, to the persisted fault message.
 
 ## Required behavior
 
-- **Inspect** must be read-only and inventory the real world, not merely echo
+- **Inspect** and **InspectAdopt** must be read-only and inventory the real world, not merely echo
   recorded health. Detect unowned live resources, unknown identities, unexpected
   listeners and overlapping deployment ownership within the domain. Report
   `unknown` or blockers instead of inferring stopped from an absent record.
