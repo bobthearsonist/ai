@@ -85,7 +85,8 @@ are stopped. Pending activation still requires fresh inventory of all targets.
 
 For `adopt`, the adopted target is inspected with `InspectAdopt` and all other targets
 with `Inspect`. The adopt candidate state is held on the operation and written to the
-target only when recovery succeeds; a faulted recover discards it. An adapter lacking
+target only when recovery succeeds. A faulted recover discards it, and so does the next
+recover of an operation whose process died first. An adapter lacking
 `InspectAdopt` exits nonzero, so
 recovery faults, grants no ownership and leaves target state unchanged.
 
