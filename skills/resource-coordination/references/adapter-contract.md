@@ -82,16 +82,24 @@ inspection leaves the coordinator ledger unchanged.
 
 Explicit adoption during `recover mode:"adopt"` uses **InspectAdopt**. The request is
 the same envelope as Inspect with `"action":"InspectAdopt"`, sent only for the target
-being adopted; every other target receives plain Inspect. An adapter reports an
-externally started scope as running only for `InspectAdopt`; plain Inspect of such a
-scope must stay `unknown`. Like Inspect, InspectAdopt is read-only and must never
-Start or Stop anything. The core holds a running or unknown InspectAdopt result as an
-operation candidate, writes target state only after adoption succeeds, and discards
-the candidate when that recover faults or is later reconciled; a stopped result is
-recorded like Inspect. An
-adapter that does
-not implement InspectAdopt must exit nonzero: the recover then faults and grants no
-ownership. There is no fallback to plain Inspect.
+being adopted; every other target receives plain Inspect. Like Inspect, InspectAdopt
+is read-only and must never Start or Stop anything. Only InspectAdopt may return state
+that records an externally started scope as owned, and only for a scope the adapter
+can verify completely. Plain Inspect never returns such state for a scope the target's
+state does not already record: it reports an external start as `running` without it,
+or as `unknown`, and the core blocks either for a target it is not adopting.
+
+The core holds a running or unknown InspectAdopt result as an operation candidate and
+writes it to the target's state only when the recover succeeds. It drops the
+candidate when that recover completes, faults, or is later reconciled. A stopped
+result is recorded like Inspect. Once adopted, the scope is owned like a launched one:
+later Inspect and Stop calls receive that state, so Inspect must recognise the scope
+from it and Stop must act on exactly that scope.
+
+An adapter that rejects InspectAdopt as an action it does not implement makes the
+recover fault and grant no ownership; there is no fallback to plain Inspect. An older
+adapter that answers every action as Inspect, against the rule below, keeps the
+previous behaviour, in which adoption trusts its plain Inspect result.
 
 Return exactly one JSON object:
 
@@ -108,6 +116,9 @@ coordinator appends that line, truncated, to the persisted fault message.
 
 ## Required behavior
 
+- Reject any action you do not implement with a nonzero exit. Never answer an
+  unknown action as if it were Inspect; the core relies on that rejection when it
+  adds actions.
 - **Inspect** and **InspectAdopt** must be read-only and inventory the real world, not merely echo
   recorded health. Detect unowned live resources, unknown identities, unexpected
   listeners and overlapping deployment ownership within the domain. Report
