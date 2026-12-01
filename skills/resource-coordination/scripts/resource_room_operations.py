@@ -1038,6 +1038,8 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
             if start["adopt"]:
                 target = get_target(state, start["adopt"])
                 candidate = state["operation"].get("adoptCandidate")
+                # Inventory already required a running adopt result, so the CLI cannot reach
+                # this; it stays so nothing but this recover's own inspection is ever applied.
                 if not candidate or candidate["targetId"].casefold() != target["id"].casefold():
                     fail("Inventory", f"No adoption inspection recorded for {target['id']}.", 5)
                 target["state"] = candidate["state"]
