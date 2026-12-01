@@ -85,10 +85,10 @@ are stopped. Pending activation still requires fresh inventory of all targets.
 
 For `adopt`, the adopted target is inspected with `InspectAdopt` and all other targets
 with `Inspect`. The adopt candidate state is held on the operation and written to the
-target only when recovery succeeds. A faulted recover discards it, and so does the next
-recover of an operation whose process died first. An adapter lacking
-`InspectAdopt` exits nonzero, so
-recovery faults, grants no ownership and leaves target state unchanged.
+target only when recovery succeeds, then dropped. A faulted recover discards it, and so
+does the next recover of an operation whose process died first. An adapter that rejects
+`InspectAdopt` as an unknown action makes recovery fault, grant no ownership and leave
+target state unchanged.
 
 Recovery never invokes Start. The inventory-based modes persist every adapter
 result and use a **new** operation token/generation for their own work. A failed recovery retains ownership;
