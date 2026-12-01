@@ -1056,6 +1056,8 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
             runtime["generation"] += 1
             state["boot"] = store.boot
             state["operation"]["ownedTargets"] = [start["adopt"]] if start["adopt"] else []
+            # The candidate now lives on the target; history keeps no second copy.
+            state["operation"].pop("adoptCandidate", None)
             _complete(state, token)
             return {"runtime": runtime, "recovered": True}
 
