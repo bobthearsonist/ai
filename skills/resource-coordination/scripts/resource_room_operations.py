@@ -146,6 +146,7 @@ def _fault(store: RoomStore, token: dict[str, Any], error: BaseException) -> Non
         _assert_operation(state, token)
         state["operation"]["status"] = "faulted"
         state["operation"]["error"] = str(error)
+        state["operation"].pop("adoptCandidate", None)
         state["runtime"]["status"] = "faulted"
         add_event(state, "faulted", token["owner"], str(error))
 
@@ -236,9 +237,10 @@ def _operation_adapter(store: RoomStore, token: dict[str, Any], target_id: str, 
     def persist(state: dict[str, Any]) -> None:
         _assert_operation(state, token)
         current = get_target(state, target_id)
-        if action == "InspectAdopt":
+        if action == "InspectAdopt" and result["status"] != "stopped":
             # Held on the operation until recovery succeeds so a failed adopt
-            # never leaves ownership-shaped state on the target.
+            # never leaves ownership-shaped state on the target. A stopped
+            # result has nothing to adopt and is recorded like Inspect.
             state["operation"]["adoptCandidate"] = {"targetId": target_id, "state": result["state"]}
         else:
             current["state"] = result["state"]
@@ -254,7 +256,7 @@ def _operation_adapter(store: RoomStore, token: dict[str, Any], target_id: str, 
             attempt["status"] = result["status"]
             if result["status"] in ("running", "unknown") and result["state"] and target_id not in operation["ownedTargets"]:
                 operation["ownedTargets"].append(target_id)
-        if action == "Inspect" and result["status"] == "stopped":
+        if action in ("Inspect", "InspectAdopt") and result["status"] == "stopped":
             operation["ownedTargets"] = [item for item in operation["ownedTargets"] if item != target_id]
             if state["runtime"]["targetId"] == target_id:
                 state["runtime"]["owned"] = False
