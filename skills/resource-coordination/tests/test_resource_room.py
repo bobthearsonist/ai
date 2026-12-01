@@ -633,6 +633,58 @@ class CoordinatorCliTests(unittest.TestCase):
         state = self.action("inspect")["data"]["state"]
         self.assertEqual(state["targets"][0]["state"], {"launchId": "adopted"})
         self.assertTrue(state["runtime"]["owned"])
+        self.assertFalse(any("adoptCandidate" in item for item in state["history"]))
+
+    def rewrite_state(self, change):
+        # Stands in for state another coordinator process left behind; a fresh digest
+        # keeps it loadable so validation and recovery see exactly that state.
+        scripts = str(ROOT / "scripts")
+        sys.path.insert(0, scripts)
+        try:
+            import resource_room
+        finally:
+            sys.path.remove(scripts)
+        path = self.root / "state.json"
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        change(envelope["data"])
+        envelope["sha256"] = resource_room.digest(resource_room.compact_json(envelope["data"]))
+        path.write_text(resource_room.compact_json(envelope), encoding="utf-8")
+
+    def test_dead_recover_candidate_is_dropped_not_applied(self):
+        target, _, _, _ = self.faulted_adopt_scenario()
+        bystander = self.root.parent / "bystander-world.json"
+        bystander.write_text("active", encoding="utf-8")
+        process, failure = self.adopt(target)
+        self.assertEqual(failure["code"], "Inventory")
+
+        def died_after_inspection(state):
+            state["operation"]["status"] = "running"
+            state["operation"]["adoptCandidate"] = {"targetId": "adoptee", "state": {"launchId": "forged"}}
+
+        self.rewrite_state(died_after_inspection)
+        bystander.unlink()
+        process, envelope = self.adopt(target)
+        self.assertEqual(process.returncode, 0, envelope)
+        state = self.action("inspect")["data"]["state"]
+        self.assertEqual(state["targets"][0]["state"], {"launchId": "adopted"})
+        self.assertFalse(any("adoptCandidate" in item for item in state["history"]))
+
+    def test_candidate_outside_its_recover_is_rejected(self):
+        self.faulted_adopt_scenario()
+        snapshot = (self.root / "state.json").read_text(encoding="utf-8")
+        cases = {
+            "faulted activate": lambda state: state["operation"].__setitem__(
+                "adoptCandidate", {"targetId": "adoptee", "state": {}}),
+            "other target": lambda state: (
+                state["operation"].update(kind="recover", status="running", requestedTarget="adoptee"),
+                state["operation"].__setitem__("adoptCandidate", {"targetId": "bystander", "state": {}})),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                (self.root / "state.json").write_text(snapshot, encoding="utf-8")
+                self.rewrite_state(change)
+                process, failure = self.invoke("inspect", {}, check=False)
+                self.assertEqual((process.returncode, failure["code"]), (5, "State"))
 
     def test_adapter_without_inspect_adopt_fails_closed(self):
         target, world, _, _ = self.faulted_adopt_scenario(rejects_adopt=True)
