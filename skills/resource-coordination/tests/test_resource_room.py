@@ -650,7 +650,7 @@ class CoordinatorCliTests(unittest.TestCase):
         envelope["sha256"] = resource_room.digest(resource_room.compact_json(envelope["data"]))
         path.write_text(resource_room.compact_json(envelope), encoding="utf-8")
 
-    def test_dead_recover_candidate_is_dropped_not_applied(self):
+    def test_dead_adopt_recover_candidate_is_dropped_from_history(self):
         target, _, _, _ = self.faulted_adopt_scenario()
         bystander = self.root.parent / "bystander-world.json"
         bystander.write_text("active", encoding="utf-8")
@@ -666,18 +666,28 @@ class CoordinatorCliTests(unittest.TestCase):
         process, envelope = self.adopt(target)
         self.assertEqual(process.returncode, 0, envelope)
         state = self.action("inspect")["data"]["state"]
+        # The new recover inspects afresh; the dead one's forged state must not carry over.
         self.assertEqual(state["targets"][0]["state"], {"launchId": "adopted"})
         self.assertFalse(any("adoptCandidate" in item for item in state["history"]))
 
-    def test_candidate_outside_its_recover_is_rejected(self):
+    def test_adopt_candidate_outside_its_recover_is_rejected(self):
         self.faulted_adopt_scenario()
         snapshot = (self.root / "state.json").read_text(encoding="utf-8")
+
+        def placed(kind, status, requested, candidate):
+            def change(state):
+                state["operation"].update(kind=kind, status=status, requestedTarget=requested)
+                state["operation"]["adoptCandidate"] = candidate
+            return change
+
+        adoptee = {"targetId": "adoptee", "state": {}}
         cases = {
-            "faulted activate": lambda state: state["operation"].__setitem__(
-                "adoptCandidate", {"targetId": "adoptee", "state": {}}),
-            "other target": lambda state: (
-                state["operation"].update(kind="recover", status="running", requestedTarget="adoptee"),
-                state["operation"].__setitem__("adoptCandidate", {"targetId": "bystander", "state": {}})),
+            "faulted activate": lambda state: state["operation"].__setitem__("adoptCandidate", adoptee),
+            "other target": placed("recover", "running", "adoptee", {"targetId": "bystander", "state": {}}),
+            "faulted recover": placed("recover", "faulted", "adoptee", adoptee),
+            "running activate of the target": placed("activate", "running", "adoptee", adoptee),
+            "state not an object": placed("recover", "running", "adoptee", {"targetId": "adoptee", "state": []}),
+            "unregistered target": placed("recover", "running", "ghost", {"targetId": "ghost", "state": {}}),
         }
         for label, change in cases.items():
             with self.subTest(label):
@@ -715,7 +725,7 @@ class CoordinatorCliTests(unittest.TestCase):
         target, world, log, _ = self.faulted_adopt_scenario()
         world.unlink()
         process, failure = self.adopt(target)
-        self.assertNotEqual(process.returncode, 0, failure)
+        self.assertEqual((process.returncode, failure["code"]), (5, "Inventory"), failure)
         self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"InspectAdopt"})
         state = self.action("inspect")["data"]["state"]
         self.assertEqual(state["targets"][0]["state"], {"inventory": "stopped"})
@@ -730,11 +740,12 @@ class CoordinatorCliTests(unittest.TestCase):
         self.assertEqual((runtime["targetId"], runtime["owned"]), (target["id"], True))
         world.unlink()
         log.write_text("", encoding="utf-8")
-        self.action("recover", {
+        process, failure = self.action("recover", {
             "confirm": "RECONCILE", "mode": "adopt", "targetId": target["id"],
             "fingerprint": target["fingerprint"], "descriptorGeneration": target["generation"],
             "runtimeGeneration": runtime["generation"],
         }, session=self.first, check=False)
+        self.assertEqual((process.returncode, failure["code"]), (5, "Inventory"), failure)
         self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"InspectAdopt"})
         self.assertFalse(self.action("inspect")["data"]["state"]["runtime"]["owned"])
 
