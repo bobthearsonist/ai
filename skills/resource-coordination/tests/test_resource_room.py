@@ -670,6 +670,22 @@ class CoordinatorCliTests(unittest.TestCase):
         self.assertFalse(state["runtime"]["owned"])
         self.assertNotIn("adoptCandidate", state["operation"] or {})
 
+    def test_stopped_adopt_inspection_releases_ownership(self):
+        target, world, log, _ = self.faulted_adopt_scenario()
+        process, envelope = self.adopt(target)
+        self.assertEqual(process.returncode, 0, envelope)
+        runtime = self.action("inspect")["data"]["state"]["runtime"]
+        self.assertEqual((runtime["targetId"], runtime["owned"]), (target["id"], True))
+        world.unlink()
+        log.write_text("", encoding="utf-8")
+        self.action("recover", {
+            "confirm": "RECONCILE", "mode": "adopt", "targetId": target["id"],
+            "fingerprint": target["fingerprint"], "descriptorGeneration": target["generation"],
+            "runtimeGeneration": runtime["generation"],
+        }, session=self.first, check=False)
+        self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"InspectAdopt"})
+        self.assertFalse(self.action("inspect")["data"]["state"]["runtime"]["owned"])
+
     def test_concurrent_processes_cannot_both_claim_exclusively(self):
         processes = []
         try:
