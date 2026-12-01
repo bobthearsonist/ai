@@ -83,6 +83,9 @@ listed under `plugins:` on this machine:
 - a `local.yaml` collection with `plugin: <name>`, for all its skills and agents
 - a single object-form collection item with `plugin: <name>`, for just that item
 - an `external-skills.yaml` entry with `plugin: <name>`
+- a skill named in `local.yaml` under `plugins.<name>.delivers`, for a skill the
+  plugin also ships on this machine, such as one of this repo's internal skills,
+  without naming that plugin in shared files
 
 A machine that does not configure the plugin keeps those items in the views.
 

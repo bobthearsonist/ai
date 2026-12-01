@@ -211,6 +211,15 @@ for ((i=0; i<count; i++)); do
     fi
 done
 
+# Skills a plugin listed in local.yaml also ships on this machine, named under
+# plugins.<name>.delivers. It hides entries this manifest registers, such as this
+# repo's internal skills, without naming a machine-specific plugin in shared files.
+if [[ -f "$LOCAL_CONFIG" ]]; then
+    while IFS= read -r delivered; do
+        [[ -n "$delivered" ]] && plugin_delivered+=("skills/$delivered")
+    done < <(yq e '.plugins // {} | .[] | .delivers // [] | .[]' "$LOCAL_CONFIG")
+fi
+
 # === Sync collections from local.yaml ===
 if [ ! -f "$LOCAL_CONFIG" ]; then
     echo "No local.yaml found, skipping collections."
