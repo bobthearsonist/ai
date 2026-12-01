@@ -573,6 +573,88 @@ class CoordinatorCliTests(unittest.TestCase):
         self.assertEqual((process.returncode, failure["code"]), (5, "Inventory"))
         self.assertEqual(world.read_text(encoding="utf-8"), "active")
 
+    def register_adopt_target(self, target_id, identity, *, rejects_adopt=False):
+        world = self.root.parent / f"{target_id}-world.json"
+        log = self.root.parent / f"{target_id}-actions.log"
+        adapter = self.root.parent / f"{target_id}_adapter.py"
+        adapter.write_text(
+            "import json, pathlib, sys\n"
+            "request = json.load(sys.stdin)\n"
+            "target = request['target']\n"
+            "with open(target['config']['log'], 'a', encoding='utf-8') as log:\n"
+            "    log.write(request['action'] + '\\n')\n"
+            "if request['action'] == 'InspectAdopt' and target['config']['rejectsAdopt']:\n"
+            "    raise SystemExit(2)\n"
+            "active = pathlib.Path(target['config']['world']).exists()\n"
+            "print(json.dumps({'status': 'running' if active else 'stopped', 'ready': active,\n"
+            "                  'state': {'launchId': 'adopted'} if active and request['action'] == 'InspectAdopt' else {},\n"
+            "                  'blockers': []}))\n",
+            encoding="utf-8",
+        )
+        self.action("register-adapter", {
+            "name": target_id, "path": str(adapter),
+            "sha256": hashlib.sha256(adapter.read_bytes()).hexdigest().upper(),
+        }, session=self.first)
+        target = self.action("register-target", {"target": {
+            "id": target_id, "fingerprint": "target-v1", "adapter": target_id,
+            "resources": [self.resource(identity, mode="shared")],
+            "config": {"world": str(world), "log": str(log), "rejectsAdopt": rejects_adopt},
+            "state": {},
+        }}, session=self.first)["data"]
+        return target, world, log
+
+    def faulted_adopt_scenario(self, *, rejects_adopt=False):
+        target, world, log = self.register_adopt_target("adoptee", "runtime:adoptee", rejects_adopt=rejects_adopt)
+        other, _, other_log = self.register_adopt_target("bystander", "runtime:bystander")
+        world.write_text("active", encoding="utf-8")
+        queued = self.queue(other)
+        # The externally running target makes activation fault, leaving a recoverable operation.
+        process, failure = self.action("activate", {"requestId": queued["id"]}, session=self.first, check=False)
+        self.assertEqual((process.returncode, failure["code"]), (5, "Inventory"), failure)
+        log.write_text("", encoding="utf-8")
+        other_log.write_text("", encoding="utf-8")
+        return target, world, log, other_log
+
+    def adopt(self, target):
+        operation = self.action("inspect")["data"]["state"]["operation"]
+        return self.action("recover", {
+            "confirm": "RECONCILE", "mode": "adopt", "targetId": target["id"],
+            "fingerprint": target["fingerprint"], "descriptorGeneration": target["generation"],
+            "operationId": operation["id"], "operationGeneration": operation["generation"],
+        }, session=self.first, check=False)
+
+    def test_adopt_sends_inspect_adopt_only_to_the_adopted_target(self):
+        target, _, log, other_log = self.faulted_adopt_scenario()
+        process, envelope = self.adopt(target)
+        self.assertEqual(process.returncode, 0, envelope)
+        self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"InspectAdopt"})
+        self.assertEqual(set(other_log.read_text(encoding="utf-8").split()), {"Inspect"})
+        state = self.action("inspect")["data"]["state"]
+        self.assertEqual(state["targets"][0]["state"], {"launchId": "adopted"})
+        self.assertTrue(state["runtime"]["owned"])
+
+    def test_adapter_without_inspect_adopt_fails_closed(self):
+        target, world, _, _ = self.faulted_adopt_scenario(rejects_adopt=True)
+        process, failure = self.adopt(target)
+        self.assertEqual((process.returncode, failure["code"]), (5, "Adapter"))
+        state = self.action("inspect")["data"]["state"]
+        self.assertEqual(state["targets"][0]["state"], {})
+        self.assertFalse(state["runtime"]["owned"])
+        self.assertEqual(state["operation"]["status"], "faulted")
+        self.assertTrue(world.exists())
+
+    def test_failed_adopt_persists_no_candidate_state(self):
+        target, world, _, _ = self.faulted_adopt_scenario()
+        # A second running target fails the inventory after the adopt inspection succeeded.
+        second_world = self.root.parent / "bystander-world.json"
+        second_world.write_text("active", encoding="utf-8")
+        process, failure = self.adopt(target)
+        self.assertEqual((process.returncode, failure["code"]), (5, "Inventory"))
+        state = self.action("inspect")["data"]["state"]
+        self.assertEqual([item["state"] for item in state["targets"]], [{}, {}])
+        self.assertFalse(state["runtime"]["owned"])
+        self.assertIsNone(state["runtime"]["targetId"])
+
     def test_concurrent_processes_cannot_both_claim_exclusively(self):
         processes = []
         try:
