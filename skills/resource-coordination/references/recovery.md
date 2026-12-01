@@ -83,6 +83,11 @@ and records the barrier association for any subsequent recovery attempt.
 It does not invoke adapters, fix or replace their pins, or prove native resources
 are stopped. Pending activation still requires fresh inventory of all targets.
 
+For `adopt`, the adopted target is inspected with `InspectAdopt` and all other targets
+with `Inspect`. The adopt candidate state is held on the operation and written to the
+target only when recovery succeeds. An adapter lacking `InspectAdopt` exits nonzero, so
+recovery faults, grants no ownership and leaves target state unchanged.
+
 Recovery never invokes Start. The inventory-based modes persist every adapter
 result and use a **new** operation token/generation for their own work. A failed recovery retains ownership;
 inspect again to obtain its new ID/generation for the next recovery attempt.

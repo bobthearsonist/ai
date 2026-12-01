@@ -73,6 +73,10 @@ to "it" or descriptor-only shorthand.
    Retire rebuilt descriptors only through verified stopped `supersede-target`.
    An incomplete stopped legacy descriptor may be widened only with
    `confirm: "EXPAND_STOPPED"`, which is additive-only and same-ID.
+   A single-call `activate` or `park` can run as long as the adapter's command budget
+   plus its settle time. If your client time-limits foreground commands, run these
+   calls in the background, keep the session until they return, and treat an
+   interrupted call as an unknown state to recover; never retry blindly.
 7. On uncertainty, stop. Read ownership and follow explicit recovery; never steal
    by age, delete locks/state, kill by process name, or start another target after
    an incomplete stop/start.

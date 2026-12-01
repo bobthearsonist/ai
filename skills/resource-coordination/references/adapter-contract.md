@@ -79,6 +79,15 @@ scope as stopped with no blockers or unresolved ownership. This action is
 read-only and must never Start, Stop, adopt, or edit the old pin. A failed
 inspection leaves the coordinator ledger unchanged.
 
+Explicit adoption during `recover mode:"adopt"` uses **InspectAdopt**. The request is
+the same envelope as Inspect with `"action":"InspectAdopt"`, sent only for the target
+being adopted; every other target receives plain Inspect. An adapter reports an
+externally started scope as running only for `InspectAdopt`; plain Inspect of such a
+scope must stay `unknown`. The core stores an InspectAdopt result as an operation
+candidate and writes target state only after adoption succeeds. An adapter that does
+not implement InspectAdopt must exit nonzero: the recover then faults and grants no
+ownership. There is no fallback to plain Inspect.
+
 Return exactly one JSON object:
 
 ```json

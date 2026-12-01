@@ -236,7 +236,12 @@ def _operation_adapter(store: RoomStore, token: dict[str, Any], target_id: str, 
     def persist(state: dict[str, Any]) -> None:
         _assert_operation(state, token)
         current = get_target(state, target_id)
-        current["state"] = result["state"]
+        if action == "InspectAdopt":
+            # Held on the operation until recovery succeeds so a failed adopt
+            # never leaves ownership-shaped state on the target.
+            state["operation"]["adoptCandidate"] = {"targetId": target_id, "state": result["state"]}
+        else:
+            current["state"] = result["state"]
         current["lastInspection"] = {
             "action": action, "status": result["status"], "ready": result["ready"],
             "blockers": result["blockers"], "at": now(),
@@ -259,9 +264,13 @@ def _operation_adapter(store: RoomStore, token: dict[str, Any], target_id: str, 
     return result
 
 
-def _inventory(store: RoomStore, token: dict[str, Any]) -> list[dict[str, Any]]:
+def _inventory(store: RoomStore, token: dict[str, Any], adopt: str = "") -> list[dict[str, Any]]:
     ids = _transaction(store, lambda state: (_assert_operation(state, token), [item["id"] for item in state["targets"]])[1], read_only=True)
-    return [{"id": ident, "result": _operation_adapter(store, token, ident, "Inspect")} for ident in ids]
+    return [
+        {"id": ident, "result": _operation_adapter(
+            store, token, ident, "InspectAdopt" if adopt and ident.casefold() == adopt.casefold() else "Inspect")}
+        for ident in ids
+    ]
 
 
 def _assert_inventory(
@@ -991,7 +1000,7 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
         if mode == "release-unstarted-run":
             return start
         token = start["token"]
-        inventory = _inventory(store, token)
+        inventory = _inventory(store, token, start["adopt"])
         _pending_descriptor_stopped(store, token)
         if mode == "stop-owned":
             for entry in inventory:
@@ -1002,7 +1011,7 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
             for entry in inventory:
                 if entry["result"]["status"] != "stopped":
                     _mutation_and_inspect(store, token, entry["id"], "Stop")
-            inventory = _inventory(store, token)
+            inventory = _inventory(store, token, start["adopt"])
         expected = start["adopt"] or None
         _assert_inventory(inventory, expected)
 
@@ -1023,6 +1032,10 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
             state["claims"] = [claim for claim in state["claims"] if claim["kind"] != "runtime"]
             if start["adopt"]:
                 target = get_target(state, start["adopt"])
+                candidate = state["operation"].get("adoptCandidate")
+                if not candidate or candidate["targetId"].casefold() != target["id"].casefold():
+                    fail("Inventory", f"No adoption inspection recorded for {target['id']}.", 5)
+                target["state"] = candidate["state"]
                 runtime.update(
                     targetId=target["id"], fingerprint=target["fingerprint"],
                     descriptorGeneration=target["generation"], status="running",

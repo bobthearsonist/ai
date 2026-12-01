@@ -117,7 +117,7 @@ arrays even when empty/singleton.
 | `park` | `runtimeGeneration`; current turn token when prepared | A successful current runtime participant, zero users; prepared turn owner only while reserved; fresh lease and verified stop |
 | `run` | `roomId`, absolute `scriptPath`, `sha256`, `parameters:{}`, `effects`, `resources`; optional frozen `barrierGeneration`, `candidate`; current turn token when prepared | One heavy operation; atomic claims; details below |
 | `leave` | none | Finish owned claims/uses/turns/requests/operations/cohorts; may leave while another successful participant remains; last participant automatically parks |
-| `recover` | `confirm:"RECONCILE"`, `mode`, expected operation/runtime identity; mode-specific fields | Explicit owning session only; see [recovery](recovery.md) |
+| `recover` | `confirm:"RECONCILE"`, `mode`, expected operation/runtime identity; mode-specific fields | Explicit owning session only; `adopt` inspects the adopted target with `InspectAdopt` (an adapter without it fails closed); see [recovery](recovery.md) |
 
 `resources` is an array of
 `{"kind":"path"|"key","identity":"...","mode":"shared"|"exclusive"}`.
