@@ -815,6 +815,12 @@ class RoomStore:
                     fail("State", "Invalid pending descriptor inventory.", 5)
                 assert_target_id(pending["id"])
                 self._validate_resources(pending["resources"])
+            candidate = operation.get("adoptCandidate")
+            if candidate is not None:
+                self._record(candidate, "adoptCandidate", ("targetId", "state"))
+                if (not isinstance(candidate["targetId"], str) or candidate["targetId"].casefold() not in targets
+                        or not isinstance(candidate["state"], dict)):
+                    fail("State", "Invalid adoption candidate.", 5)
             if any(ident.casefold() not in targets for ident in operation["ownedTargets"]):
                 fail("State", "Operation ownership refers to an unregistered target.", 5)
             for attempt in operation["launchAttempts"]:
