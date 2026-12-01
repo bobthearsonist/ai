@@ -87,7 +87,8 @@ externally started scope as running only for `InspectAdopt`; plain Inspect of su
 scope must stay `unknown`. Like Inspect, InspectAdopt is read-only and must never
 Start or Stop anything. The core holds a running or unknown InspectAdopt result as an
 operation candidate, writes target state only after adoption succeeds, and discards
-the candidate when the recover faults; a stopped result is recorded like Inspect. An
+the candidate when that recover faults or is later reconciled; a stopped result is
+recorded like Inspect. An
 adapter that does
 not implement InspectAdopt must exit nonzero: the recover then faults and grants no
 ownership. There is no fallback to plain Inspect.

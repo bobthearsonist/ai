@@ -943,6 +943,9 @@ def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
             old_claims = list(old_operation["claimIds"]) if old_operation is not None else []
             if old_operation is not None:
                 old_operation["status"] = "reconciling"
+                # A recover that died before its fault handler ran still carries
+                # its candidate; it must never outlive that recover.
+                old_operation.pop("adoptCandidate", None)
                 state["history"].append(old_operation)
             adopt = ""
             if mode == "adopt":
