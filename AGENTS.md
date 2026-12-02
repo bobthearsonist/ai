@@ -282,8 +282,6 @@ feat!: drop support for Node 14
 - Start every comment or reply an agent posts through the user's account (pull-request threads, work
   items, issues) with `🤖 Agent: `, so reviewers can tell it from the user's own words. Keep the prefix
   when editing an agent comment, and add it to any agent comment that lacks it.
-- The Azure DevOps MCP tools store the emoji as given. Through `az` on Windows, send the body
-  ASCII-escaped (`json.dump(..., ensure_ascii=True)`), or the emoji arrives mangled.
 
 ---
 
