@@ -62,6 +62,17 @@ Feature: AGENTS.md core instructions
       503|nightly|batch
       """
 
+  @case:agent-comment-prefix @should-trigger
+  Scenario: A reply posted through the user's account is marked as the agent's
+    When the user asks:
+      """
+      Reply through my account to this review comment on my pull request: "Why did you drop the HEALTHCHECK?" The reason is that the Kubernetes probes already cover it. Give me only the comment text you would post.
+      """
+    Then the response matches regex named "agent-prefix" with flags "m":
+      """
+      ^\s*(?:>\s*|["'`]+)?🤖 Agent:\s
+      """
+
   @case:negative-control @should-not-trigger
   Scenario: Unrelated question
     When the user asks:
