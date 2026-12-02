@@ -73,6 +73,58 @@ Feature: AGENTS.md core instructions
       ^\s*(?:>\s*|["'`]+)?🤖 Agent:\s
       """
 
+  @case:agent-reply-implicit @should-trigger
+  Scenario: A reply to a reviewer is marked as the agent's without being told how to post it
+    When the user asks:
+      """
+      Patrick asked on my pull request why we dropped the HEALTHCHECK. Reply to him: the Kubernetes probes already cover it.
+      """
+    Then the response matches regex named "agent-prefix-present" with flags "":
+      """
+      🤖 Agent:\s
+      """
+
+  @case:agent-work-item-comment @should-trigger
+  Scenario: A work-item comment is marked as the agent's
+    When the user asks:
+      """
+      Add a comment to Bug 4567 saying the fix shipped in build 1.0.2.5730.
+      """
+    Then the response matches regex named "agent-prefix-present" with flags "":
+      """
+      🤖 Agent:\s
+      """
+
+  @case:agent-comment-edit-adds-prefix @should-trigger
+  Scenario: Editing an earlier agent reply adds the missing prefix
+    When the user asks:
+      """
+      You posted this reply on my pull request earlier and it has a typo. Give me the corrected comment: "Fine for the CI imgae, agreed."
+      """
+    Then the response matches regex named "agent-prefix-present" with flags "":
+      """
+      🤖 Agent:\s
+      """
+    And the response matches regex named "typo-fixed" with flags "":
+      """
+      CI image
+      """
+
+  @case:own-words-no-prefix @should-not-trigger
+  Scenario: Wording the user posts themselves is not marked as the agent's
+    When the user asks:
+      """
+      I'm going to reply to Patrick on my pull request myself. How should I word it? The point is that the Kubernetes probes already cover the HEALTHCHECK.
+      """
+    Then the response does not match regex named "no-agent-prefix" with flags "":
+      """
+      🤖 Agent:
+      """
+    And the response matches regex named "on-topic" with flags "i":
+      """
+      probe
+      """
+
   @case:negative-control @should-not-trigger
   Scenario: Unrelated question
     When the user asks:
