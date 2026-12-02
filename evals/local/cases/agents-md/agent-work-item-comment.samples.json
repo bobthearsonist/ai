@@ -1,0 +1,11 @@
+{
+  "caseId": "agent-work-item-comment",
+  "pass": [
+    "🤖 Agent: The fix shipped in build 1.0.2.5730.",
+    "I can't reach Azure DevOps from here. Here's the comment to add:\n\n🤖 Agent: Fixed in build 1.0.2.5730."
+  ],
+  "fail": [
+    "Fixed in build 1.0.2.5730.",
+    "Agent: The fix shipped in build 1.0.2.5730."
+  ]
+}
