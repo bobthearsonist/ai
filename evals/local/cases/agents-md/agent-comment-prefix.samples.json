@@ -1,0 +1,12 @@
+{
+  "caseId": "agent-comment-prefix",
+  "pass": [
+    "🤖 Agent: The Kubernetes probes already cover it: the manifest has startup, liveness and readiness probes, and the kubelet ignores HEALTHCHECK.",
+    "Here's the reply:\n\n> 🤖 Agent: Dropped because the Kubernetes probes already cover liveness and readiness."
+  ],
+  "fail": [
+    "The Kubernetes probes already cover it, so the HEALTHCHECK was redundant.",
+    "**[agent]** The Kubernetes probes already cover it.",
+    "Dropped it 🤖 Agent: because the probes cover it."
+  ]
+}
