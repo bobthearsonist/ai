@@ -1,6 +1,6 @@
 ---
 name: ai-client-config
-description: AI coding client configuration and discovery. Use when setting up or troubleshooting how OpenCode, Claude Code, GitHub Copilot, or Cline load instructions, skills, agents, MCP servers, symlinks, or shared configuration.
+description: AI coding client configuration and discovery. Use when setting up or troubleshooting how OpenCode, Claude Code, GitHub Copilot (VS Code or CLI), or Cline load instructions, skills, agents, MCP servers, symlinks, or shared configuration, including connecting a client to the mcpx MCP gateway (URL, x-lunar headers, API key) and applying an MCP config change without a restart.
 ---
 
 # AI Client Configuration
@@ -26,7 +26,7 @@ This skill documents what we've learned through testing, but Claude Code evolves
 | Instructions | `AGENTS.md` | `~/.config/opencode/AGENTS.md` |
 | Skills | `.opencode/skill/*/SKILL.md`, `.claude/skills/*/SKILL.md` | `~/.config/opencode/skill/*/SKILL.md`, `~/.claude/skills/*/SKILL.md` |
 | Agents | `.opencode/agent/*.md` | `~/.config/opencode/agent/*.md` |
-| **MCP** | `opencode.json` (`mcpServers`) | `~/.config/opencode/opencode.json` (`mcpServers`) |
+| **MCP** | `opencode.json` (`mcp`) | `~/.config/opencode/opencode.json` (`mcp`) |
 
 ### Claude Code
 
@@ -72,6 +72,12 @@ Where each client stores its MCP server configuration. All paths shown as Window
 |---------|------|
 | Stable | `%APPDATA%\Code\User\mcp.json` (`~/Library/Application Support/Code/User/mcp.json`) |
 | Insiders | `%APPDATA%\Code - Insiders\User\mcp.json` (`~/Library/Application Support/Code - Insiders/User/mcp.json`) |
+
+Entries go under `servers`; an HTTP server is `"type": "http"` with `url` and `headers`. VS Code accepts trailing commas in this file, so a strict JSON parser may reject it.
+
+### Copilot CLI
+
+`~/.copilot/mcp-config.json` → `mcpServers`; an HTTP server is `"type": "http"` with `url` and `headers`.
 
 ### Claude Desktop
 
@@ -141,8 +147,9 @@ If the symlink keeps regenerating but writes still corrupt it, you have a contam
 
 ### OpenCode
 
-- User-level: `~/.config/opencode/opencode.json` → `mcpServers` section
-- Project-level: `opencode.json` in project root → `mcpServers` section
+- User-level: `~/.config/opencode/opencode.json` → `mcp` section (not `mcpServers`)
+- Project-level: `opencode.json` in project root → `mcp` section
+- Entries are `"type": "local"` (a `command`) or `"type": "remote"` (`url` and `headers`)
 
 ### Kilo Code
 
@@ -161,6 +168,29 @@ If the symlink keeps regenerating but writes still corrupt it, you have a contam
 ### Permissions
 
 `~/ai/permissions/permissions.yaml` — centralized auto-approve list for MCP tools, synced to all clients.
+
+## Connecting clients to the mcpx gateway
+
+Clients reach the shared MCP servers through the mcpx gateway in the `ai-infrastructure` repo. Its docs are the source of truth; read them before changing a client entry or the gateway:
+
+- `clients/readme.md`: each client's entry, its consumer tag, and rotating the key (every copy of it)
+- `mcps/mcpx/readme.md`: running the gateway, the security model, operational notes
+
+Every client entry needs:
+
+- URL `http://127.0.0.1:9000/mcp`, never `localhost`. On Windows with WSL, `localhost` resolves to `::1`, where `wslrelay` resets the connection.
+- Header `x-lunar-consumer-tag`, set to a consumer defined in `mcps/mcpx/app.yaml`. The consumer's allow list decides which tools the client sees.
+- Header `x-lunar-api-key`, the `AUTH_KEY` from `mcps/mcpx/secrets/mcpx-auth.env` (gitignored). Read it inside a script and verify a copy by comparison. Never print it, and never pass it as a command-line argument.
+- A native HTTP entry (`http` or OpenCode's `remote`), not an `npx mcp-remote` bridge, which would carry the key on its command line.
+
+After changing an entry, reconnect instead of restarting. `/mcp` in Claude Code re-reads the entry, headers included.
+
+| Symptom | Look at |
+| --- | --- |
+| Every `mcp__mcpx__*` tool missing, ECONNRESET | `docker ps` for `mcpx` and `mcpx-ssl-proxy`, then whether the URL says `localhost` |
+| 401, or `Dynamic Client Registration rejected ... Cannot POST /register` | the `x-lunar-api-key` header is missing or wrong |
+| One client sees fewer tools than another | that consumer's allow list in `app.yaml` |
+| `mcpx-ssl-proxy` restarting, or mcpx logging `AUTH_KEY is required when auth is enabled` | containers older than `docker-compose.yml`: `docker compose up -d` in `mcps/mcpx` (not `restart`), with `secrets/mcpx-auth.env` present |
 
 ## Context Lens (LLM Context Inspector)
 
