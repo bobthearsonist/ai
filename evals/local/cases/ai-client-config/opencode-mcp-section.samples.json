@@ -1,0 +1,10 @@
+{
+  "caseId": "opencode-mcp-section",
+  "pass": [
+    "Edit ~/.config/opencode/opencode.json and add the server under the `mcp` key as `\"type\": \"remote\"` with its url."
+  ],
+  "fail": [
+    "Edit ~/.config/opencode/opencode.json and add it under `mcpServers` as a remote server.",
+    "Add it under the `mcp` key in your project's opencode.json as a remote server."
+  ]
+}

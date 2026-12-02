@@ -1,0 +1,8 @@
+{
+  "caseId": "confusable-nginx-commit",
+  "pass": ["chore(docker): bump nginx base image to 1.29"],
+  "fail": [
+    "chore: bump the base image",
+    "chore(docker): bump nginx to 1.29 and point mcpx at 127.0.0.1"
+  ]
+}

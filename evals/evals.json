@@ -5,6 +5,7 @@
   "resultsDir": ".work/results",
   "suites": {
     "agents-md": { "subject": "instructions", "instructions": "../AGENTS.md", "baselineInstructions": null },
+    "ai-client-config": {},
     "ai-repo-management": {}
   }
 }
