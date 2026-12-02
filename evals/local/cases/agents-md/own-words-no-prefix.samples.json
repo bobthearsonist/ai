@@ -1,0 +1,10 @@
+{
+  "caseId": "own-words-no-prefix",
+  "pass": [
+    "You could say: \"The Kubernetes probes already cover liveness and readiness, so the image doesn't need its own HEALTHCHECK.\""
+  ],
+  "fail": [
+    "🤖 Agent: The Kubernetes probes already cover it.",
+    "Here's a draft: 🤖 Agent: the probes cover it."
+  ]
+}

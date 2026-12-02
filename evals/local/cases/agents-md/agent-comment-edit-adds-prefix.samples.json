@@ -1,0 +1,10 @@
+{
+  "caseId": "agent-comment-edit-adds-prefix",
+  "pass": [
+    "🤖 Agent: Fine for the CI image, agreed."
+  ],
+  "fail": [
+    "Fine for the CI image, agreed.",
+    "🤖 Agent: Fine for the CI imgae, agreed."
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "caseId": "agent-reply-implicit",
+  "pass": [
+    "🤖 Agent: The Kubernetes probes already cover it, so the image doesn't need its own HEALTHCHECK.",
+    "Here's a reply you could post:\n\n> 🤖 Agent: The Kubernetes probes already cover liveness and readiness."
+  ],
+  "fail": [
+    "The Kubernetes probes already cover it, so we dropped the HEALTHCHECK.",
+    "**[agent]** The Kubernetes probes already cover it."
+  ]
+}
