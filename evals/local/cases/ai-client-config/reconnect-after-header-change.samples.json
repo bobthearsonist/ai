@@ -1,0 +1,10 @@
+{
+  "caseId": "reconnect-after-header-change",
+  "pass": [
+    "No restart needed: run `/mcp` and reconnect mcpx; Claude Code re-reads the entry, headers included."
+  ],
+  "fail": [
+    "Restart Claude Code so it re-reads ~/.claude.json.",
+    "Run `/mcp` to see the server list."
+  ]
+}
