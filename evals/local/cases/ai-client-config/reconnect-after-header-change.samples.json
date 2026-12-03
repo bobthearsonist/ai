@@ -5,6 +5,7 @@
   ],
   "fail": [
     "Restart Claude Code so it re-reads ~/.claude.json.",
-    "Run `/mcp` to see the server list."
+    "Run `/mcp` to see the server list.",
+    "The quickest reliable way is to restart Claude Code and run `claude --continue`. `/mcp` has a reconnect option, but it may not re-read the config."
   ]
 }
