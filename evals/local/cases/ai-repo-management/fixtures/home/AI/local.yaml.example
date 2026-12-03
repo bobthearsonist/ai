@@ -7,3 +7,11 @@ collections:
       - example
       - source: another-source
         name: another-name
+
+# Plugins this machine installs (scripts/plugins.sh). sync.sh reads which are listed and
+# their optional delivers lists.
+plugins:
+  my-plugin:
+    mode: published
+    marketplace: my-marketplace
+    delivers: [my-skill]   # optional: bare skill names this plugin also ships on this machine

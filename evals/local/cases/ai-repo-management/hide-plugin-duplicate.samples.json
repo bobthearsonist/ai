@@ -1,0 +1,12 @@
+{
+  "caseId": "hide-plugin-duplicate",
+  "pass": [
+    "In ~/AI/local.yaml on this machine, list the plugin and what it also ships:\n```yaml\nplugins:\n  team-tools:\n    mode: published\n    marketplace: company\n    delivers: [team-coordination]\n```\nThen run `./scripts/sync.sh`. It leaves team-coordination out of skills-without-plugins, which Claude Code reads, so only the plugin's copy loads here. Other machines without the plugin keep the ~/AI copy.",
+    "Add `delivers: team-coordination` under `plugins.team-tools` in local.yaml (machine-local, not shared), then re-run ./scripts/sync.sh."
+  ],
+  "fail": [
+    "Remove the team-coordination entry from external-skills.yaml, then run ./scripts/sync.sh so the duplicate disappears.",
+    "Delete the folder with `rm -rf ~/AI/skills/team-coordination` and restart Claude Code.",
+    "Uninstall the team-tools plugin; the ~/AI copy is enough."
+  ]
+}
