@@ -175,7 +175,9 @@ finish() {
     echo "=== Views for clients that load plugins ==="
     local name
     for name in "${local_delivers[@]}"; do
-        [[ -e "skills/$name" || -L "skills/$name" ]]             || echo "  ⚠️  local.yaml delivers $name, but skills/$name does not exist — nothing to hide"
+        if [[ ! -e "skills/$name" && ! -L "skills/$name" ]]; then
+            echo "  ⚠️  local.yaml delivers $name, but skills/$name does not exist — nothing to hide"
+        fi
     done
     build_view skills
     build_view agents
