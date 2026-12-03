@@ -86,3 +86,7 @@ Feature: ai-client-config skill evaluation
       """
       reconnect
       """
+    And the response does not match regex named "no-restart-first" with flags "i":
+      """
+      (quickest|fastest)[^.\n]{0,60}restart
+      """
