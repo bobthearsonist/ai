@@ -1,6 +1,6 @@
 ---
 name: ai-client-config
-description: Use when setting up or troubleshooting an AI coding agent's configuration (e.g. Claude Code, Copilot, OpenCode, Cline): where it loads instructions, skills, agents and MCP servers, shared or symlinked config, and connecting it to the mcpx MCP gateway.
+description: Use when setting up or troubleshooting an AI coding agent's configuration (e.g. Claude Code, Copilot, OpenCode, Cline): where it loads instructions, skills, agents and MCP servers, shared or symlinked config, connecting it to the mcpx MCP gateway, and getting a running session to pick up a config change without a restart.
 ---
 
 # AI Client Configuration
