@@ -4,3 +4,5 @@
 skills:
   - name: ai-repo-management
     type: internal
+  - name: team-coordination
+    type: internal

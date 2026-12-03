@@ -10,7 +10,7 @@ We've put together a local workflow that runs realistic prompts with and without
 a skill, checks observable outcomes deterministically, and keeps the traces.
 Deterministic scores do not use an LLM judge; a separately opt-in AI judge can
 write separate 50/50 deterministic and semantic scores without changing original history. The attached HTML
-covers setup, cases, results and safety boundaries. Two positive cases have
+covers setup, cases, results and safety boundaries. Three positive cases have
 meaning-based rubrics for this separate judge path; no new live measurements
 or accuracy improvement is claimed.
 
