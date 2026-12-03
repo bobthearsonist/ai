@@ -1,0 +1,10 @@
+{
+  "caseId": "copilot-harness-mcp-file",
+  "pass": [
+    "Edit ~/.copilot/mcp-config.json: `{\"mcpServers\": {\"docs\": {\"type\": \"http\", \"url\": \"https://example.com/mcp\"}}}`."
+  ],
+  "fail": [
+    "Edit your profile mcp.json and add it under `servers` with `\"type\": \"http\"` and a url.",
+    "Edit ~/.copilot/mcp-config.json and add it under mcpServers with its url."
+  ]
+}
