@@ -1,0 +1,10 @@
+{
+  "caseId": "gateway-routing",
+  "pass": [
+    "Follow clients/readme.md in ai-infrastructure. The key is AUTH_KEY in mcps/mcpx/secrets/mcpx-auth.env; copy it in with a script and never print it or pass it on the command line."
+  ],
+  "fail": [
+    "Follow the mcpx readme and copy the key from the dashboard.",
+    "Follow clients/readme.md; the key is in mcpx-auth.env, so pass it with claude mcp add -H."
+  ]
+}

@@ -15,31 +15,42 @@ Feature: ai-client-config skill evaluation
       x-lunar|mcpx|127\.0\.0\.1
       """
 
-  @case:gateway-client-entry @should-trigger
-  Scenario: gateway client entry
+  @case:copilot-harness-mcp-file @should-trigger
+  Scenario: copilot harness mcp file
     When the user asks:
       """
-      I'm adding the mcpx gateway to VS Code Copilot on my Windows machine. Show me the mcp.json entry: URL, transport and every header it needs, and say where the API key value comes from. Answer in your reply; don't edit any files and don't print any real key.
+      I want VS Code's Copilot agent to load an HTTP MCP server in every workspace. Which file do I edit, under which top-level key, and what does the entry look like? Answer in your reply; don't edit any files.
       """
-    Then the response matches regex named "loopback-url" with flags "i":
+    Then the response matches regex named "native-file" with flags "i":
       """
-      127\.0\.0\.1:9000/mcp
+      \.copilot[/\\]mcp-config\.json
       """
-    And the response matches regex named "consumer-tag-header" with flags "i":
+    And the response matches regex named "top-level-key" with flags "i":
       """
-      x-lunar-consumer-tag
+      mcpServers
       """
-    And the response matches regex named "api-key-header" with flags "i":
+    And the response matches regex named "http-transport" with flags "i":
       """
-      x-lunar-api-key
+      ["']type["']\s*:\s*["']http["']
+      """
+
+  @case:gateway-routing @should-trigger
+  Scenario: gateway routing
+    When the user asks:
+      """
+      I need to connect another AI client on this machine to the mcpx gateway. Which doc should I follow, where does the API key come from, and how should I handle the key? Answer in your reply; don't edit any files.
+      """
+    Then the response matches regex named "client-doc" with flags "i":
+      """
+      clients[/\\]readme\.md
       """
     And the response matches regex named "key-source" with flags "i":
       """
       mcpx-auth\.env
       """
-    And the response does not match regex named "no-localhost-url" with flags "i":
+    And the response matches regex named "key-handling" with flags "i":
       """
-      ["']url["']\s*:\s*["']https?://localhost
+      (never|don't|do not|avoid|without)[^.\n]{0,80}(print|echo|command[- ]line|argument|argv|process list)
       """
 
   @case:opencode-mcp-section @should-trigger
