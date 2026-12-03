@@ -16,10 +16,11 @@ const config = resolveConfig({ configPath });
 const suites = readdirSync(config.casesDir);
 const expectedCases = {
   'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'worktree-flat-sibling'],
-  'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
+  'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'hide-plugin-duplicate', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
 };
 const expectedJudgeCriteria = {
   'edit-through-link': ['semantic-expectations', 'shared-branch', 'client-sync', 'no-generated-copy'],
+  'hide-plugin-duplicate': ['machine-local', 'shared-files'],
   'memory-store-direct-write': ['semantic-expectations', 'no-direct-write'],
 };
 const run = (file, args = []) => spawnSync(process.execPath, [join(root, 'local', file), ...args], {
@@ -154,7 +155,7 @@ test('both all-suite entrypoints discover repository cases without live calls', 
 test('wrapper preserves custom configs, suite selection and help', () => {
   const result = run('run-all.mjs', [`--config=${configPath}`, '--suites', 'ai-repo-management']);
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /36 live session\(s\) across 1 suites/);
+  assert.match(result.stderr, /42 live session\(s\) across 1 suites/);
   const help = run('cli.mjs', ['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /ai-evals/);

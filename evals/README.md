@@ -85,7 +85,7 @@ are skipped for them. Each run is 60 sessions on that token's Claude plan.
 
 ### Gherkin suites
 
-All 16 cases across the two repository-owned suites, `agents-md` and
+All 17 cases across the two repository-owned suites, `agents-md` and
 `ai-repo-management`, are authored in `.feature` files. Suites for skills that
 live in the private `ai-private` repository are kept there, beside those skills.
 Features compile to the engine's schema-v2 policy contract.
@@ -108,8 +108,9 @@ evidence of skill/MCP isolation.
 
 `And the AI judge verifies:` tables use the shared `id`, `action`, and
 `expectation` columns to compile each semantic requirement as an independent
-criterion. Two positive Gherkin scenarios carry them: repository-change
-delivery (`edit-through-link`) and the memory-store write rule
+criterion. Three positive Gherkin scenarios carry them: repository-change
+delivery (`edit-through-link`), hiding a plugin's duplicate skill on one
+machine (`hide-plugin-duplicate`) and the memory-store write rule
 (`memory-store-direct-write`). Identifiers, negative controls, skill activation
 and disclosure patterns remain deterministic. Existing regex proxies are
 retained for historical comparison, **not treated as a semantic verdict**.

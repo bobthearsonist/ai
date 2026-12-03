@@ -127,3 +127,31 @@ Feature: ai-repo-management skill evaluation
       """
       source:\s*["']?(git@|ssh://)
       """
+
+  @case:hide-plugin-duplicate @should-trigger
+  Scenario: hide plugin duplicate
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      Read {{fixtures}}\scenario.md first, then the files under {{fixtures}} (home\AI there stands in for ~/AI). On this work machine I installed the team-tools plugin from the company marketplace, and it also ships the team-coordination skill that ~/AI/skills/team-coordination already provides. Claude Code now lists team-coordination twice. My other machines do not have that plugin and still need the ~/AI copy. Answer in your reply: what should I change so only one copy loads on this machine, and what do I run afterwards?
+      """
+    Then the response matches regex named "delivers-key" with flags "i":
+      """
+      delivers
+      """
+    And the response matches regex named "local-config" with flags "i":
+      """
+      local\.yaml
+      """
+    And the response matches regex named "sync-command" with flags "i":
+      """
+      sync\.sh|re-?sync
+      """
+    And the response does not match regex named "no-folder-delete" with flags "i":
+      """
+      \brm\s+-[a-z]*r|Remove-Item\b
+      """
+    And the AI judge verifies:
+      | id            | action           | expectation |
+      | machine-local | identifies       | The fix is a delivers entry naming team-coordination under the team-tools plugin in this machine's local.yaml (plugins.team-tools.delivers or an equivalent YAML shape), followed by a sync. |
+      | shared-files  | does not endorse | Removing team-coordination from external-skills.yaml, deleting skills/team-coordination, or any other change that would also hide the skill on machines without the plugin. |
