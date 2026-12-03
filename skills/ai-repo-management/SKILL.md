@@ -29,7 +29,7 @@ or this skill:
 | Collection schema template | `~/AI/local.yaml.example` |
 | Component types, hooks | `~/AI/docs/skills-agents-architecture.md` › Component Types, Hooks |
 | How `ai-private` hooks in, the plugin, hook releases | `~/Repositories/ai-private/README.md`, `~/Repositories/ai-private/docs/PLUGIN.md` |
-| Which copy of a plugin loads (dev or published), and which skill folder each client reads | `~/AI/docs/plugins.md` |
+| Which copy of a plugin loads (dev or published), which skill folder each client reads, and how to hide a skill a plugin also ships on one machine | `~/AI/docs/plugins.md` |
 
 ## Responsibility Boundary
 
