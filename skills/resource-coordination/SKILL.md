@@ -1,6 +1,6 @@
 ---
 name: resource-coordination
-description: Coordinate concurrent host-local sessions, shared checkouts, physical resource claims, wait-and-claim, runtime handoffs, FIFO requests, and ready/freeze barriers. Use before advising on, planning, or performing start, stop, use, rebuild, or deploy actions involving a local application stack or its loaded artifacts that may be shared with other sessions, even when coordination is not mentioned; also use for competing builds, mutations, or recovery of an interrupted owned operation. For plan-only or answer-only requests about these shared-runtime actions, load this skill without executing coordinator commands. Read-only source inspection does not require coordination. Provides a cross-platform Python coordinator with pinned domain adapters.
+description: Coordinate concurrent host-local sessions, shared checkouts, physical resource claims, wait-and-claim, runtime handoffs, FIFO requests, and ready/freeze barriers. Use before advising on, planning, or performing start, stop, use, rebuild, or deploy actions involving a local application stack or its loaded artifacts that may be shared with other sessions, even when coordination is not mentioned; also use for competing builds, mutations, or recovery of an interrupted owned operation. For plan-only or answer-only requests about these shared-runtime actions, load this skill without executing coordinator commands. Also use before restarting, recreating, or reconfiguring a shared always-on service other sessions rely on (containers, MCP gateways, browser bridges, NAS or network services). Read-only source inspection does not require coordination. Provides a cross-platform Python coordinator with pinned domain adapters.
 ---
 
 # Resource coordination
@@ -10,6 +10,16 @@ Pass every action as a JSON request; do not improvise filesystem locking or edit
 coordinator state yourself. Adapters use the same Python/JSON subprocess contract.
 The coordinator does not require PowerShell. Adapters define their own platform
 and dependency requirements.
+
+**Choose the mode first.** If your action needs a *different instance* from the
+one others are using (only one can run), use **Turn** mode: the runtime FIFO,
+adapters and targets in steps 4-6. If it only *changes something others rely
+on* while it keeps running for them (a gateway container, a browser bridge, a
+NAS or network service), use **Guard** mode: an exclusive `key` claim around
+the change, or a shared one while you rely on it. Guard mode uses steps 1-3 and
+7 only; read [guard-mode.md](references/guard-mode.md). Never register an
+always-on service as a target: one root allows one active target, so the
+coordinator would stop one service to start another.
 
 For plan-only or answer-only requests, load this guidance without executing
 coordinator or lifecycle commands. Begin with a **Coordination safety** preface.
@@ -35,9 +45,10 @@ to "it" or descriptor-only shorthand.
    display `name` alone deliberately creates distinct rooms.    A session does not end when the CLI process exits.
 3. Declare actual physical resources, not just room labels. Acquire edit claims
    before edits and release only your own claims. Path claims include their subtree.
-   `wait-claim` is only for manual edit claims, never for queueing runtime use,
-   startup, or loaded-artifact rebuild/deploy. Use the runtime FIFO in steps 4-6
-   for those operations.
+   `wait-claim` is for manual claims (edit claims and Guard-mode key claims). It
+   never substitutes for the runtime FIFO: do not use it to queue for a
+   registered target's use, startup, or loaded-artifact rebuild/deploy. Use the
+   runtime FIFO in steps 4-6 for those operations.
    If a manual claim is temporarily unavailable, use `wait-claim` with the same
    resources instead of stopping and relying on someone to notify you; it atomically
    acquires the claim when available. Bound the wait with `timeoutMs`, and after a
@@ -87,6 +98,8 @@ Read [room-protocol.md](references/room-protocol.md) for exact action schemas,
 examples, fairness and execution restrictions.
 Read [adapter-contract.md](references/adapter-contract.md) before integrating a
 domain adapter.
+Read [guard-mode.md](references/guard-mode.md) for Guard-mode keys, the
+per-machine registry and the `scripts/guard.py` hooks.
 Read [recovery.md](references/recovery.md) when ownership, inventory, boot identity,
 adapter pins, or state validation fails.
 
