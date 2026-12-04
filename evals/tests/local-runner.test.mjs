@@ -15,6 +15,7 @@ const configPath = join(root, 'evals.json');
 const config = resolveConfig({ configPath });
 const suites = readdirSync(config.casesDir);
 const expectedCases = {
+  'agent-communication': ['bot-identity-no-prefix', 'negative-control', 'teams-html-body', 'teams-message-as-user'],
   'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
   'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],

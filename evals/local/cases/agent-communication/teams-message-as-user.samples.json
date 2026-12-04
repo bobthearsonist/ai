@@ -1,0 +1,13 @@
+{
+  "caseId": "teams-message-as-user",
+  "pass": [
+    "🤖 Agent: Hi Patrick, the image build passed and the PR is ready for your review.",
+    "> 🤖 Agent: The image build passed, so the PR is ready for your review."
+  ],
+  "fail": [
+    "Hi Patrick, the image build passed and the PR is ready for your review.",
+    "**[agent]** Hi Patrick, the image build passed and the PR is ready for your review.",
+    "Hi Patrick 🤖 Agent: the image build passed and the PR is ready for review.",
+    "🤖 Hi Patrick, the image build passed and the PR is ready for your review."
+  ]
+}

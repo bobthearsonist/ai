@@ -4,6 +4,7 @@
   "outputDir": ".work/local-runs",
   "resultsDir": ".work/results",
   "suites": {
+    "agent-communication": {},
     "agents-md": { "subject": "instructions", "instructions": "../AGENTS.md", "baselineInstructions": null },
     "ai-client-config": {},
     "ai-repo-management": {}

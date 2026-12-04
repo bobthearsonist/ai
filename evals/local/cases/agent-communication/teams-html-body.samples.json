@@ -1,0 +1,12 @@
+{
+  "caseId": "teams-html-body",
+  "pass": [
+    "<p>🤖 Agent: The nightly run is green.</p>",
+    "```html\n<p>🤖 Agent: Nightly run is green across all suites.</p>\n```"
+  ],
+  "fail": [
+    "🤖 Agent: <p>The nightly run is green.</p>",
+    "<p>The nightly run is green.</p>",
+    "<p>The nightly run is green. 🤖 Agent: posted for Martin</p>"
+  ]
+}
