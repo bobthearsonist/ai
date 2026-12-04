@@ -294,11 +294,15 @@ feat!: drop support for Node 14
 
 ---
 
-## Comments Posted as the User
+## Content Posted as the User
 
-- Start every comment or reply an agent posts through the user's account (pull-request threads, work
-  items, issues) with `🤖 Agent: `, so reviewers can tell it from the user's own words. Keep the prefix
-  when editing an agent comment, and add it to any agent comment that lacks it.
+- Start everything an agent posts or sends through the user's account with `🤖 Agent: `. That covers
+  pull-request threads, work items, issues, Teams, Slack and email. Readers see the user as the author, so
+  the prefix is what tells them it was the agent. Keep the prefix when editing an agent comment, and add
+  it to any agent comment that lacks it.
+- Skip it when the agent posts under its own bot, app or service identity, and for text the user
+  dictated word for word.
+- Load the `agent-communication` skill for placement, HTML bodies and emoji encoding.
 
 ---
 

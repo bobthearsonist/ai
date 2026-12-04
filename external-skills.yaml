@@ -29,6 +29,10 @@ skills:
     plugin: skill-creator
 
   # === Internal skills (in-repo, no sync needed) ===
+  - name: agent-communication
+    type: internal
+    description: Mark content an agent posts through the user's account
+
   - name: ai-client-config
     type: internal
     description: AI coding client configuration paths and setup
