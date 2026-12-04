@@ -141,3 +141,12 @@ skills:
     path: plugins/obsidian/skills/obsidian-cli
     target: skills/obsidian-cli
     plugin: obsidian
+
+  # === Naming skill (external, git-synced) ===
+  - name: naming-things
+    type: git
+    description: Choose, review and repair names; plan renames across owners and consumers
+    source: https://github.com/fredfortier/theaetetus.git
+    branch: master
+    path: skills/naming-things
+    target: skills/naming-things
