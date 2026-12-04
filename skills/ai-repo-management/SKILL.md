@@ -1,6 +1,6 @@
 ---
 name: ai-repo-management
-description: Use when working with the AI toolkit framework or how the private content repo hooks into it — creating, placing, or registering skills/agents/hooks, syncing collections, editing local.yaml or external-skills.yaml, managing the ai-private plugin or bobthearsonist marketplace, the ~/AI sync mechanism, or troubleshooting why a skill won't load or distribute. Triggers on "create skill", "new agent", "ai repo", "ai-private", "sync skills", "add skill", "register skill", "local.yaml", "external-skills", "collections", "plugin", "marketplace", "publish skill", "hook into ai", "distribution pipeline".
+description: Use when working with the AI toolkit framework or how the private content repo hooks into it — creating, placing, or registering skills/agents/hooks, syncing collections, editing local.yaml or external-skills.yaml, managing the ai-private plugin or bobthearsonist marketplace, the ~/AI sync mechanism, or troubleshooting why a skill won't load, loads twice, or won't distribute. Triggers on "create skill", "new agent", "ai repo", "ai-private", "sync skills", "add skill", "register skill", "local.yaml", "external-skills", "collections", "plugin", "marketplace", "duplicate skill", "skill shows twice", "publish skill", "hook into ai", "distribution pipeline".
 ---
 
 # AI Repository Management
