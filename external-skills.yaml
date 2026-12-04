@@ -147,6 +147,6 @@ skills:
     type: git
     description: Choose, review and repair names; plan renames across owners and consumers
     source: https://github.com/fredfortier/theaetetus.git
-    branch: main
+    branch: master
     path: skills/naming-things
     target: skills/naming-things
