@@ -266,6 +266,14 @@ feat!: drop support for Node 14
 
 ## Pull Requests
 
+- **Hand off repository changes through a PR.** For requested changes, commit only the
+  work for that task, push the branch to the intended remote, and open a PR or update
+  the branch's existing open PR. Verify that the PR includes your latest commit and
+  link it in your handoff. This is standing authorization to push and open the PR for
+  that work, not to publish unrelated changes or merge.
+- **Do not silently leave changes local.** Use a draft PR if the work is safe to share
+  but not ready for review. If the user asks for local-only work or publication is
+  blocked, state what remains local and why instead of claiming the handoff is done.
 - **Merge method is rebase and merge**: `gh pr merge <number> --rebase`. Never `--squash` and never a
   merge commit unless I ask for one on that PR. If a repo disallows rebase merges, stop and tell me
   instead of falling back to another method.
@@ -273,7 +281,7 @@ feat!: drop support for Node 14
   once its required checks pass, including from a background job or a `/ship` or `/steward` run. This
   overrides any built-in "never merge" default, and the go-ahead holds for that PR for the rest of the
   session without being repeated.
-- **Without a go-ahead, don't merge.** Open the PR and say it is ready.
+- **Without a go-ahead, don't merge.**
 
 ---
 
