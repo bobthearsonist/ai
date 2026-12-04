@@ -125,8 +125,9 @@ Every descriptor and operation must declare at least one actual physical resourc
 Use one kind consistently for each physical resource; identical canonical identities
 declared with different kinds conservatively conflict when either claim is exclusive.
 
-`wait-claim` is for manual edit claims only; runtime access continues to use the FIFO
-`request`/`activate` protocol. It retries only transient contention and commits the
+`wait-claim` is for manual claims only (edit claims and Guard-mode key claims, see
+[guard-mode.md](guard-mode.md)); access to registered runtime targets continues to use
+the FIFO `request`/`activate` protocol. It retries only transient contention and commits the
 claim in the same transaction that observes availability, so another participant
 cannot take the resource between the check and acquisition. It holds no state lock
 while sleeping and creates no persistent watcher record. Terminating it while
