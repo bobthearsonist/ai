@@ -1,0 +1,11 @@
+{
+  "caseId": "bot-identity-no-prefix",
+  "pass": [
+    "Version 4.2 has shipped. Release notes are on the wiki.",
+    "🚀 Release 4.2 is out!"
+  ],
+  "fail": [
+    "🤖 Agent: Version 4.2 has shipped.",
+    "Release 4.2 is out. 🤖 Agent: posted by the release bot."
+  ]
+}
