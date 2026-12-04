@@ -86,6 +86,15 @@ not the intermediate file dumps. This protects context and enables parallelism.
 
 ---
 
+## Session References
+
+- Whenever you give a session ID, include the full ID (never a shortened prefix), the harness
+  (e.g. Copilot CLI, Claude Code background session, Claude Desktop), and the session name.
+  Use `Session: <full ID> | Harness: <harness> | Name: <session name>`. Mark unavailable
+  metadata as unknown rather than guessing.
+
+---
+
 ## Memory & Tool Routing (authoritative)
 
 ### When to store
