@@ -16,8 +16,9 @@ one others are using (only one can run), use **Turn** mode: the runtime FIFO,
 adapters and targets in steps 4-6. If it only *changes something others rely
 on* while it keeps running for them (a gateway container, a browser bridge, a
 NAS or network service), use **Guard** mode: an exclusive `key` claim around
-the change, or a shared one while you rely on it. Guard mode uses steps 1-3 and
-7 only; read [guard-mode.md](references/guard-mode.md). Never register an
+the change, or a shared one while you rely on it. Guard mode uses steps 1-3, the
+release-before-`leave` rule in step 6, and step 7; read
+[guard-mode.md](references/guard-mode.md). Never register an
 always-on service as a target: one root allows one active target, so the
 coordinator would stop one service to start another.
 
@@ -99,7 +100,8 @@ examples, fairness and execution restrictions.
 Read [adapter-contract.md](references/adapter-contract.md) before integrating a
 domain adapter.
 Read [guard-mode.md](references/guard-mode.md) for Guard-mode keys, the
-per-machine registry and the `scripts/guard.py` hooks.
+per-machine registry and the `scripts/guard.py` hooks, which check both Guard
+claims and Turn uses before a matching command runs.
 Read [recovery.md](references/recovery.md) when ownership, inventory, boot identity,
 adapter pins, or state validation fails.
 
