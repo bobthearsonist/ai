@@ -1,7 +1,9 @@
 """Tests for scripts/guard.py against the real coordinator on throwaway roots."""
+import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,8 +39,14 @@ REGISTRY = {
         {"key": "ha:core", "rules": [{"id": "ha-restart", "tool": r"mcp__.*__restart_ha"}]},
         {"key": "stack:app", "mode": "turn", "target": "app",
          "rules": [{"id": "app-test", "all": [r"\brun-app-tests\b"]},
-                   {"id": "app-start", "mode": "route", "all": [r"\bstart-app-stack\b"],
+                   {"id": "app-build", "mode": "route", "all": [r"\bdeploy-app-stack\b"]},
+                   {"id": "app-start", "mode": "deny", "all": [r"\bstart-app-stack\b"],
                     "message": "The app stack is started by the coordinator."}]},
+        {"key": "docker:index", "rules": [{"id": "index-restart", "all": [r"\bdocker\s+restart\b", r"\bindex\b"]}]},
+        {"key": "nas:box", "rules": [{"id": "nas-reboot", "strict": True,
+                                      "all": [r"\bssh\s+box\b", r"\breboot\b"]}]},
+        {"key": "browser:bridge", "rules": [{"id": "bridge-pipe-kill", "scope": "command",
+                                             "all": [r"\bpgrep\b.*bridge.*\|\s*xargs\s+kill\b"]}]},
     ],
 }
 
@@ -46,6 +54,7 @@ REGISTRY = {
 class GuardTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="guard-test-")))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "rooms"
         self.registry = self.tmp / "registry.json"
         self.registry.write_text(json.dumps({**REGISTRY, "log": str(self.tmp / "guard.log")}))
@@ -144,7 +153,7 @@ class GuardTest(unittest.TestCase):
 
     def test_own_shared_claim_gets_upgrade_advice(self):
         self.claim("s-1", "net:lan", mode="shared")
-        self.assertIn("release that claim first", self.denied("uci commit network"))
+        self.assertIn("shared claim on part of this: release it first", self.denied("uci commit network"))
 
     def test_holder_is_named(self):
         self.claim("other", "net:lan", purpose="tuning the mesh")
@@ -203,8 +212,8 @@ class GuardTest(unittest.TestCase):
         activated = self.room("activate", {"sessionId": joined["sessionId"], "requestId": queued["id"]})
         self.assertTrue(activated["ok"], activated)
         self.assertIsNone(self.hook("run-app-tests"))
-        self.assertIn("Do not run this command yourself", self.denied("start-app-stack"),
-                      "a use is not enough for a route rule")
+        self.assertIn("prepared turn", self.denied("deploy-app-stack"), "a use is not enough for a route rule")
+        self.assertIn("do not run this yourself", self.denied("start-app-stack"), "deny rules never pass")
 
     def test_session_end_skips_leave_for_runtime_participants(self):
         target = self.register_app_target()
@@ -237,6 +246,113 @@ class GuardTest(unittest.TestCase):
         self.assertFalse([c for c in state["claims"] if c["owner"] in mine])
         self.assertFalse([r for r in state["requests"] if r["owner"] in mine])
         self.assertTrue((self.tmp / "app-world").exists(), "the other session's runtime keeps running")
+
+
+    # Review fixes ----------------------------------------------------------
+
+    def test_heredoc_to_ssh_is_judged_as_remote(self):
+        self.assertIn("nas:box", self.denied("ssh box <<'EOF'\nsudo reboot\nEOF"))
+        self.assertIsNone(self.hook("ssh box <<'EOF'\nuptime\nEOF", session="b"))
+
+    def test_continuations_comments_and_subshells(self):
+        self.assertIsNotNone(self.denied("docker \\\nrestart gateway", session="a"))
+        self.assertIsNotNone(self.denied("grep x f # it's fine\ndocker restart gateway", session="b"))
+        self.assertIsNotNone(self.denied("(cd /srv/gateway && docker restart)", session="c"))
+        self.assertIsNotNone(self.denied("cd /srv/gateway >/dev/null && docker restart", session="d"))
+        self.assertIsNotNone(self.denied("git commit -m \"$(docker restart gateway)\"", session="e"))
+
+    def test_command_scope_rule_sees_the_whole_pipeline(self):
+        self.assertIsNotNone(self.denied("pgrep -f bridge | xargs kill"))
+
+    def test_several_rules_deny_once_and_retry_once(self):
+        reason = self.denied("docker restart gateway index")
+        self.assertIn("docker:gateway", reason)
+        self.assertIn("docker:index", reason)
+        self.assertIsNone(self.hook("docker restart gateway index"), "one retry covers every rule")
+
+    def test_retry_cannot_carry_a_different_command(self):
+        self.assertIsNotNone(self.denied("docker restart gateway"))
+        self.assertIsNotNone(self.denied("docker restart gateway; docker rm -f gateway"))
+
+    def test_no_retry_while_another_session_holds_it(self):
+        self.claim("other", "docker:gateway", purpose="changing the gateway")
+        reason = self.denied("docker restart gateway")
+        self.assertIn("changing the gateway", reason)
+        self.assertNotIn("passes once", reason)
+        self.assertIsNotNone(self.denied("docker restart gateway"), "no retry allowance when someone holds it")
+
+    def test_suggested_coordinator_command_is_not_judged(self):
+        reason = self.denied("docker restart gateway")
+        join = next(line for line in reason.splitlines() if "--action join" in line)
+        join = join.replace("<what you are about to do>", "docker restart gateway to load config")
+        self.assertIsNone(self.hook(join, session="z"))
+
+    def test_partial_own_claim_gets_advice(self):
+        self.claim("s-1", "host:docker")
+        self.assertIn("release that partial claim", self.denied('osascript -e \'quit app "Docker"\''))
+
+    def test_missing_session_id_fails_open(self):
+        result = self.hook("docker restart gateway", session="")
+        self.assertIn("no session id", result["systemMessage"])
+
+    def test_boot_mismatch_prints_recovery_commands(self):
+        self.claim("dead", "docker:gateway", purpose="died before the reboot")
+        snapshot = self.root / "state.json"
+        envelope = json.loads(snapshot.read_text())
+        envelope["data"]["boot"] = "previous-boot"
+        data = json.dumps(envelope["data"], ensure_ascii=False, separators=(",", ":"))
+        envelope["sha256"] = hashlib.sha256(data.encode("utf-8")).hexdigest().upper()
+        snapshot.write_text(json.dumps(envelope, separators=(",", ":")))
+        reason = self.denied("docker restart gateway")
+        self.assertIn("boot mismatch", reason)
+        self.assertIn("--action recover", reason)
+        self.assertIn("--action release", reason)
+
+    def test_busy_ledger_denies_instead_of_allowing(self):
+        self.claim("s-1", "docker:gateway")
+        with open(self.root / "state.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            reason = self.denied("docker restart gateway")
+        self.assertIn("busy", reason)
+
+    def test_validate_reports_registry_errors(self):
+        broken = dict(REGISTRY, resources=REGISTRY["resources"] + [
+            {"key": "x:y", "contains": ["missing:key"], "rules": [{"id": "gateway-restart", "all": ["("]}]}])
+        self.registry.write_text(json.dumps(broken))
+        done = subprocess.run([sys.executable, str(GUARD), "validate"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1)
+        for text in ("duplicate rule id", "unknown key missing:key", "pattern"):
+            self.assertIn(text, done.stdout)
+        self.assertIn("skipped", self.hook("docker restart gateway")["systemMessage"])
+
+    def test_turn_target_matches_case_insensitively(self):
+        target = self.register_app_target()
+        joined = self.join("s-1", "stack:app")
+        queued = self.room("request", {"sessionId": joined["sessionId"], "roomId": joined["roomId"],
+                                       "targetId": "app", "fingerprint": target["fingerprint"],
+                                       "descriptorGeneration": target["generation"], "purpose": "tests"})["data"]
+        self.room("activate", {"sessionId": joined["sessionId"], "requestId": queued["id"]})
+        registry = json.loads(self.registry.read_text())
+        next(r for r in registry["resources"] if r["key"] == "stack:app")["target"] = "APP"
+        self.registry.write_text(json.dumps(registry))
+        self.assertIsNone(self.hook("run-app-tests"))
+
+    def test_session_end_releases_uses(self):
+        target = self.register_app_target()
+        holder = self.join("other", "stack:app", "keeps the stack warm")
+        first = self.room("request", {"sessionId": holder["sessionId"], "roomId": holder["roomId"],
+                                      "targetId": "app", "fingerprint": target["fingerprint"],
+                                      "descriptorGeneration": target["generation"], "purpose": "warm"})["data"]
+        self.room("activate", {"sessionId": holder["sessionId"], "requestId": first["id"]})
+        joined = self.join("s-1", "stack:app")
+        queued = self.room("request", {"sessionId": joined["sessionId"], "roomId": joined["roomId"],
+                                       "targetId": "app", "fingerprint": target["fingerprint"],
+                                       "descriptorGeneration": target["generation"], "purpose": "tests"})["data"]
+        self.room("activate", {"sessionId": joined["sessionId"], "requestId": queued["id"]})
+        self.hook(session="s-1", event="session-end", tool_input={})
+        uses = self.state()["runtime"]["uses"]
+        self.assertEqual([u["purpose"] for u in uses], ["warm"])
+        self.assertTrue((self.tmp / "app-world").exists())
 
 
 if __name__ == "__main__":

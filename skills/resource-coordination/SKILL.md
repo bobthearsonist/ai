@@ -5,22 +5,26 @@ description: Coordinate concurrent host-local sessions, shared checkouts, physic
 
 # Resource coordination
 
-Use the standard-library Python CLI at `scripts/resource_room.py` (Python 3.10+).
+Use the standard-library Python CLI at `scripts/resource_room.py` (Python 3.9+).
 Pass every action as a JSON request; do not improvise filesystem locking or edit
 coordinator state yourself. Adapters use the same Python/JSON subprocess contract.
 The coordinator does not require PowerShell. Adapters define their own platform
 and dependency requirements.
 
-**Choose the mode first.** If your action needs a *different instance* from the
-one others are using (only one can run), use **Turn** mode: the runtime FIFO,
-adapters and targets in steps 4-6. If it only *changes something others rely
-on* while it keeps running for them (a gateway container, a browser bridge, a
-NAS or network service), use **Guard** mode: an exclusive `key` claim around
-the change, or a shared one while you rely on it. Guard mode uses steps 1-3, the
-release-before-`leave` rule in step 6, and step 7; read
-[guard-mode.md](references/guard-mode.md). Never register an
-always-on service as a target: one root allows one active target, so the
-coordinator would stop one service to start another.
+**Choose by the resource first.**
+
+- A **registered target** (one instance at a time; the coordinator starts and
+  stops it) uses **Turn** mode for everything: a runtime use to test or
+  reproduce against it, a prepared turn to rebuild or deploy it (steps 4-6).
+- An **always-on service** the coordinator never starts (a gateway container, a
+  browser bridge, a NAS or network service) uses **Guard** mode: an exclusive
+  `key` claim around a change, a shared one while you rely on it. Guard mode
+  uses steps 1-3, the release-before-`leave` rule in step 6, and step 7; read
+  [guard-mode.md](references/guard-mode.md).
+- **Files in a shared checkout** take `path` edit claims (step 3).
+
+Never register an always-on service as a target: one root allows one active
+target, so the coordinator would stop one service to start another.
 
 For plan-only or answer-only requests, load this guidance without executing
 coordinator or lifecycle commands. Begin with a **Coordination safety** preface.
