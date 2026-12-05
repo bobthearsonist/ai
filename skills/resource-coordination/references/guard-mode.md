@@ -11,8 +11,8 @@ resource while you act; the coordinator starts and stops nothing. It uses only
   `docker:mcpx` or `nas:<host>:dsm`. The ledger stores identities in uppercase
   and compares them case-insensitively.
 - Keys are exact matches with no hierarchy. When one resource contains others
-  (the Docker VM contains every local stack), claim the parent and its children
-  in one atomic `claim`.
+  (the Docker VM contains every local stack; a NAS reboot stops every NAS
+  container), claim the parent and its children in one atomic `claim`.
 - Start coarse. A key that is too broad costs a short wait; one that is too
   narrow misses a conflict.
 
@@ -26,8 +26,8 @@ resource while you act; the coordinator starts and stops nothing. It uses only
 3. **Relying on it** for a long operation (an index run, a transfer, a test
    against it): hold a `mode: "shared"` claim for the whole window.
 4. `release` as soon as the change or operation ends, then `leave`. A session's
-   own shared claim conflicts with its exclusive one, so release a shared claim
-   before claiming exclusive.
+   own claims conflict with each other, so release a shared or partial claim
+   before claiming everything exclusively in one call.
 
 Release Guard claims before queueing a Turn: a session holding manual claims
 cannot `request` runtime access.
@@ -37,17 +37,18 @@ cannot `request` runtime access.
 Every session depends on some resources (an MCP gateway, the container VM, the
 network) without holding a shared claim, so the ledger cannot show who relies on
 them. The registry marks these `ambient`. Before changing one, take the
-exclusive claim, then send the other sessions a heads-up through the harness's
+exclusive claim, then send the other sessions a heads-up through your client's
 session messaging (in Claude Code, `ListAgents` then `SendMessage`) and wait for
-"ready" or "hold". Send an all-clear afterwards. Get the user's OK when the
-blast radius reaches people (household network, remote users).
+"ready" or "hold". Send an all-clear afterwards. Where the client has no session
+messaging, tell the user instead. Get the user's OK when the blast radius
+reaches people (household network, remote users, home automation).
 
 ## Registry
 
 A machine opts in with a registry file, by default
 `~/.config/agents-local/resource-coordination/registry.json`
 (`RESOURCE_COORDINATION_REGISTRY` overrides it). Hostnames and machine names
-belong there, never in this skill.
+belong there, never in this skill. Check it with `scripts/guard.py validate`.
 
 ```json
 {
@@ -60,7 +61,7 @@ belong there, never in this skill.
       "ambient": true,
       "why": "restarting it drops every session's tools",
       "rules": [
-        {"id": "gateway-docker",
+        {"id": "gateway-docker", "strict": true,
          "all": ["\\bdocker\\b.*\\s(?:restart|stop|up|down)\\b", "\\bgateway\\b"],
          "none": ["^\\s*(?:sudo\\s+)?ssh\\b"]}
       ]
@@ -71,8 +72,9 @@ belong there, never in this skill.
       "target": "app-stack",
       "rules": [
         {"id": "app-tests", "mode": "holder", "all": ["\\brun-integration-tests\\b"]},
-        {"id": "app-start", "mode": "route", "all": ["\\bstart-app-stack\\b"],
-         "message": "The coordinator's adapter starts the app stack."}
+        {"id": "app-deploy", "mode": "route", "all": ["\\bdeploy-app-artifacts\\b"]},
+        {"id": "app-lifecycle", "mode": "deny", "all": ["\\b(?:start|stop)-app-stack\\b"],
+         "message": "The coordinator's adapter starts and stops the app stack."}
       ]
     }
   ]
@@ -83,20 +85,36 @@ belong there, never in this skill.
 |---|---|
 | `key`, `contains` | The resource and the keys a claim on it must also cover |
 | `mode` | `guard` (default) or `turn`; sets the default rule mode |
-| `target` | Turn mode: the registered target ID a use or turn must be on |
+| `target` | Turn mode: the registered target ID (any case); a rule-level `target` overrides it |
 | `ambient`, `why`, `message` | Text for the deny message |
+| rule `id` | Unique across the whole registry |
 | rule `tool` | Regex over the tool name; default `Bash\|PowerShell\|Monitor` |
 | rule `all`, `none` | Regexes that must all match, and that must not match |
-| rule `mode` | `claim`, `holder` or `route` (below) |
-| rule `strict` | Deny until access is held; default true for `holder` and `route` |
+| rule `scope` | `command` to match the whole command at once instead of each part |
+| rule `mode` | `claim`, `holder`, `route` or `deny` (below) |
+| rule `strict` | Deny until access is held; default true for every mode except `claim` |
 | `ignore` | Command parts the guard never judges, such as commit messages |
 
 Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
-part. A shell command is split on unquoted `;`, `&`, `|` and newlines, and each
-part is judged alone, so `git commit ... && docker restart x` still triggers.
-`cd` and `pushd` parts set the working directory for the parts after them, and
-the payload's working directory is the starting point; patterns see it on a
-`# cwd: <path>` line. A part that runs `resource_room.py` is never judged.
+part. Patterns scan at most the first 8,000 characters of a part; write option
+lists so each token has a single parse, or a long command can backtrack.
+
+How a shell command is read:
+
+- It is split on unquoted `;`, `&`, `|` and newlines, and each part is judged
+  alone, so `git commit ... && docker restart x` still triggers.
+- Line continuations are joined, `#` comments dropped, and leading `(`, `{` and
+  `!` removed. The contents of `$(...)` and backticks are judged as parts too.
+- A heredoc body is folded into the line that opened it as one quoted argument,
+  so `ssh host <<EOF ... EOF` reads as `ssh host '<body>'`.
+- `cd` and `pushd` parts set the working directory for later parts (relative
+  paths are resolved; a path with a variable makes it unknown), starting from
+  the payload's working directory. `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME` and
+  `COMPOSE_PROJECT_DIRECTORY` assignments are tracked the same way. `all`
+  patterns see these on `# cwd:` and `# env:` lines; `none` and `ignore`
+  patterns see only the part.
+- A part that runs this skill's `resource_room.py` is never judged.
+
 For other tools, patterns see the tool input as JSON.
 
 ## The guard hook
@@ -106,34 +124,68 @@ For other tools, patterns see the tool input as JSON.
 | Mode | Allows when the calling harness session holds | Use |
 |---|---|---|
 | `claim` | exclusive claims on the key and everything it `contains` | Guard mode |
-| `holder` | an active runtime use, or the prepared turn, on the target | Turn: using the running instance |
-| `route` | the prepared turn on the target | Turn: lifecycle, rebuild and deploy commands |
+| `holder` | an active runtime use, or the prepared turn, on the target | Turn: testing or reproducing against the running instance |
+| `route` | the prepared turn on the target | Turn: rebuilding or deploying loaded artifacts |
+| `deny` | never | Turn: the adapter's own start and stop commands |
 
 - `pre-tool` (PreToolUse): denies a matching call without the required access,
-  naming the exact `join` (with `clientSession` pinned) and `claim` or `request`
-  commands, any current holders, and recovery steps when the ledger reports a
-  boot mismatch. A non-strict rule lets the identical command through once when
-  it is retried within 10 minutes, so a false match costs one retry; holding the
-  access clears that allowance. It never takes a claim itself and never creates
-  the root.
-- **Fail open:** if the registry is broken or the ledger cannot be read (for
-  example lock contention), the call is allowed and a `systemMessage` says it was
+  once, listing every resource the command needs, the exact `join` (with
+  `clientSession` pinned) and the `claim` or `request` commands, and current
+  holders. A non-strict rule lets the identical command (same text and working
+  directory) through once when it is retried within 10 minutes and no other
+  session holds or waits for the resource; holding the access clears that
+  allowance.
+- **Busy ledger:** when another process holds the ledger lock, the guard retries
+  once, then denies with "retry in a few seconds".
+- **Fail open:** a broken registry, an unreadable ledger, a missing session ID
+  or any internal error allows the call, with a `systemMessage` saying it was
   not checked.
 - `session-end` (SessionEnd): cancels the session's queued requests, releases
-  its manual claims, then leaves, except a session that takes part in a running
-  target, whose leave could park it.
-- `check [--tool T] [--cwd D] "<command>"`: prints the rules a command triggers.
+  its runtime uses and manual claims, then leaves, except a session that takes
+  part in a running target, whose leave could park it.
+- `check [--tool T] [--cwd D] "<command>"` prints the rules a command triggers;
+  `validate` checks the registry; `status` prints live sessions, claims, the
+  runtime and, after a reboot, the recovery commands.
 
-Without a registry both hooks do nothing. Decisions are logged as JSON lines to
+Without a registry the hooks do nothing. Decisions are logged as JSON lines to
 `~/.local/state/resource-coordination/guard.log` (registry `log` overrides it).
 
-The guard matches command text. A change made inside a script, an alias or an
-interpreter gets past it, and a hook only sees the tools its matcher routes. It
-backs up the rule; it is not a boundary.
+## Limits and trust
 
-## Orphaned claims
+The guard reads command text. A change made inside a script, through an alias, by
+container ID only, or from a client whose hooks it does not see gets past it; it
+backs up the rule and is not a security boundary. The coordinator is cooperative:
+a session ID is a bearer token, so a session that reads another's ID from
+`inspect` can release its claims, and the retry markers in the temp directory are
+not secret. Subagents share their parent's harness session ID, so they share its
+claims, retry allowances and session end. On Windows PowerShell 5.1, pass JSON
+with `--request-file` rather than an inline `--request-json`.
 
-Claims never expire, by design. When a session crashed while holding one,
-`inspect`, show the user the holder and its purpose, and on their OK `release`
-with the owner's `sessionId` from the snapshot. After a reboot the ledger
-refuses most actions until one `recover`; see [recovery.md](recovery.md).
+## One owner per mode
+
+On a machine that already runs its own Turn guard, keep Turn rules out of the
+registry, or replace that guard; two guards on the same command give two sets of
+instructions. To write Turn rules: register the target first (the ID is in
+`inspect`); a `holder` or `route` rule for an unregistered target denies until
+it exists. Map tests and reproduction to `holder`, rebuilds and deploys of loaded
+artifacts to `route`, and the adapter's own start and stop commands to `deny`.
+Reading logs and status needs no rule.
+
+## After a reboot or a crash
+
+Claims never expire, by design. When a session crashed holding one, show the
+user the holder and its purpose (`guard.py status`), and on their OK `release`
+with the owner's `sessionId` from the snapshot.
+
+After a reboot, join and claim fail until the ledger is reconciled, and the
+recovery-only join is refused while any session never left. Release still works
+under a boot mismatch, so with the user's OK:
+
+1. `release` each dead session's manual claims with its recorded `sessionId`.
+2. `recover` with `confirm: "RECONCILE"`, `mode: "verify-stopped"` and the
+   runtime generation from `inspect`, as any session that never left. With no
+   registered target this inspects nothing.
+3. `leave` each dead session.
+
+`guard.py status` and the guard's deny message print these commands with the
+real IDs. With registered targets, follow [recovery.md](recovery.md).
