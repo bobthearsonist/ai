@@ -85,7 +85,7 @@ belong there, never in this skill. Check it with `scripts/guard.py validate`.
 |---|---|
 | `key`, `contains` | The resource and the keys a claim on it must also cover |
 | `mode` | `guard` (default) or `turn`; sets the default rule mode |
-| `target` | Turn mode: the registered target ID (any case); a rule-level `target` overrides it |
+| `target` | Turn mode: the registered target ID (any case), or `*` for any target; a rule-level `target` overrides it |
 | `ambient`, `why`, `message` | Text for the deny message |
 | rule `id` | Unique across the whole registry |
 | rule `tool` | Regex over the tool name; default `Bash\|PowerShell\|Monitor` |
@@ -95,13 +95,28 @@ belong there, never in this skill. Check it with `scripts/guard.py validate`.
 | rule `strict` | Deny until access is held; default true for every mode except `claim` |
 | rule `registered` | Apply the rule only when the command names a registered target (below) |
 | rule `unreadable` | When the ledger cannot be read: `allow` (default), `ask` or `deny` |
+| rule `requires_ledger` | Apply only when the ledger exists on this machine |
+| rule `reason` | Replace the generated instructions for this rule in deny and ask text |
 | `ignore` | Command parts the guard never judges, such as commit messages |
 | `include` | Globs of registry fragments to add; each glob's newest match is used |
-| `shadow` | `true`, or `{"compare": [command...]}`: evaluate and log, enforce nothing |
+| `shadow` | `true`, or `{"compare": [command...]}`: evaluate and log, enforce nothing. `RESOURCE_GUARD_SHADOW=1` turns it on only when the registry has no `shadow` key |
 
 Every `*.json` in a `registry.d` folder beside the registry is added as a fragment
-too. A fragment holds `resources` and `ignore` only, so a plugin can ship its own
-rules and a machine opts in by listing the plugin's file under `include`.
+too. A fragment holds `version`, `resources` and `ignore` only, so a plugin can
+ship its own rules and a machine opts in by listing the plugin's file under
+`include`. Each fragment is loaded on its own: its rule IDs are prefixed with
+its name (`<file or folder>/<id>`), its `ignore` patterns apply to its own rules
+only, and a fragment that fails to parse or validate is skipped and logged while
+the rest of the registry keeps working; a skipped fragment adds a notice to the
+next guarded call. Fragments must be regular files under 256 KB. `include` tries
+each glob's matches newest first (natural version order of the path) and uses
+the first valid one; a relative glob resolves against the registry's folder.
+
+Unknown keys anywhere in the registry are errors, and `version` must be the
+schema version this guard reads (1), so a typo or a newer feature never loads as
+a silently weaker rule. Patterns with a nested quantifier (`(a*)*`) are rejected,
+and matching for one call stops after 4 seconds where the platform allows it,
+failing open with a message.
 
 Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
 part. Patterns scan at most the first 8,000 characters of a part; write option
@@ -121,7 +136,9 @@ How a shell command is read:
   `COMPOSE_PROJECT_DIRECTORY` assignments are tracked the same way. `all`
   patterns see these on `# cwd:` and `# env:` lines; `none` and `ignore`
   patterns see only the part.
-- A part that runs this skill's `resource_room.py` is never judged.
+- A part that runs this skill's `resource_room.py` is never judged, and neither is
+  an `ignore`d part, unless it writes a file (`>`, `>>`, `tee`, `dd of=`, `cp`,
+  `mv`, `sed -i`): `echo ... > file` is judged like any other write.
 
 For other tools, patterns see the tool input as JSON.
 
@@ -152,10 +169,22 @@ A `registered` condition ties a rule to the ledger's targets:
 
 The `capture` group `name` (or `default`) is compared, ignoring case, with the
 values at `fields` in targets whose `config.provider` matches. A registered name
-applies the rule's mode; an unregistered one applies `otherwise` (`allow`,
-`ask` or `deny`). A name the command does not spell literally (an `opaque`
+applies the rule's mode; an unregistered one applies `otherwise` (`ask` by
+default, or `allow` or `deny`). A name the command does not spell literally (an `opaque`
 match, or one with `$`, `*` or similar) counts as registered whenever a target
-of that provider exists.
+of that provider exists, or always with `opaque_always`. The rule is judged on
+every part of a chained command, and applies when any part names a registered
+target.
+
+- `args_after`: take every positional word after this pattern, parsed like a
+  shell (quotes removed, flags and redirections skipped), as the names. Prefer
+  it to `capture`: `stop 'x'`, `stop --wait x` and `stop a x` all name `x`.
+- `capture_all`: compare every match of `capture`, not just the first.
+- `any_target`: registered whenever a target of the provider exists.
+- A field can be an object: `{"path": "resources[].identity", "strip":
+  "k3d-cluster:", "template": "k3d-{value}-", "match": "prefix"}` strips a
+  prefix from the value, builds the expected name from the template, and
+  compares by prefix (for names derived from a registered one) or equality.
 
 - `pre-tool` (PreToolUse): denies a matching call without the required access,
   once, listing every resource the command needs, the exact `join` (with
@@ -166,9 +195,10 @@ of that provider exists.
   allowance.
 - **Busy ledger:** when another process holds the ledger lock, the guard retries
   once, then denies with "retry in a few seconds".
-- **Fail open:** a broken registry, an unreadable ledger, a missing session ID
-  or any internal error allows the call, with a `systemMessage` saying it was
-  not checked.
+- **Fail open:** a broken base registry, an unreadable ledger, a missing session
+  ID or any internal error allows the call, with a `systemMessage` saying it
+  was not checked. Two opt-in exceptions: a rule's `unreadable: ask` or `deny`,
+  and the busy-ledger deny above.
 - `session-end` (SessionEnd): cancels the session's queued requests, releases
   its runtime uses and manual claims, then leaves, except a session that takes
   part in a running target, whose leave could park it.
@@ -178,17 +208,25 @@ of that provider exists.
   summarises the log, including shadow-mode agreement.
 - **Clients:** the guard reads Claude Code payloads and Copilot payloads
   (camelCase, `toolArgs` as a JSON string) and answers in both shapes. A Copilot
-  subagent carries its own session ID, which never matches a claim, so under
-  Copilot a strict rule allows one retry instead of denying forever.
+  subagent's runtime use is recorded under its own session ID, which never
+  matches (the client is decided by the payload shape, never the environment), so under Copilot `holder` and `route` rules allow one retry. Guard
+  claims stay strict: the printed `join` pins the session ID. The plugin ships a
+  Claude Code `hooks.json`; how Copilot loads it is not yet verified.
 
-The hooks ship as the `resource-coordination` plugin, rooted at this skill's
-folder (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`),
-so the hook and the script it runs always come from the same version. Install
-it from the marketplace that lists this skill; the skill itself is delivered
-separately.
+The `resource-coordination` plugin is rooted at this skill's folder
+(`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`). A
+plugin with `SKILL.md` at its root also loads that skill, so the plugin
+delivers the skill, the hooks and the script together, at one version. A machine
+that also syncs the skill folder should mark it as plugin-delivered (for this
+toolkit, `plugins.resource-coordination.delivers: resource-coordination` in
+`local.yaml`), or the skill is listed twice. The manifest has no `version`, so
+each commit is a new version and `plugin update` picks it up. The launcher runs
+under `sh`; on Windows that needs Git Bash, as Claude Code itself does.
 
 Without a registry the hooks do nothing. Decisions are logged as JSON lines to
-`~/.local/state/resource-coordination/guard.log` (registry `log` overrides it).
+`~/.local/state/resource-coordination/guard.log` (registry `log` overrides it),
+created readable by the owner only. Command text is kept for tuning, with
+credentials, authorization values and long tokens redacted.
 
 ## Limits and trust
 
@@ -218,11 +256,23 @@ with this one:
 
 1. Express the plugin's rules as a registry fragment that the plugin ships, and
    list it under `include` in the machine's registry.
-2. Run this guard in shadow mode next to the old one, comparing decisions:
+2. Replay a corpus of real commands through both guards offline (registered,
+   unregistered, opaque, chained, Copilot and unreadable cases) and fix the
+   fragment until they agree; keep the corpus as a test in the plugin's repo.
+3. Run this guard in shadow mode next to the old one, comparing decisions:
    `"shadow": {"compare": ["node", "<path to the old guard>"]}`. The old guard
-   keeps enforcing; this one logs both decisions.
-3. Read `guard.py report` until the decisions agree, adjusting the fragment.
-4. Remove the old guard's hook and turn shadow mode off, in the same change.
+   keeps enforcing; this one logs both decisions, the cwd, tool, client and both
+   reasons. The reference runs alongside the evaluation with a 5 second budget,
+   and a crash, bad output or a non-zero exit is logged as an error, never as an
+   allow; exit code 2 and `"decision": "block"` count as denies. A reference that
+   runs too long is killed with its whole process group.
+4. Read `guard.py report` and switch over only when every rule has enough
+   samples (`--min-samples`, default 20), no disagreement is unexplained over a
+   week, both clients you use appear, and the `ask` and unreadable paths have
+   been exercised.
+5. Switch over in order: install this plugin and confirm it runs, turn shadow
+   mode off, then remove the old guard's hook in its own plugin release. To roll
+   back, turn shadow mode back on and restore the old hook.
 
 ## After a reboot or a crash
 
