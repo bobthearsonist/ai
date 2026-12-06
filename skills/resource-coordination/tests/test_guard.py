@@ -451,17 +451,103 @@ class GuardTest(unittest.TestCase):
         self.assertIn("cannot be checked", self.denied("uci commit network"))
         self.assertIn("unchecked", self.hook("docker restart gateway")["systemMessage"])
 
-    def test_copilot_payload_and_retry(self):
-        payload = {"sessionId": "cp-1", "toolName": "bash",
-                   "toolArgs": json.dumps({"command": "uci commit network"})}
-        env = {**self.env, "COPILOT_HOOK_DEPTH": "1"}
-        def run():
-            done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
-                                  capture_output=True, text=True, env=env)
-            return json.loads(done.stdout) if done.stdout.strip() else None
-        first = run()
-        self.assertEqual(first["permissionDecision"], "deny")
-        self.assertIsNone(run(), "a strict rule allows one retry for Copilot, whose subagent ids never match")
+    def copilot(self, command):
+        payload = {"sessionId": "cp-1", "toolName": "bash", "toolArgs": json.dumps({"command": command})}
+        done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
+                              capture_output=True, text=True, env={**self.env, "COPILOT_HOOK_DEPTH": "1"})
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    def test_copilot_turn_rules_retry_but_guard_rules_stay_strict(self):
+        self.assertEqual(self.copilot("run-app-tests")["permissionDecision"], "deny")
+        self.assertIsNone(self.copilot("run-app-tests"), "a Copilot subagent's use never matches, so one retry")
+        self.assertEqual(self.copilot("uci commit network")["permissionDecision"], "deny")
+        self.assertEqual(self.copilot("uci commit network")["permissionDecision"], "deny", "claims stay strict")
+
+    # Architect review fixes -------------------------------------------------
+
+    def add_resource(self, resource):
+        registry = json.loads(self.registry.read_text())
+        registry["resources"].append(resource)
+        self.registry.write_text(json.dumps(registry))
+
+    def test_every_part_counts_for_registered_rules(self):
+        self.register_k3d_target()
+        self.assertIn("do not run this yourself", self.denied("k3d cluster stop scratch && k3d cluster stop spine"))
+
+    def test_registered_field_options(self):
+        self.register_k3d_target()
+        self.add_resource({"key": "k3d:nodes", "rules": [
+            {"id": "node-stop", "mode": "deny", "all": [r"\bk3d\s+node\s+stop\b"], "reason": "park the target",
+             "registered": {"provider": "k3d", "capture_all": True,
+                            "capture": r"(?:^|\s)(?P<name>k3d-[\w-]+)",
+                            "fields": [{"path": "config.k3d.name", "template": "k3d-{value}-", "match": "prefix"},
+                                       {"path": "resources[].identity", "strip": "k3d-cluster:",
+                                        "template": "k3d-{value}-", "match": "prefix"}],
+                            "otherwise": "allow"}}]})
+        self.assertIn("park the target", self.denied("k3d node stop k3d-other-agent-0 k3d-spine-server-0"))
+        self.assertIsNone(self.hook("k3d node stop k3d-other-agent-0", session="b"))
+
+    def test_any_target_and_otherwise_deny_beat_ask(self):
+        self.register_k3d_target()
+        self.add_resource({"key": "apphost", "rules": [
+            {"id": "apphost-run", "mode": "ask", "all": [r"\baspire\s+run\b"],
+             "registered": {"provider": "aspire", "any_target": True, "otherwise": "deny"}}]})
+        reason = self.denied("aspire run")
+        self.assertNotIn("approval prompt", reason, "an unregistered result with otherwise=deny is a deny")
+
+    def test_requires_ledger_and_any_target_holder(self):
+        self.add_resource({"key": "stack:any", "mode": "turn", "target": "*", "rules": [
+            {"id": "any-use", "requires_ledger": True, "all": [r"\buse-any-stack\b"]}]})
+        self.assertIsNone(self.hook("use-any-stack"), "no ledger on this machine: the rule does not apply")
+        target = self.register_app_target()
+        self.assertIsNotNone(self.denied("use-any-stack"))
+        joined = self.join("s-1", "stack:app")
+        queued = self.room("request", {"sessionId": joined["sessionId"], "roomId": joined["roomId"],
+                                       "targetId": "app", "fingerprint": target["fingerprint"],
+                                       "descriptorGeneration": target["generation"], "purpose": "t"})["data"]
+        self.room("activate", {"sessionId": joined["sessionId"], "requestId": queued["id"]})
+        self.assertIsNone(self.hook("use-any-stack"), "a use on any target satisfies target '*'")
+
+    def test_unknown_keys_and_versions_are_rejected(self):
+        registry = json.loads(self.registry.read_text())
+        registry["resources"][0]["rules"][0]["registerd"] = {}
+        self.registry.write_text(json.dumps(registry))
+        done = subprocess.run([sys.executable, str(GUARD), "validate"], capture_output=True, text=True, env=self.env)
+        self.assertIn("unknown key 'registerd'", done.stdout)
+        registry["resources"][0]["rules"][0].pop("registerd")
+        registry["version"] = 9
+        self.registry.write_text(json.dumps(registry))
+        done = subprocess.run([sys.executable, str(GUARD), "validate"], capture_output=True, text=True, env=self.env)
+        self.assertIn("version 9 is not supported", done.stdout)
+
+    def test_bad_fragment_is_skipped_and_ids_are_namespaced(self):
+        fragments = self.tmp / "registry.d"
+        fragments.mkdir()
+        (fragments / "broken.json").write_text("{nope")
+        (fragments / "work.json").write_text(json.dumps({"ignore": [r"^\s*cat\b"], "resources": [
+            {"key": "stack:work", "rules": [{"id": "work-thing", "all": [r"\bwork-thing\b"]}]}]}))
+        self.assertIn("docker:gateway", self.denied("docker restart gateway"), "the base registry still works")
+        reason = self.denied("work-thing now", session="b")
+        self.assertIn("stack:work", reason)
+        self.assertIsNone(self.hook("cat work-thing.log", session="c"), "a fragment's ignore applies to its rules")
+        self.assertIsNotNone(self.denied("cat x; docker restart gateway", session="d"),
+                             "but never to other resources' rules")
+        logged = [e for e in self.log_entries() if e.get("event") == "fragment-skipped"]
+        self.assertTrue(logged and "broken.json" in logged[0]["problem"])
+        done = subprocess.run([sys.executable, str(GUARD), "check", "work-thing"], capture_output=True, text=True,
+                              env=self.env)
+        self.assertIn("work/work-thing", done.stdout)
+
+    def test_crashing_reference_is_an_error_not_an_allow(self):
+        reference = self.tmp / "crash.py"
+        reference.write_text("import sys\nsys.stderr.write('boom')\nsys.exit(1)\n")
+        self.write_registry(shadow={"compare": [sys.executable, str(reference)]})
+        self.hook("uci commit network")
+        entry = [e for e in self.log_entries() if e.get("shadow")][-1]
+        self.assertEqual(entry["reference"], "error:exit 1")
+        self.assertEqual(entry["client"], "other")
+        done = subprocess.run([sys.executable, str(GUARD), "report"], capture_output=True, text=True, env=self.env)
+        self.assertIn("1 reference errors", done.stdout)
 
     def test_registry_fragments(self):
         fragments = self.tmp / "registry.d"
@@ -476,6 +562,121 @@ class GuardTest(unittest.TestCase):
         self.write_registry(include=[str(plugin / "*" / "registry.json")])
         self.assertIn("printer:office", self.denied("printer-reset now"))
         self.assertIn("plugin:0.10.0", self.denied("plugin-thing go", session="b"), "the newest include match wins")
+
+
+    # Red-team fixes ----------------------------------------------------------
+
+    def test_ignored_command_that_writes_a_file_is_judged(self):
+        self.add_resource({"key": "config:guard", "rules": [
+            {"id": "guard-config", "strict": True, "tool": "Bash|Edit|Write",
+             "all": [r"registry(?:\.json|\.d/)|\.resource-rooms/"]}]})
+        registry = json.loads(self.registry.read_text())
+        registry["ignore"].append(r"^\s*(?:echo|cat|printf)\b")
+        self.registry.write_text(json.dumps(registry))
+        self.assertIsNotNone(self.denied("echo '{}' > ~/.config/x/registry.d/x.json"))
+        self.assertIsNotNone(self.denied("cat > ~/.resource-rooms/state.json <<< '{'", session="b"))
+        self.assertIsNone(self.hook("echo registry.d is a folder", session="c"))
+        self.assertIsNotNone(self.denied(tool="Write", tool_input={"file_path": "/x/registry.json", "content": "{}"},
+                                         session="d"))
+
+    def test_malformed_fragments_never_disable_the_base_rules(self):
+        fragments = self.tmp / "registry.d"
+        fragments.mkdir()
+        bad = ['{"resources":[1]}', '{"resources":[{"key":5}]}', '{"resources":[{"key":"a:b","rules":[1]}]}',
+               '{"ignore":5,"resources":[]}', '{"resources":[{"key":"a:c","rules":[{"id":"x","tool":5}]}]}',
+               '{"resources":[{"key":"a:d","contains":5}]}', '{"resources":[{"key":"a:e","rules":[{"id":"y","all":[5]}]}]}',
+               '{"resources":[{"key":"a:f","rules":[{"id":"z","all":"()"}]}]}']
+        for index, text in enumerate(bad):
+            (fragments / f"bad{index}.json").write_text(text)
+        (fragments / "utf.json").write_bytes(b"\xff\xfe")
+        (fragments / "deep.json").write_text("[" * 100000 + "]" * 100000)
+        os.mkfifo(fragments / "fifo.json")
+        self.assertIn("docker:gateway", self.denied("docker restart gateway"))
+        done = subprocess.run([sys.executable, str(GUARD), "validate"], capture_output=True, text=True, env=self.env,
+                              timeout=20)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not a regular file", done.stdout)
+
+    def test_backtracking_patterns_are_rejected(self):
+        registry = json.loads(self.registry.read_text())
+        registry["resources"][0]["rules"][0]["all"].append(r"^(\s*\S*)*$Z")
+        self.registry.write_text(json.dumps(registry))
+        done = subprocess.run([sys.executable, str(GUARD), "validate"], capture_output=True, text=True, env=self.env)
+        self.assertIn("backtracks exponentially", done.stdout)
+
+    def test_relative_include_resolves_against_the_registry(self):
+        (self.tmp / "frag").mkdir()
+        (self.tmp / "frag" / "a.json").write_text(json.dumps({"resources": [
+            {"key": "rel:thing", "rules": [{"id": "rel-thing", "all": [r"\brel-thing\b"]}]}]}))
+        self.write_registry(include=["frag/*.json"])
+        self.assertIn("rel:thing", self.denied("rel-thing go"))
+
+    def test_include_falls_back_to_the_newest_valid_copy(self):
+        cache = self.tmp / "cache"
+        for version, body in (("1.0.0", {"resources": [{"key": "p:x", "rules": [{"id": "p-x", "all": [r"\bp-x\b"]}]}]}),
+                              ("2.0.0", {"resources": [{"key": "p:x", "rules": [{"id": "p-x", "newfield": 1}]}]})):
+            (cache / version).mkdir(parents=True)
+            (cache / version / "registry.json").write_text(json.dumps(body))
+        self.write_registry(include=[str(cache / "*" / "registry.json")])
+        result = self.hook("p-x now")
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("skipped 1 registry fragment", result["systemMessage"])
+
+    def test_trailing_substitution_in_an_ignored_command_is_judged(self):
+        registry = json.loads(self.registry.read_text())
+        registry["ignore"].append(r"^\s*(?:echo|ls|cat)\b")
+        self.registry.write_text(json.dumps(registry))
+        self.assertIsNotNone(self.denied("echo $(docker restart gateway)"))
+        self.assertIsNotNone(self.denied("cat <(docker restart gateway)", session="b"))
+
+    def test_shell_parsed_names_for_registered_rules(self):
+        self.register_k3d_target()
+        self.add_resource({"key": "k3d:args", "rules": [
+            {"id": "k3d-stop-args", "mode": "deny", "all": [r"\bk3dx\s+cluster\s+stop\b"],
+             "registered": {"provider": "k3d", "fields": ["config.k3d.name"], "args_after": r"\bstop\b",
+                            "default": "k3s-default", "otherwise": "allow"}}]})
+        for index, command in enumerate(["k3dx cluster stop 'spine'", 'k3dx cluster stop "spine"',
+                                         "k3dx cluster stop --timeout 5s spine", "k3dx cluster stop scratch spine",
+                                         "k3dx cluster stop spine>/dev/null", "k3dx cluster stop sp\\ine"]):
+            self.assertIsNotNone(self.denied(command, session=f"q{index}"), command)
+        self.assertIsNone(self.hook("k3dx cluster stop scratch", session="z"))
+
+    def test_environment_cannot_switch_off_enforcement(self):
+        self.write_registry(shadow=False)
+        env = dict(self.env, RESOURCE_GUARD_SHADOW="1")
+        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "uci commit network"}}
+        done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env)
+        self.assertIn('"deny"', done.stdout)
+        payload["transcript_path"] = "/tmp/t.jsonl"
+        payload["tool_input"] = {"command": "run-app-tests"}
+        env = dict(self.env, COPILOT_HOOK_DEPTH="1")
+        for _ in range(2):
+            done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env)
+            self.assertIn('"deny"', done.stdout, "a Claude Code payload is never treated as Copilot")
+
+    def test_reference_exit_2_is_a_deny_and_bad_output_is_an_error(self):
+        blocker = self.tmp / "blocker.py"
+        blocker.write_text("import sys\nsys.stderr.write('blocked')\nsys.exit(2)\n")
+        weird = self.tmp / "weird.py"
+        weird.write_text("print('[]')\n")
+        self.write_registry(shadow={"compare": [sys.executable, str(blocker)]})
+        self.hook("uci commit network")
+        self.write_registry(shadow={"compare": [sys.executable, str(weird)]})
+        self.hook("uci commit network", session="b")
+        entries = [e for e in self.log_entries() if e.get("shadow")]
+        self.assertEqual([e["reference"] for e in entries], ["deny", "error:output"])
+
+    def test_redaction(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import guard
+        for secret, text in [("abc123def456", "curl -H 'Authorization: Bearer abc123def456' x"),
+                             ("hunter2", "curl -u admin:hunter2 x"), ("hunter2", "redis-cli -a hunter2"),
+                             ("s3cr3t", "curl -H 'X-Auth-Token: s3cr3t' x"), ("pw", "git clone https://me:pw@host/r")]:
+            self.assertNotIn(secret, guard.redact(text), text)
+        for kept in ["docker compose -p playwright down", "docker restart " + "a1" * 32]:
+            self.assertEqual(guard.redact(kept), kept)
 
 
 if __name__ == "__main__":

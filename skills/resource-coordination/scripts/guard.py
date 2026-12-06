@@ -42,6 +42,9 @@ from __future__ import annotations
 
 import argparse
 import glob
+import shlex
+import signal
+import stat
 import hashlib
 import json
 import os
@@ -62,8 +65,23 @@ LEDGER_TIMEOUT = 6
 RETRY_WINDOW = 600          # seconds a denied command may be retried
 MARKER_MAX_AGE = 86400      # markers older than this are deleted
 MODES = ("claim", "holder", "route", "deny", "ask")
+SCHEMA_VERSION = 1
+TOP_KEYS = {"version", "root", "log", "ignore", "include", "shadow", "resources"}
+FRAGMENT_KEYS = {"version", "resources", "ignore"}
+RESOURCE_KEYS = {"key", "mode", "target", "contains", "ambient", "why", "message", "rules"}
+RULE_KEYS = {"id", "tool", "all", "none", "scope", "mode", "strict", "target", "message", "reason",
+             "registered", "unreadable", "requires_ledger"}
+REGISTERED_KEYS = {"provider", "fields", "capture", "capture_all", "default", "opaque", "opaque_always",
+                   "otherwise", "any_target", "args_after"}
+FIELD_KEYS = {"path", "match", "template", "strip"}
 POLICIES = ("allow", "ask", "deny")
 LOG_MAX_BYTES = 5 * 1024 * 1024
+FRAGMENT_MAX_BYTES = 256 * 1024
+MATCH_BUDGET = 4  # seconds for all pattern matching in one call; then fail open
+# Inputs that make an exponentially backtracking pattern stall; a pattern that takes longer
+# than PROBE_BUDGET on any of them is rejected. Safe patterns finish in microseconds.
+PROBES = ("a " * 26 + "!", "ab" * 40 + "!", " -a" * 26 + " !", "-" * 60 + "!", "x" * 4000)
+PROBE_BUDGET = 0.25
 FLAGS = re.IGNORECASE | re.DOTALL
 COORDINATOR_CALL = re.compile(
     r"""^\s*["']?(?:[^"'\s]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?["']?(?:\s+-\S+)*\s+["']?[^"'\s]*resource_room\.py\b""",
@@ -73,6 +91,10 @@ HEREDOC = re.compile(r"""<<-?\s*(?P<q>['"]?)(?P<tag>[A-Za-z_]\w*)(?P=q)""")
 
 
 class RegistryError(ValueError):
+    pass
+
+
+class MatchTimeout(Exception):
     pass
 
 
@@ -87,6 +109,7 @@ class Rule:
         self.target = rule.get("target") or resource.get("target")
         self.registered = rule.get("registered")
         self.unreadable = rule.get("unreadable", "allow")
+        self.requires_ledger = rule.get("requires_ledger", False)
 
 
 # Registry ------------------------------------------------------------------
@@ -96,38 +119,104 @@ def registry_path() -> Path:
     return Path(override).expanduser() if override else DEFAULT_REGISTRY
 
 
-def validate_registry(registry) -> list[str]:
-    errors = []
-    if not isinstance(registry, dict) or not isinstance(registry.get("resources"), list):
-        return ["expected an object with a 'resources' list"]
-    keys, ids = set(), set()
-    for pattern in registry.get("ignore", []):
+def validate_registry(registry, allowed_top=TOP_KEYS) -> list[str]:
+    try:
+        return _validate(registry, allowed_top)
+    except Exception as error:  # A malformed shape is an error, never a crash.
+        return [f"malformed registry ({type(error).__name__}: {error})"]
+
+
+def _patterns(value, where: str, errors: list) -> list[str]:
+    """A pattern list: strings only, compiled, and free of nested quantifiers."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        errors.append(f"{where}: expected a list of pattern strings")
+        return []
+    for pattern in value:
         try:
             re.compile(pattern)
         except re.error as error:
-            errors.append(f"ignore pattern {pattern!r}: {error}")
+            errors.append(f"{where} pattern {pattern!r}: {error}")
+        if backtracks(pattern):
+            errors.append(f"{where} pattern {pattern!r}: backtracks exponentially on long input")
+    return value
+
+
+def backtracks(pattern: str) -> bool:
+    """Run the pattern against worst-case probes under a short timer (POSIX main thread)."""
+    if not hasattr(signal, "setitimer"):
+        return False
+    try:
+        compiled = re.compile(pattern, FLAGS)
+    except re.error:
+        return False
+
+    def expired(*_):
+        raise MatchTimeout()
+    try:
+        previous = signal.signal(signal.SIGALRM, expired)
+    except ValueError:
+        return False
+    try:
+        for probe in PROBES:
+            signal.setitimer(signal.ITIMER_REAL, PROBE_BUDGET)
+            try:
+                compiled.search(probe)
+            except MatchTimeout:
+                return True
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+        return False
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _validate(registry, allowed_top) -> list[str]:
+    errors = []
+    if not isinstance(registry, dict) or not isinstance(registry.get("resources"), list):
+        return ["expected an object with a 'resources' list"]
+    if registry.get("version", SCHEMA_VERSION) != SCHEMA_VERSION:
+        errors.append(f"version {registry.get('version')} is not supported (this guard reads {SCHEMA_VERSION})")
+    errors += [f"unknown key {k!r}" for k in sorted(set(registry) - allowed_top)]
+    keys, ids = set(), set()
+    _patterns(registry.get("ignore", []), "ignore", errors)
+    if not isinstance(registry.get("include", []), list) or not all(
+            isinstance(p, str) for p in registry.get("include", [])):
+        errors.append("include: expected a list of glob strings")
     for resource in registry["resources"]:
+        if not isinstance(resource, dict):
+            errors.append(f"resource is not an object: {resource!r}")
+            continue
         key = resource.get("key")
-        if not key:
+        if not isinstance(resource.get("rules", []), list) or not isinstance(resource.get("contains", []), list):
+            errors.append(f"{key}: rules and contains must be lists")
+            continue
+        if not key or not isinstance(key, str):
             errors.append(f"resource without a key: {resource}")
             continue
         if key.casefold() in keys:
             errors.append(f"{key}: duplicate key")
         keys.add(key.casefold())
+        errors += [f"{key}: unknown key {k!r}" for k in sorted(set(resource) - RESOURCE_KEYS)]
         if resource.get("mode", "guard") not in ("guard", "turn"):
             errors.append(f"{key}: mode must be guard or turn")
         for rule in resource.get("rules", []):
+            if not isinstance(rule, dict):
+                errors.append(f"{key}: rule is not an object")
+                continue
             rid = rule.get("id")
-            if not rid:
+            if not rid or not isinstance(rid, str):
                 errors.append(f"{key}: rule without an id")
                 continue
             if rid in ids:
                 errors.append(f"{rid}: duplicate rule id")
             ids.add(rid)
+            errors += [f"{rid}: unknown key {k!r}" for k in sorted(set(rule) - RULE_KEYS)]
             mode = rule.get("mode") or ("holder" if resource.get("mode") == "turn" else "claim")
             if mode not in MODES:
                 errors.append(f"{rid}: unknown mode {mode!r}")
-            if mode in ("holder", "route") and not (rule.get("target") or resource.get("target")):
+            if mode in ("holder", "route") and not (rule.get("target") or resource.get("target")):  # "*" = any
                 errors.append(f"{rid}: {mode} rules need a target")
             if rule.get("unreadable", "allow") not in POLICIES:
                 errors.append(f"{rid}: unreadable must be one of {POLICIES}")
@@ -136,21 +225,30 @@ def validate_registry(registry) -> list[str]:
                 if not isinstance(condition, dict) or not isinstance(condition.get("fields", []), list):
                     errors.append(f"{rid}: registered needs an object with a 'fields' list")
                 else:
-                    if condition.get("otherwise", "allow") not in POLICIES:
+                    errors += [f"{rid}: registered: unknown key {k!r}" for k in sorted(set(condition) - REGISTERED_KEYS)]
+                    for field in condition.get("fields", []):
+                        if isinstance(field, dict):
+                            errors += [f"{rid}: registered field: unknown key {k!r}"
+                                       for k in sorted(set(field) - FIELD_KEYS)]
+                            if field.get("match", "equals") not in ("equals", "prefix"):
+                                errors.append(f"{rid}: registered field match must be equals or prefix")
+                        elif not isinstance(field, str):
+                            errors.append(f"{rid}: registered fields must be strings or objects")
+                    if condition.get("otherwise", "ask") not in POLICIES:
                         errors.append(f"{rid}: registered.otherwise must be one of {POLICIES}")
-                    for field in ("capture", "opaque"):
-                        if condition.get(field):
-                            try:
-                                re.compile(condition[field])
-                            except re.error as error:
-                                errors.append(f"{rid}: registered.{field} pattern: {error}")
-            for field in ("tool", "all", "none"):
-                values = rule.get(field, [])
-                for pattern in [values] if isinstance(values, str) else values:
-                    try:
-                        re.compile(pattern)
-                    except re.error as error:
-                        errors.append(f"{rid}: {field} pattern {pattern!r}: {error}")
+                    for field in ("capture", "opaque", "args_after"):
+                        if condition.get(field) is not None:
+                            _patterns(condition[field], f"{rid}: registered.{field}", errors)
+            if "tool" in rule and not isinstance(rule["tool"], str):
+                errors.append(f"{rid}: tool must be a pattern string")
+            elif "tool" in rule:
+                _patterns(rule["tool"], f"{rid}: tool", errors)
+            for field in ("all", "none"):
+                if field in rule:
+                    if isinstance(rule[field], str):
+                        errors.append(f"{rid}: {field} must be a list of patterns, not a string")
+                    else:
+                        _patterns(rule[field], f"{rid}: {field}", errors)
     for resource in registry["resources"]:
         for child in resource.get("contains", []):
             if child.casefold() not in keys:
@@ -167,34 +265,82 @@ def load_registry() -> dict | None:
             registry = json.load(handle)
         except json.JSONDecodeError as error:
             raise RegistryError(f"{path}: {error}") from error
-    for fragment in fragment_paths(path, registry):
-        try:
-            extra = json.loads(fragment.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise RegistryError(f"{fragment}: {error}") from error
-        if not isinstance(extra, dict):
-            raise RegistryError(f"{fragment}: expected an object")
-        registry["resources"] = list(registry.get("resources", [])) + list(extra.get("resources", []))
-        registry["ignore"] = list(registry.get("ignore", [])) + list(extra.get("ignore", []))
     errors = validate_registry(registry)
     if errors:
         raise RegistryError(f"{path}: " + "; ".join(errors))
+    registry["_skipped"] = []
+    for candidates in fragment_paths(path, registry):
+        for fragment in candidates:
+            problem = merge_fragment(registry, fragment)
+            if not problem:
+                break
+            registry["_skipped"].append(f"{fragment}: {problem}")
     return registry
+
+
+def read_fragment(fragment: Path) -> dict:
+    """Read a fragment only if it is a small regular file, so a FIFO, a device or a huge file
+    cannot hang or exhaust the hook."""
+    info = fragment.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    if info.st_size > FRAGMENT_MAX_BYTES:
+        raise ValueError(f"larger than {FRAGMENT_MAX_BYTES} bytes")
+    data = json.loads(fragment.read_bytes().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("expected an object")
+    return data
+
+
+def merge_fragment(registry: dict, fragment: Path) -> str | None:
+    """Add one fragment's resources, or return why it was skipped. Never raises."""
+    try:
+        return _merge_fragment(registry, fragment)
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+
+
+def _merge_fragment(registry: dict, fragment: Path) -> str | None:
+    """Its rule ids are prefixed with the fragment's name and its `ignore` patterns apply to
+    its own rules only, so a broken fragment is skipped and the rest keeps working."""
+    extra = read_fragment(fragment)
+    errors = validate_registry(extra, FRAGMENT_KEYS)
+    if errors:
+        return "; ".join(errors)
+    prefix = fragment.stem if fragment.parent.name == "registry.d" else fragment.parent.name
+    local_ignore = list(extra.get("ignore", []))
+    resources = json.loads(json.dumps(extra["resources"]))
+    for resource in resources:
+        for rule in resource.get("rules", []):
+            rule["id"] = f"{prefix}/{rule['id']}"
+            rule["none"] = list(rule.get("none", [])) + local_ignore
+    candidate = dict(registry, resources=list(registry["resources"]) + resources)
+    candidate.pop("_skipped", None)
+    errors = validate_registry(candidate)
+    if errors:
+        return "; ".join(errors)
+    registry["resources"] = candidate["resources"]
+    return None
 
 
 def natural_key(text: str) -> list:
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
 
 
-def fragment_paths(path: Path, registry: dict) -> list[Path]:
-    """Registry fragments: every *.json in registry.d beside the registry, then each
-    "include" glob's newest match (so a versioned plugin cache resolves to one copy)."""
-    found = sorted((path.parent / "registry.d").glob("*.json"))
+def fragment_paths(path: Path, registry: dict) -> list[list[Path]]:
+    """Registry fragments as groups of candidates: each *.json in registry.d beside the
+    registry is its own group; each "include" glob is one group, newest match first, so a
+    versioned plugin cache resolves to one copy and falls back when the newest is invalid.
+    A relative glob resolves against the registry's folder, never the session's."""
+    groups = [[p] for p in sorted((path.parent / "registry.d").glob("*.json"))]
     for pattern in registry.get("include", []):
-        matches = sorted(glob.glob(os.path.expanduser(pattern)), key=natural_key)
+        pattern = os.path.expanduser(pattern)
+        if not os.path.isabs(pattern):
+            pattern = str(path.parent / pattern)
+        matches = sorted(glob.glob(pattern), key=natural_key, reverse=True)
         if matches:
-            found.append(Path(matches[-1]))
-    return found
+            groups.append([Path(m) for m in matches])
+    return groups
 
 
 def root_path(registry: dict) -> Path:
@@ -268,15 +414,20 @@ def split_command(command: str) -> list[str]:
     cleaned = []
     for part in parts:
         part = part.strip()
-        # Subshells, groups and negation do not change what the command does.
-        part = re.sub(r"^(?:[({!]\s*)+", "", part)
-        part = re.sub(r"(?:\s*[)}])+$", "", part).strip()
+        # Subshells, groups and negation do not change what the command does. Strip only as
+        # many closing brackets as opening ones were stripped, so a trailing $(...) survives.
+        lead = re.match(r"^(?:[({!]\s*)*", part).group(0)
+        opened = lead.count("(") + lead.count("{")
+        part = part[len(lead):]
+        for _ in range(opened):
+            part = re.sub(r"\s*[)}]$", "", part)
+        part = part.strip()
         if part:
             cleaned.append(part)
     return cleaned
 
 
-SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
 COMPOSE_ENV = re.compile(r"^(?:export\s+)?(COMPOSE_(?:FILE|PROJECT_NAME|PROJECT_DIRECTORY))=(\S+)\s*$")
 MAX_MATCH_TEXT = 8000  # cap the text a pattern scans, so a huge command cannot stall the hook
 
@@ -318,8 +469,20 @@ def search(pattern: str, text: str) -> bool:
     return re.search(pattern, text[:MAX_MATCH_TEXT], FLAGS) is not None
 
 
+WRITES = re.compile(r"(?<![0-9&<])>{1,2}(?![&>])|\btee\b|\bdd\b[^|;&]*\bof=|\b(?:cp|mv|install|ln|sed\s+-i)\b")
+
+
+def writes_files(text: str) -> bool:
+    """Whether a part redirects into a file or copies over one (quoted text ignored)."""
+    unquoted = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", text)
+    return WRITES.search(unquoted) is not None
+
+
 def exempt(registry: dict, text: str) -> bool:
-    """Coordinator calls and ignored commands are not judged (their substitutions still are)."""
+    """Coordinator calls and ignored commands are not judged (their substitutions still are).
+    An ignored command that writes a file is judged, so `echo ... > file` cannot hide."""
+    if writes_files(text):
+        return False
     if COORDINATOR_CALL.search(text) and ("resource-coordination/scripts/resource_room.py" in text.replace("\\", "/")
                                           or str(COORDINATOR) in text):
         return True
@@ -334,6 +497,26 @@ def rule_matches(raw: dict, tool_name: str, text: str, context: str) -> bool:
 
 
 def matching_rules(registry: dict, tool_name: str, tool_input: dict, cwd: str = "") -> list[tuple[Rule, str]]:
+    """Matching under a time budget where the platform allows it (SIGALRM); a pattern that
+    backtracks for too long raises MatchTimeout, which the caller turns into a fail-open."""
+    if not hasattr(signal, "setitimer") or not hasattr(signal, "SIGALRM"):
+        return _matching_rules(registry, tool_name, tool_input, cwd)
+
+    def expired(*_):
+        raise MatchTimeout(f"pattern matching took longer than {MATCH_BUDGET} s")
+    try:
+        previous = signal.signal(signal.SIGALRM, expired)
+    except ValueError:  # not the main thread
+        return _matching_rules(registry, tool_name, tool_input, cwd)
+    signal.setitimer(signal.ITIMER_REAL, MATCH_BUDGET)
+    try:
+        return _matching_rules(registry, tool_name, tool_input, cwd)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _matching_rules(registry: dict, tool_name: str, tool_input: dict, cwd: str = "") -> list[tuple[Rule, str]]:
     """Return (rule, matched text) pairs that this tool call triggers.
 
     Rules with "scope": "command" see the whole command at once, for actions split across
@@ -352,10 +535,10 @@ def matching_rules(registry: dict, tool_name: str, tool_input: dict, cwd: str = 
             continue
         for resource in registry["resources"]:
             for raw in resource.get("rules", []):
-                if raw["id"] in seen or raw.get("scope") == "command":
+                if (raw["id"], text) in seen or raw["id"] in seen or raw.get("scope") == "command":
                     continue
                 if rule_matches(raw, tool_name, text, context):
-                    seen.add(raw["id"])
+                    seen.add((raw["id"], text))
                     matches.append((Rule(resource, raw), text))
     return matches
 
@@ -377,7 +560,7 @@ def inspect_ledger(root: Path) -> tuple[dict | None, dict, str | None]:
 
 def _inspect_once(root: Path) -> tuple[dict | None, dict, str | None]:
     if not (root / "state.json").is_file():
-        return {"sessions": [], "claims": [], "requests": [], "runtime": {}}, {}, None
+        return {"sessions": [], "claims": [], "requests": [], "runtime": {}}, {"missing": True}, None
     try:
         completed = subprocess.run(
             [sys.executable, str(COORDINATOR), "--root", str(root), "--action", "inspect"],
@@ -414,7 +597,9 @@ def held_keys(state: dict, mine: set[str], mode: str) -> set[str]:
 
 
 def same_target(rule: Rule, item: dict) -> bool:
-    return rule.target is None or str(item.get("targetId", "")).casefold() == rule.target.casefold()
+    if rule.target in (None, "*"):
+        return True
+    return str(item.get("targetId", "")).casefold() == rule.target.casefold()
 
 
 def has_access(rule: Rule, state: dict, mine: set[str]) -> bool:
@@ -535,6 +720,9 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
                          "other sessions a heads-up through your client's session messaging (in Claude Code, "
                          "ListAgents then SendMessage) and wait for 'ready' or 'hold'; send an all-clear after.")
     for rule in turn_rules:
+        if rule.rule.get("reason"):
+            lines += ["", f"`{rule.id}`: {rule.rule['reason']}"]
+            continue
         target = rule.target or "<targetId>"
         if rule.mode == "deny":
             lines += ["", f"`{rule.id}`: do not run this yourself. The coordinator's adapter starts and stops "
@@ -573,12 +761,22 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
 
 # Hooks ---------------------------------------------------------------------
 
-SECRET = re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|bearer)[\"']?\s*[=:]?\s*)\S+"
-                    r"|[A-Za-z0-9+/_=-]{32,}")
+# Secrets after a key word, credentials in URLs, and long tokens. Paths are kept: a slash is
+# not part of a token, so locations stay readable for tuning rules.
+SECRET = re.compile(
+    r"(?i)(authorization[\"']?\s*[=:]\s*(?:bearer|basic|token|digest)?\s*)\S+"
+    r"|((?:token|secret|password|passwd|api[_-]?key|x-auth[\w-]*|bearer)[\"']?\s*[=:]?\s*)\S+"
+    r"|((?:\s-u|--user)\s+[^\s:]+:)\S+"
+    r"|((?:\s-a|--pass(?:word)?)[\s=]+)\S+"
+    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"
+    r"|(?![0-9a-fA-F]{32,}\b)[A-Za-z0-9+_=-]{32,}")
 
 
-def redact(text: str, limit: int = 200) -> str:
-    return SECRET.sub(lambda m: (m.group(1) or "") + "<redacted>", text)[:limit]
+def redact(text: str, limit: int = 400) -> str:
+    def keep_prefix(match):
+        prefix = next((g for g in match.groups() if g), "")
+        return prefix + "<redacted>"
+    return SECRET.sub(keep_prefix, text)[:limit]
 
 
 def log_event(registry: dict, event: dict) -> None:
@@ -587,7 +785,8 @@ def log_event(registry: dict, event: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > LOG_MAX_BYTES:
             path.replace(path.with_name(path.name + ".1"))
-        with path.open("a", encoding="utf-8") as handle:
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **event}) + "\n")
     except OSError:
         pass
@@ -608,8 +807,9 @@ def normalize(payload: dict) -> dict:
         "cwd": payload.get("cwd") or "",
         # Claude Code's payload always carries transcript_path; Copilot's never does.
         "claude": isinstance(payload.get("transcript_path"), str) and payload["transcript_path"] != "",
-        "copilot": bool(os.environ.get("COPILOT_HOOK_DEPTH")) or (
-            payload.get("sessionId") is not None and not payload.get("session_id")),
+        # Decided by the payload alone: the environment can leak between nested clients.
+        "copilot": not payload.get("transcript_path") and (
+            (payload.get("sessionId") is not None and not payload.get("session_id")) or "toolArgs" in payload),
     }
 
 
@@ -643,14 +843,83 @@ def registered_status(rule: Rule, text: str, state: dict) -> str | None:
     targets = state.get("targets") or []
     if condition.get("provider"):
         targets = [t for t in targets if (t.get("config") or {}).get("provider") == condition["provider"]]
-    if condition.get("opaque") and search(condition["opaque"], text):
+    if condition.get("any_target"):
         return "registered" if targets else "unregistered"
+    if condition.get("opaque") and search(condition["opaque"], text):
+        return "registered" if targets or condition.get("opaque_always") else "unregistered"
+    if condition.get("args_after"):
+        names = positional_names(condition["args_after"], text)
+        if names is None:  # could not parse: treat as a name the command hides
+            return "registered" if targets or condition.get("opaque_always") else "unregistered"
+        names = names or ([condition["default"]] if condition.get("default") else [])
+        if not names:
+            return "registered" if targets else "unregistered"
+        if any(re.search(r"[$`*?\[\]{}%]", n) for n in names):
+            return "registered" if targets or condition.get("opaque_always") else "unregistered"
+        return "registered" if any(name_registered(n, targets, condition) for n in names) else "unregistered"
     match = re.search(condition["capture"], text, FLAGS) if condition.get("capture") else None
     name = (match.groupdict().get("name") if match else None) or condition.get("default")
+    name = unquote(name) if name else name
     if name is None or re.search(r"[$`*?\[\]{}%]", name):
         return "registered" if targets else "unregistered"
-    names = {v for t in targets for f in condition.get("fields", []) for v in field_values(t, f)}
-    return "registered" if name.casefold() in names else "unregistered"
+    names = [m.groupdict().get("name") for m in re.finditer(condition["capture"], text, FLAGS)] \
+        if condition.get("capture_all") and condition.get("capture") else [name]
+    names = [n for n in names if n] or [condition.get("default")]
+    if any(n is None or re.search(r"[$`*?\[\]{}%]", n) for n in names):
+        return "registered" if targets or condition.get("opaque_always") else "unregistered"
+    return "registered" if any(name_registered(n, targets, condition) for n in names) else "unregistered"
+
+
+def unquote(word: str) -> str:
+    try:
+        parts = shlex.split(word)
+    except ValueError:
+        return word
+    return parts[0] if len(parts) == 1 else word
+
+
+def positional_names(after: str, text: str) -> list[str] | None:
+    """Every positional word after the `after` match, parsed like a shell: quotes removed,
+    flags and redirections (with their targets) skipped. None when the text does not parse."""
+    match = re.search(after, text, FLAGS)
+    if not match:
+        return []
+    try:
+        lexer = shlex.shlex(text[match.end():], posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return None
+    names, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+            continue
+        redirect = re.match(r"^\d*(?:>>?|<)(.*)$", word)
+        if redirect:
+            skip = redirect.group(1) == ""
+            continue
+        if word.startswith("-"):
+            continue
+        names.append(word)
+    return names
+
+
+def name_registered(name: str, targets: list, condition: dict) -> bool:
+    name = name.casefold()
+    for field in condition.get("fields", []):
+        spec = {"path": field} if isinstance(field, str) else field
+        for target in targets:
+            for value in field_values(target, spec["path"]):
+                strip = spec.get("strip", "").casefold()
+                if strip:
+                    if not value.startswith(strip):
+                        continue
+                    value = value[len(strip):]
+                expected = spec.get("template", "{value}").format(value=value).casefold()
+                if (name.startswith(expected) if spec.get("match") == "prefix" else name == expected):
+                    return True
+    return False
 
 
 def ask_or_deny(event: dict, reason: str) -> dict:
@@ -664,7 +933,8 @@ def ask_reason(rules: list[Rule]) -> str:
     lines = [f"Resource guard: this command acts on {', '.join('`' + r.resource['key'] + '`' for r in rules)}, "
              "which needs your approval."]
     for rule in rules:
-        text = rule.rule.get("message") or rule.resource.get("message") or rule.resource.get("why")
+        text = (rule.rule.get("reason") or rule.rule.get("message") or rule.resource.get("message")
+                or rule.resource.get("why"))
         if text:
             lines.append(f"- `{rule.resource['key']}`: {text}")
     lines.append("Approving here applies to this exact command only.")
@@ -680,7 +950,8 @@ def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict 
         return None, None
     ids = [rule.id for rule, _ in matches]
     command = redact(str(event["tool_input"].get("command") or json.dumps(event["tool_input"])))
-    record = {"session": session_id, "rules": ids, "text": command}
+    record = {"session": session_id, "rules": ids, "text": command, "cwd": event["cwd"],
+              "tool": event["tool_name"], "client": "copilot" if event["copilot"] else "claude" if event["claude"] else "other"}
     if not session_id:
         return ({"systemMessage": f"Resource guard allowed {', '.join(ids)} unchecked: the hook got no session id."},
                 {**record, "decision": "allow-no-session"})
@@ -703,17 +974,24 @@ def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict 
         prune_markers()
     mine = my_sessions(state, session_id)
     whole = json.dumps([event["tool_input"], event["cwd"]], sort_keys=True)
-    unmet, asks = [], []
+    grouped: dict[str, list] = {}
     for rule, text in matches:
-        status = registered_status(rule, text, state)
+        grouped.setdefault(rule.id, [rule, []])[1].append(text)
+    unmet, asks = [], []
+    for rule, texts in grouped.values():
+        if rule.requires_ledger and flags.get("missing"):
+            continue
+        # A rule tied to registered targets applies when any part names one.
+        statuses = {registered_status(rule, text, state) for text in texts}
+        status = "registered" if "registered" in statuses else statuses.pop() if len(statuses) == 1 else None
         if status == "unregistered":
-            otherwise = rule.registered.get("otherwise", "allow")
+            otherwise = rule.registered.get("otherwise", "ask")
             if otherwise == "allow":
                 continue
             if otherwise == "ask":
                 asks.append(rule)
                 continue
-        if rule.mode == "ask":
+        elif rule.mode == "ask":
             asks.append(rule)
             continue
         marker = marker_path(session_id, rule.id, whole, shadow)
@@ -721,9 +999,11 @@ def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict 
             if not shadow:
                 marker.unlink(missing_ok=True)
             continue
-        # Copilot subagents carry their own session ids, which never match a claim, so a
-        # strict rule would block them forever; they get the retry allowance instead.
-        strict = (rule.strict or status == "unregistered") and not event["copilot"]
+        # A Copilot subagent's runtime use is recorded under its own session id, which never
+        # matches, so Turn rules give it a retry. Claims are pinned by the printed join, so
+        # Guard rules stay strict.
+        relaxed = event["copilot"] and rule.mode in ("holder", "route")
+        strict = (rule.strict or status == "unregistered") and not relaxed
         unmet.append((rule, marker, strict))
     if unmet:
         retryable = all(not strict and not others(rule, state, mine) and marker.exists()
@@ -745,48 +1025,98 @@ def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict 
 
 
 def shadow_settings(registry: dict) -> dict | None:
+    """The registry decides; the environment can only turn shadow on when the registry does
+    not mention it at all, so `"shadow": false` always enforces."""
     setting = registry.get("shadow")
-    if os.environ.get("RESOURCE_GUARD_SHADOW") == "1" and not setting:
+    if "shadow" not in registry and os.environ.get("RESOURCE_GUARD_SHADOW") == "1":
         setting = True
     if not setting:
         return None
     return setting if isinstance(setting, dict) else {}
 
 
-def reference_decision(command: list[str], raw: str) -> str:
-    """Run another guard on the same payload and read its decision. It gets its own temp
-    directory, so its once-per-session markers do not affect the copy that enforces."""
+REFERENCE_BUDGET = 5  # seconds; the hook's own timeout is 15
+
+
+def start_reference(command: list[str], raw: str):
+    """Start another guard on the same payload. It gets its own temp directory, so its
+    once-per-session markers do not affect the copy that enforces."""
     folder = Path(tempfile.gettempdir()) / "resource-guard-reference"
     folder.mkdir(parents=True, exist_ok=True)
     try:
-        completed = subprocess.run(command, input=raw, capture_output=True, text=True, timeout=10,
-                                   env={**os.environ, "TMPDIR": str(folder), "TEMP": str(folder), "TMP": str(folder)})
-        out = json.loads(completed.stdout) if completed.stdout.strip() else {}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as error:
-        return f"error:{type(error).__name__}"
-    decision = (out.get("hookSpecificOutput") or {}).get("permissionDecision") or out.get("permissionDecision")
-    return decision or "allow"
+        extra = {"start_new_session": True} if os.name == "posix" else {}
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env={**os.environ, "TMPDIR": str(folder), "TEMP": str(folder),
+                                                   "TMP": str(folder)}, **extra)
+    except OSError as error:
+        return error
+    return process, raw, time.time()
+
+
+def finish_reference(started) -> tuple[str, str]:
+    """Return (decision, reason). A crash, a non-zero exit or output on stderr is an error,
+    never an allow, so a broken reference cannot look like agreement."""
+    if isinstance(started, OSError):
+        return f"error:{type(started).__name__}", ""
+    process, raw, began = started
+    try:
+        out, err = process.communicate(raw, timeout=max(0.1, REFERENCE_BUDGET - (time.time() - began)))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
+        except OSError:
+            process.kill()
+        process.communicate()
+        return "error:timeout", ""
+    if process.returncode == 2:  # the standard hook way to block
+        return "deny", redact(err.strip(), 200)
+    if process.returncode:
+        return f"error:exit {process.returncode}", redact(err.strip(), 200)
+    try:
+        data = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError:
+        return "error:output", redact(out.strip(), 200)
+    if not isinstance(data, dict):
+        return "error:output", redact(out.strip(), 200)
+    specific = data.get("hookSpecificOutput") if isinstance(data.get("hookSpecificOutput"), dict) else {}
+    decision = specific.get("permissionDecision") or data.get("permissionDecision")
+    if not decision and data.get("decision") == "block":
+        decision = "deny"
+    reason = specific.get("permissionDecisionReason") or data.get("permissionDecisionReason") or data.get("reason")
+    return (str(decision) if decision else "allow"), redact(str(reason or ""), 200)
 
 
 def pre_tool(payload: dict, raw: str = "") -> dict | None:
     registry = load_registry()
     if registry is None:
         return None
+    for skipped in registry.get("_skipped", []):
+        log_event(registry, {"event": "fragment-skipped", "problem": skipped})
+    notice = (f"Resource guard skipped {len(registry['_skipped'])} registry fragment(s); run guard.py validate."
+              if registry.get("_skipped") else None)
     shadow = shadow_settings(registry)
+    started = start_reference(shadow["compare"], raw or json.dumps(payload)) if shadow and shadow.get("compare") \
+        else None
     output, record = evaluate(registry, payload, shadow is not None)
     if shadow is None:
         if record:
             log_event(registry, record)
+        if notice and record:
+            output = dict(output or {})
+            output["systemMessage"] = (output.get("systemMessage", "") + " " + notice).strip()
         return output
-    ours = "allow"
+    ours, our_reason = "allow", ""
     if output and "hookSpecificOutput" in output:
         ours = output["hookSpecificOutput"]["permissionDecision"]
-    reference = reference_decision(shadow["compare"], raw or json.dumps(payload)) if shadow.get("compare") else None
-    if record or (reference and reference != "allow"):
+        our_reason = redact(output["hookSpecificOutput"]["permissionDecisionReason"], 200)
+    reference, reference_reason = finish_reference(started) if started is not None else (None, "")
+    if record or reference in ("deny", "ask"):
         event = normalize(payload)
-        base = record or {"session": event["session_id"], "rules": [],
+        base = record or {"session": event["session_id"], "rules": [], "cwd": event["cwd"], "tool": event["tool_name"],
+                          "client": "copilot" if event["copilot"] else "claude" if event["claude"] else "other",
                           "text": redact(str(event["tool_input"].get("command", "")))}
-        log_event(registry, {**base, "shadow": True, "ours": ours, **({"reference": reference} if reference else {})})
+        log_event(registry, {**base, "shadow": True, "ours": ours, "our_reason": our_reason,
+                             **({"reference": reference, "reference_reason": reference_reason} if reference else {})})
     return None
 
 
@@ -875,7 +1205,7 @@ def status() -> int:
     return 0
 
 
-def report(since_hours: float) -> int:
+def report(since_hours: float, min_samples: int = 20) -> int:
     """Summarise the guard log: decisions per rule and shadow agreement with a reference guard."""
     registry = load_registry() or {}
     path = Path(registry.get("log") or DEFAULT_LOG).expanduser()
@@ -902,11 +1232,31 @@ def report(since_hours: float) -> int:
         print(f"  {count:5d}  {decision:<18} {rule}")
     shadow = [e for e in entries if e.get("shadow") and "reference" in e]
     if shadow:
-        agree = [e for e in shadow if e.get("ours") == e.get("reference")]
-        print(f"shadow comparison: {len(agree)}/{len(shadow)} agree")
-        for entry in [e for e in shadow if e not in agree][:20]:
-            print(f"  ours={entry.get('ours'):<6} reference={entry.get('reference'):<6} "
-                  f"{','.join(entry.get('rules') or ['-'])}  {entry.get('text', '')[:100]}")
+        errors = [e for e in shadow if str(e.get("reference", "")).startswith("error")]
+        compared = [e for e in shadow if e not in errors]
+        agree = [e for e in compared if e.get("ours") == e.get("reference")]
+        print(f"shadow comparison: {len(agree)}/{len(compared)} agree, {len(errors)} reference errors")
+        pairs: dict[tuple[str, str], int] = {}
+        for entry in compared:
+            key = (str(entry.get("ours")), str(entry.get("reference")))
+            pairs[key] = pairs.get(key, 0) + 1
+        for (ours, reference), count in sorted(pairs.items()):
+            print(f"  {count:5d}  ours={ours:<6} reference={reference}")
+        per_rule: dict[str, list[int]] = {}
+        for entry in compared:
+            for rule in entry.get("rules") or ["(none)"]:
+                per_rule.setdefault(rule, [0, 0])[entry.get("ours") == entry.get("reference")] += 1
+        print(f"per rule (disagree/agree; fewer than {min_samples} samples is not yet proven):")
+        for rule, (bad, good) in sorted(per_rule.items()):
+            flag = "" if bad + good >= min_samples else "  not yet proven"
+            print(f"  {bad:4d}/{good:<4d} {rule}{flag}")
+        clients: dict[str, int] = {}
+        for entry in compared:
+            clients[str(entry.get("client"))] = clients.get(str(entry.get("client")), 0) + 1
+        print("clients: " + ", ".join(f"{k}={v}" for k, v in sorted(clients.items())))
+        for entry in [e for e in compared if e not in agree][:20]:
+            print(f"  ours={entry.get('ours')} reference={entry.get('reference')} "
+                  f"{','.join(entry.get('rules') or ['-'])} cwd={entry.get('cwd', '')}  {entry.get('text', '')[:120]}")
     return 0
 
 
@@ -919,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status")
     reporter = sub.add_parser("report")
     reporter.add_argument("--since", type=float, default=24, help="hours of log to read")
+    reporter.add_argument("--min-samples", type=int, default=20, help="samples a rule needs to count as proven")
     check = sub.add_parser("check")
     check.add_argument("--tool", default="Bash")
     check.add_argument("--cwd", default="")
@@ -935,12 +1286,17 @@ def main(argv: list[str] | None = None) -> int:
         except RegistryError as error:
             print(error)
             return 1
-        print(f"no registry at {registry_path()}" if registry is None else f"ok: {registry_path()}")
-        return 0
+        if registry is None:
+            print(f"no registry at {registry_path()}")
+            return 0
+        for skipped in registry.get("_skipped", []):
+            print(f"skipped fragment {skipped}")
+        print(f"ok: {registry_path()}")
+        return 1 if registry.get("_skipped") else 0
     if args.command == "status":
         return status()
     if args.command == "report":
-        return report(args.since)
+        return report(args.since, args.min_samples)
     if args.command == "check":
         registry = load_registry()
         if registry is None:
