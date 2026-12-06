@@ -21,6 +21,15 @@
         "url": "https://github.com/bobthearsonist/visual-notes.git",
         "path": "plugins/claude-code-plugin"
       }
+    },
+    {
+      "name": "resource-coordination",
+      "description": "Guard hooks for the resource-coordination skill: check coordinator claims before changes to shared resources, release them at session end",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai.git",
+        "path": "skills/resource-coordination"
+      }
     }
   ]
 }

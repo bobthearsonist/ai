@@ -9,6 +9,10 @@ ledger for the access each matched rule requires from the calling harness sessio
   holder  (Turn mode)   an active runtime use or the prepared turn on the target
   route   (Turn mode)   the prepared turn on the target (rebuild and deploy)
   deny    (Turn mode)   never; the coordinator's adapter performs this action
+  ask     (any)         the user's approval: Claude Code shows a permission prompt
+
+A rule can also depend on the ledger's registered targets: it applies when the
+command names a registered target, and otherwise allows, asks or denies.
 
 Without that access it denies the call once, naming every key or target the
 command needs. A `claim` rule lets the identical command through when it is
@@ -22,6 +26,11 @@ Subcommands:
   check        Show which registry rules a command would trigger.
   validate     Check the registry and exit non-zero on errors.
   status       Show live sessions, claims, runtime and any recovery commands (read-only).
+  report       Summarise the guard log, including shadow-mode agreement with a reference guard.
+
+Shadow mode ("shadow" in the registry, or RESOURCE_GUARD_SHADOW=1) evaluates every call
+and logs the decision, optionally next to a reference guard's decision, but enforces
+nothing. Use it to compare this guard with another before switching over.
 
 Design rules:
   - No registry file means no rules and no effect.
@@ -32,6 +41,7 @@ Design rules:
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -51,7 +61,9 @@ DEFAULT_LOG = Path.home() / ".local" / "state" / "resource-coordination" / "guar
 LEDGER_TIMEOUT = 6
 RETRY_WINDOW = 600          # seconds a denied command may be retried
 MARKER_MAX_AGE = 86400      # markers older than this are deleted
-MODES = ("claim", "holder", "route", "deny")
+MODES = ("claim", "holder", "route", "deny", "ask")
+POLICIES = ("allow", "ask", "deny")
+LOG_MAX_BYTES = 5 * 1024 * 1024
 FLAGS = re.IGNORECASE | re.DOTALL
 COORDINATOR_CALL = re.compile(
     r"""^\s*["']?(?:[^"'\s]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?["']?(?:\s+-\S+)*\s+["']?[^"'\s]*resource_room\.py\b""",
@@ -73,6 +85,8 @@ class Rule:
         self.strict = rule.get("strict", self.mode != "claim")
         self.keys = [resource["key"], *resource.get("contains", [])]
         self.target = rule.get("target") or resource.get("target")
+        self.registered = rule.get("registered")
+        self.unreadable = rule.get("unreadable", "allow")
 
 
 # Registry ------------------------------------------------------------------
@@ -115,6 +129,21 @@ def validate_registry(registry) -> list[str]:
                 errors.append(f"{rid}: unknown mode {mode!r}")
             if mode in ("holder", "route") and not (rule.get("target") or resource.get("target")):
                 errors.append(f"{rid}: {mode} rules need a target")
+            if rule.get("unreadable", "allow") not in POLICIES:
+                errors.append(f"{rid}: unreadable must be one of {POLICIES}")
+            condition = rule.get("registered")
+            if condition is not None:
+                if not isinstance(condition, dict) or not isinstance(condition.get("fields", []), list):
+                    errors.append(f"{rid}: registered needs an object with a 'fields' list")
+                else:
+                    if condition.get("otherwise", "allow") not in POLICIES:
+                        errors.append(f"{rid}: registered.otherwise must be one of {POLICIES}")
+                    for field in ("capture", "opaque"):
+                        if condition.get(field):
+                            try:
+                                re.compile(condition[field])
+                            except re.error as error:
+                                errors.append(f"{rid}: registered.{field} pattern: {error}")
             for field in ("tool", "all", "none"):
                 values = rule.get(field, [])
                 for pattern in [values] if isinstance(values, str) else values:
@@ -138,10 +167,34 @@ def load_registry() -> dict | None:
             registry = json.load(handle)
         except json.JSONDecodeError as error:
             raise RegistryError(f"{path}: {error}") from error
+    for fragment in fragment_paths(path, registry):
+        try:
+            extra = json.loads(fragment.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise RegistryError(f"{fragment}: {error}") from error
+        if not isinstance(extra, dict):
+            raise RegistryError(f"{fragment}: expected an object")
+        registry["resources"] = list(registry.get("resources", [])) + list(extra.get("resources", []))
+        registry["ignore"] = list(registry.get("ignore", [])) + list(extra.get("ignore", []))
     errors = validate_registry(registry)
     if errors:
         raise RegistryError(f"{path}: " + "; ".join(errors))
     return registry
+
+
+def natural_key(text: str) -> list:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+
+
+def fragment_paths(path: Path, registry: dict) -> list[Path]:
+    """Registry fragments: every *.json in registry.d beside the registry, then each
+    "include" glob's newest match (so a versioned plugin cache resolves to one copy)."""
+    found = sorted((path.parent / "registry.d").glob("*.json"))
+    for pattern in registry.get("include", []):
+        matches = sorted(glob.glob(os.path.expanduser(pattern)), key=natural_key)
+        if matches:
+            found.append(Path(matches[-1]))
+    return found
 
 
 def root_path(registry: dict) -> Path:
@@ -402,9 +455,9 @@ def others(rule: Rule, state: dict, mine: set[str]) -> list[str]:
 
 # Deny text -----------------------------------------------------------------
 
-def marker_path(session_id: str, rule_id: str, text: str) -> Path:
+def marker_path(session_id: str, rule_id: str, text: str, shadow: bool = False) -> Path:
     digest = hashlib.sha256(f"{session_id}\0{rule_id}\0{text}".encode("utf-8", "replace")).hexdigest()[:24]
-    return Path(tempfile.gettempdir()) / "resource-guard" / digest
+    return Path(tempfile.gettempdir()) / ("resource-guard-shadow" if shadow else "resource-guard") / digest
 
 
 def prune_markers() -> None:
@@ -520,74 +573,221 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
 
 # Hooks ---------------------------------------------------------------------
 
+SECRET = re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|bearer)[\"']?\s*[=:]?\s*)\S+"
+                    r"|[A-Za-z0-9+/_=-]{32,}")
+
+
+def redact(text: str, limit: int = 200) -> str:
+    return SECRET.sub(lambda m: (m.group(1) or "") + "<redacted>", text)[:limit]
+
+
 def log_event(registry: dict, event: dict) -> None:
     path = Path(registry.get("log") or DEFAULT_LOG).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > LOG_MAX_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **event}) + "\n")
     except OSError:
         pass
 
 
-def pre_tool(payload: dict) -> dict | None:
-    registry = load_registry()
-    if registry is None:
+def normalize(payload: dict) -> dict:
+    """Accept Claude Code (snake_case) and Copilot (camelCase, toolArgs as a JSON string) payloads."""
+    args = payload.get("tool_input", payload.get("toolArgs"))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {"command": args}
+    return {
+        "session_id": payload.get("session_id") or payload.get("sessionId") or "",
+        "tool_name": payload.get("tool_name") or payload.get("toolName") or "",
+        "tool_input": args if isinstance(args, dict) else {},
+        "cwd": payload.get("cwd") or "",
+        # Claude Code's payload always carries transcript_path; Copilot's never does.
+        "claude": isinstance(payload.get("transcript_path"), str) and payload["transcript_path"] != "",
+        "copilot": bool(os.environ.get("COPILOT_HOOK_DEPTH")) or (
+            payload.get("sessionId") is not None and not payload.get("session_id")),
+    }
+
+
+def shape(level: str, reason: str) -> dict:
+    """Both shapes: Copilot reads the top-level fields, Claude Code reads hookSpecificOutput."""
+    return {"permissionDecision": level, "permissionDecisionReason": reason,
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": level,
+                                   "permissionDecisionReason": reason}}
+
+
+def field_values(target: dict, path: str) -> set[str]:
+    """Values at a dotted path in a target record; `name[]` walks a list."""
+    values = [target]
+    for step in path.split("."):
+        many, key = step.endswith("[]"), step[:-2] if step.endswith("[]") else step
+        found = []
+        for value in values:
+            if isinstance(value, dict) and key in value:
+                found.extend(value[key] if many and isinstance(value[key], list) else [value[key]])
+        values = found
+    return {str(v).casefold() for v in values if isinstance(v, (str, int))}
+
+
+def registered_status(rule: Rule, text: str, state: dict) -> str | None:
+    """`registered` when the command names a target the ledger registers, `unregistered` when it
+    names one it does not, None when the rule has no such condition. A name the command does not
+    spell literally counts as registered whenever a target of that kind exists."""
+    condition = rule.registered
+    if not condition:
         return None
-    tool_name = payload.get("tool_name", "")
-    session_id = payload.get("session_id") or ""
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    matches = matching_rules(registry, tool_name, tool_input, payload.get("cwd") or "")
+    targets = state.get("targets") or []
+    if condition.get("provider"):
+        targets = [t for t in targets if (t.get("config") or {}).get("provider") == condition["provider"]]
+    if condition.get("opaque") and search(condition["opaque"], text):
+        return "registered" if targets else "unregistered"
+    match = re.search(condition["capture"], text, FLAGS) if condition.get("capture") else None
+    name = (match.groupdict().get("name") if match else None) or condition.get("default")
+    if name is None or re.search(r"[$`*?\[\]{}%]", name):
+        return "registered" if targets else "unregistered"
+    names = {v for t in targets for f in condition.get("fields", []) for v in field_values(t, f)}
+    return "registered" if name.casefold() in names else "unregistered"
+
+
+def ask_or_deny(event: dict, reason: str) -> dict:
+    if event["claude"]:
+        return shape("ask", reason)
+    return shape("deny", reason + " This client cannot show an approval prompt from a hook, so this is denied "
+                                  "instead: ask the user to run the command in their own terminal.")
+
+
+def ask_reason(rules: list[Rule]) -> str:
+    lines = [f"Resource guard: this command acts on {', '.join('`' + r.resource['key'] + '`' for r in rules)}, "
+             "which needs your approval."]
+    for rule in rules:
+        text = rule.rule.get("message") or rule.resource.get("message") or rule.resource.get("why")
+        if text:
+            lines.append(f"- `{rule.resource['key']}`: {text}")
+    lines.append("Approving here applies to this exact command only.")
+    return "\n".join(lines)
+
+
+def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict | None, dict | None]:
+    """Return (hook output or None, log event or None) for one tool call."""
+    event = normalize(payload)
+    session_id = event["session_id"]
+    matches = matching_rules(registry, event["tool_name"], event["tool_input"], event["cwd"])
     if not matches:
-        return None
+        return None, None
     ids = [rule.id for rule, _ in matches]
+    command = redact(str(event["tool_input"].get("command") or json.dumps(event["tool_input"])))
+    record = {"session": session_id, "rules": ids, "text": command}
     if not session_id:
-        log_event(registry, {"rules": ids, "decision": "allow-no-session"})
-        return {"systemMessage": f"Resource guard allowed {', '.join(ids)} unchecked: the hook got no session id."}
+        return ({"systemMessage": f"Resource guard allowed {', '.join(ids)} unchecked: the hook got no session id."},
+                {**record, "decision": "allow-no-session"})
     root = root_path(registry)
     state, flags, problem = inspect_ledger(root)
     if problem and problem.startswith("busy"):
-        log_event(registry, {"session": session_id, "rules": ids, "decision": "deny-busy"})
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                "permissionDecisionReason": "Resource guard: the coordinator ledger is busy (another session is "
-                "writing it), so this change to a shared resource could not be checked. Retry in a few seconds."}}
+        return (shape("deny", "Resource guard: the coordinator ledger is busy (another session is writing it), so "
+                              "this change to a shared resource could not be checked. Retry in a few seconds."),
+                {**record, "decision": "deny-busy"})
     if state is None:
-        log_event(registry, {"session": session_id, "rules": ids, "decision": "allow-unreadable", "problem": problem})
-        return {"systemMessage": f"Resource guard allowed {', '.join(ids)} unchecked: {problem}."}
-    prune_markers()
+        policies = {rule.unreadable for rule, _ in matches}
+        reason = f"Resource guard: {problem}, so this command on a shared resource cannot be checked."
+        if "deny" in policies:
+            return shape("deny", reason + " Fix the ledger, or ask the user."), {**record, "decision": "deny-unreadable"}
+        if "ask" in policies:
+            return ask_or_deny(event, reason), {**record, "decision": "ask-unreadable"}
+        return ({"systemMessage": f"Resource guard allowed {', '.join(ids)} unchecked: {problem}."},
+                {**record, "decision": "allow-unreadable", "problem": problem})
+    if not shadow:
+        prune_markers()
     mine = my_sessions(state, session_id)
-    # A retry allowance belongs to the whole command, so a denied command cannot carry a different one.
-    whole = json.dumps([tool_input, payload.get("cwd") or ""], sort_keys=True)
-    unmet = []
-    for rule, _ in matches:
-        marker = marker_path(session_id, rule.id, whole)
-        if has_access(rule, state, mine):
-            marker.unlink(missing_ok=True)
-        else:
-            unmet.append((rule, marker))
-    if not unmet:
-        log_event(registry, {"session": session_id, "rules": ids, "decision": "allow-held"})
+    whole = json.dumps([event["tool_input"], event["cwd"]], sort_keys=True)
+    unmet, asks = [], []
+    for rule, text in matches:
+        status = registered_status(rule, text, state)
+        if status == "unregistered":
+            otherwise = rule.registered.get("otherwise", "allow")
+            if otherwise == "allow":
+                continue
+            if otherwise == "ask":
+                asks.append(rule)
+                continue
+        if rule.mode == "ask":
+            asks.append(rule)
+            continue
+        marker = marker_path(session_id, rule.id, whole, shadow)
+        if status != "unregistered" and has_access(rule, state, mine):
+            if not shadow:
+                marker.unlink(missing_ok=True)
+            continue
+        # Copilot subagents carry their own session ids, which never match a claim, so a
+        # strict rule would block them forever; they get the retry allowance instead.
+        strict = (rule.strict or status == "unregistered") and not event["copilot"]
+        unmet.append((rule, marker, strict))
+    if unmet:
+        retryable = all(not strict and not others(rule, state, mine) and marker.exists()
+                        and time.time() - marker.stat().st_mtime < RETRY_WINDOW for rule, marker, strict in unmet)
+        if retryable:
+            for _, marker, _ in unmet:
+                marker.unlink(missing_ok=True)
+            return None, {**record, "rules": [r.id for r, _, _ in unmet], "decision": "allow-retry"}
+        for rule, marker, strict in unmet:
+            if not strict:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+        rules = [rule for rule, _, _ in unmet]
+        return (shape("deny", deny_reason(rules, root, session_id, state, mine, flags)),
+                {**record, "rules": [r.id for r in rules], "decision": "deny"})
+    if asks:
+        return ask_or_deny(event, ask_reason(asks)), {**record, "rules": [r.id for r in asks], "decision": "ask"}
+    return None, {**record, "decision": "allow-held"}
+
+
+def shadow_settings(registry: dict) -> dict | None:
+    setting = registry.get("shadow")
+    if os.environ.get("RESOURCE_GUARD_SHADOW") == "1" and not setting:
+        setting = True
+    if not setting:
         return None
-    retryable = all(
-        not rule.strict and not others(rule, state, mine)
-        and marker.exists() and time.time() - marker.stat().st_mtime < RETRY_WINDOW
-        for rule, marker in unmet)
-    if retryable:
-        for _, marker in unmet:
-            marker.unlink(missing_ok=True)
-        log_event(registry, {"session": session_id, "rules": [r.id for r, _ in unmet], "decision": "allow-retry"})
+    return setting if isinstance(setting, dict) else {}
+
+
+def reference_decision(command: list[str], raw: str) -> str:
+    """Run another guard on the same payload and read its decision. It gets its own temp
+    directory, so its once-per-session markers do not affect the copy that enforces."""
+    folder = Path(tempfile.gettempdir()) / "resource-guard-reference"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        completed = subprocess.run(command, input=raw, capture_output=True, text=True, timeout=10,
+                                   env={**os.environ, "TMPDIR": str(folder), "TEMP": str(folder), "TMP": str(folder)})
+        out = json.loads(completed.stdout) if completed.stdout.strip() else {}
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as error:
+        return f"error:{type(error).__name__}"
+    decision = (out.get("hookSpecificOutput") or {}).get("permissionDecision") or out.get("permissionDecision")
+    return decision or "allow"
+
+
+def pre_tool(payload: dict, raw: str = "") -> dict | None:
+    registry = load_registry()
+    if registry is None:
         return None
-    for rule, marker in unmet:
-        if not rule.strict:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
-    rules = [rule for rule, _ in unmet]
-    log_event(registry, {"session": session_id, "rules": [r.id for r in rules], "decision": "deny"})
-    return {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": deny_reason(rules, root, session_id, state, mine, flags),
-    }}
+    shadow = shadow_settings(registry)
+    output, record = evaluate(registry, payload, shadow is not None)
+    if shadow is None:
+        if record:
+            log_event(registry, record)
+        return output
+    ours = "allow"
+    if output and "hookSpecificOutput" in output:
+        ours = output["hookSpecificOutput"]["permissionDecision"]
+    reference = reference_decision(shadow["compare"], raw or json.dumps(payload)) if shadow.get("compare") else None
+    if record or (reference and reference != "allow"):
+        event = normalize(payload)
+        base = record or {"session": event["session_id"], "rules": [],
+                          "text": redact(str(event["tool_input"].get("command", "")))}
+        log_event(registry, {**base, "shadow": True, "ours": ours, **({"reference": reference} if reference else {})})
+    return None
 
 
 def coordinator(root: Path, action: str, request: dict) -> str:
@@ -606,9 +806,11 @@ def coordinator(root: Path, action: str, request: dict) -> str:
 def session_end(payload: dict) -> list[str]:
     """Cancel this harness session's requests, release its uses and manual claims, then leave."""
     registry = load_registry()
-    session_id = payload.get("session_id")
+    session_id = normalize(payload)["session_id"]
     if registry is None or not session_id:
         return []
+    # In shadow mode, record what would happen without touching the ledger.
+    act = (lambda *_: "shadow") if shadow_settings(registry) is not None else coordinator
     root = root_path(registry)
     state, _, problem = inspect_ledger(root)
     if state is None:
@@ -624,22 +826,22 @@ def session_end(payload: dict) -> list[str]:
     for request in state.get("requests") or []:
         if request.get("owner") in mine and request.get("id") != operation.get("requestId"):
             done.append(f"cancel {request['id']}: "
-                        + coordinator(root, "cancel", {"sessionId": request["owner"], "requestId": request["id"]}))
+                        + act(root, "cancel", {"sessionId": request["owner"], "requestId": request["id"]}))
     for use in runtime.get("uses") or []:
         if use.get("owner") in mine:
             # Releasing a use keeps the target warm; only leave can park it.
             done.append(f"release-use {use['id']}: "
-                        + coordinator(root, "release-use", {"sessionId": use["owner"], "useId": use["id"]}))
+                        + act(root, "release-use", {"sessionId": use["owner"], "useId": use["id"]}))
     for claim in state.get("claims", []):
         if claim.get("owner") in mine and claim.get("kind") == "manual":
             done.append(f"release {claim['id']}: "
-                        + coordinator(root, "release", {"sessionId": claim["owner"], "claimId": claim["id"]}))
+                        + act(root, "release", {"sessionId": claim["owner"], "claimId": claim["id"]}))
     for sid in sorted(mine):
         # The last runtime participant's leave parks (stops) the target; leave that to the session.
         if sid in busy:
             done.append(f"leave {sid}: skipped (runtime participant)")
         else:
-            done.append(f"leave {sid}: " + coordinator(root, "leave", {"sessionId": sid}))
+            done.append(f"leave {sid}: " + act(root, "leave", {"sessionId": sid}))
     log_event(registry, {"session": session_id, "event": "session-end", "actions": done})
     return done
 
@@ -673,6 +875,41 @@ def status() -> int:
     return 0
 
 
+def report(since_hours: float) -> int:
+    """Summarise the guard log: decisions per rule and shadow agreement with a reference guard."""
+    registry = load_registry() or {}
+    path = Path(registry.get("log") or DEFAULT_LOG).expanduser()
+    cutoff = time.time() - since_hours * 3600
+    entries = []
+    for file in (path.with_name(path.name + ".1"), path):
+        if not file.exists():
+            continue
+        for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+                when = time.mktime(time.strptime(entry["at"][:19], "%Y-%m-%dT%H:%M:%S"))
+            except (ValueError, KeyError, json.JSONDecodeError):
+                continue
+            if when >= cutoff:
+                entries.append(entry)
+    print(f"{len(entries)} log entries in the last {since_hours:g} h ({path})")
+    counts: dict[tuple[str, str], int] = {}
+    for entry in entries:
+        decision = entry.get("decision") or entry.get("event", "?")
+        for rule in entry.get("rules") or ["-"]:
+            counts[(rule, decision)] = counts.get((rule, decision), 0) + 1
+    for (rule, decision), count in sorted(counts.items()):
+        print(f"  {count:5d}  {decision:<18} {rule}")
+    shadow = [e for e in entries if e.get("shadow") and "reference" in e]
+    if shadow:
+        agree = [e for e in shadow if e.get("ours") == e.get("reference")]
+        print(f"shadow comparison: {len(agree)}/{len(shadow)} agree")
+        for entry in [e for e in shadow if e not in agree][:20]:
+            print(f"  ours={entry.get('ours'):<6} reference={entry.get('reference'):<6} "
+                  f"{','.join(entry.get('rules') or ['-'])}  {entry.get('text', '')[:100]}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -680,6 +917,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("session-end")
     sub.add_parser("validate")
     sub.add_parser("status")
+    reporter = sub.add_parser("report")
+    reporter.add_argument("--since", type=float, default=24, help="hours of log to read")
     check = sub.add_parser("check")
     check.add_argument("--tool", default="Bash")
     check.add_argument("--cwd", default="")
@@ -700,6 +939,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "status":
         return status()
+    if args.command == "report":
+        return report(args.since)
     if args.command == "check":
         registry = load_registry()
         if registry is None:
@@ -716,9 +957,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        payload = json.load(sys.stdin)
+        raw = sys.stdin.read()
+        payload = json.loads(raw or "{}")
         if args.command == "pre-tool":
-            decision = pre_tool(payload if isinstance(payload, dict) else {})
+            decision = pre_tool(payload if isinstance(payload, dict) else {}, raw)
             if decision:
                 print(json.dumps(decision))
         else:
