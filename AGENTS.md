@@ -225,11 +225,17 @@ root covering many child repos, so a child repo has no local `graphify-out/`.
   misdiagnoses itself. Put the question first.
 - Prefer `query` / `path` / `explain` over reading `GRAPH_REPORT.md` or grepping — a scoped subgraph is
   far smaller. Use `graphify-out/wiki/index.md` for broad navigation.
-- **Queries from a worktree answer about the canonical repo, not your branch.** Worktrees are excluded
-  from the spine by design (`.graphifyignore` is a deny-all allowlist). Structure is reliable; line
-  numbers and recent symbols may not be.
-- After modifying code, `graphify update .` (AST-only, no API cost). Never write `graph.json` directly —
-  see the store-ownership rule above.
+- **A workspace graph includes in-flight worktrees.** Besides the canonical repos it holds each repo's
+  most recently active worktree, listed in the managed block of the scan root's `.graphifyignore`, which
+  the workspace git hooks keep current. A query from a listed worktree answers about that branch; from
+  any other worktree it answers about the canonical repo, so recent symbols and line numbers may differ.
+- **A query on a workspace graph takes about a minute**, because the CLI loads the whole graph each
+  time. Ask one well-scoped question rather than many small ones, and don't mistake the wait for a hang.
+- **Never run `graphify update .` inside a repo or worktree that a workspace graph covers.** It builds a
+  separate per-repo graph there, for hours, and the walk-up then finds that graph first and hides the
+  workspace graph from every session in the folder. Commits update the workspace graph through its git
+  hooks; a manual rebuild goes through the same lock (see `ai-infrastructure/docs/graphify-workspace-setup.md`).
+  Never write `graph.json` directly — see the store-ownership rule above.
 
 ### Sequential thinking — recommended, not mandatory
 
@@ -460,7 +466,8 @@ Rules:
 - **Query an ancestor graph explicitly:** `graphify query "<q>" --graph <path/to/graph.json>` (same for `path`/`explain`), or `cd` to the root that owns it.
 - Prefer `graphify query`/`path`/`explain` first — a scoped subgraph beats reading `GRAPH_REPORT.md` or grepping.
 - Use `graphify-out/wiki/index.md` for broad navigation; read `GRAPH_REPORT.md` only for architecture-level review or when query/path/explain fall short.
-- After modifying code, run `graphify update .` (AST-only, no API cost).
+- A workspace graph also holds each repo's most recently active worktree, so a query from that worktree answers about its branch.
+- Never run `graphify update .` in a repo or worktree a workspace graph covers: it builds a per-repo graph there that hides the workspace graph. The workspace git hooks keep the graph current on commit.
 
 ### forbidden phrases
 
