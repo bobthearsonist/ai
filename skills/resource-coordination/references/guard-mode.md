@@ -210,8 +210,16 @@ target.
   (camelCase, `toolArgs` as a JSON string) and answers in both shapes. A Copilot
   subagent's runtime use is recorded under its own session ID, which never
   matches (the client is decided by the payload shape, never the environment), so under Copilot `holder` and `route` rules allow one retry. Guard
-  claims stay strict: the printed `join` pins the session ID. The plugin ships a
-  Claude Code `hooks.json`; how Copilot loads it is not yet verified.
+  claims stay strict: the printed `join` pins the session ID.
+- **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
+  root) and does not run its hooks. Register them as a user-level Copilot hook
+  instead, `~/.copilot/hooks/resource-coordination.json`, with the same
+  `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
+  `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
+  Use plain tool names in the matcher (`Bash|PowerShell|Edit|Write|...`): Copilot
+  compares those with its own and the Claude names, but treats any other matcher
+  as a case-sensitive regex against its own lowercase names. Copilot sends
+  Claude-style payloads to these hooks, so the log records the client as `other`.
 
 The `resource-coordination` plugin is rooted at this skill's folder
 (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`). A
