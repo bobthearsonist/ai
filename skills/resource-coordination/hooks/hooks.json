@@ -1,0 +1,29 @@
+{
+  "description": "Checks shell and MCP tool calls against the machine's resource registry (no effect without one) and releases the session's coordinator claims when it ends.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-guard.sh\" pre-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-guard.sh\" session-end",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
