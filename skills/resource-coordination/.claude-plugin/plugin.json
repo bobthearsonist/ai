@@ -1,0 +1,16 @@
+{
+  "name": "resource-coordination",
+  "version": "1.0.0",
+  "description": "Guard hooks for the resource-coordination skill: before a command changes a shared resource listed in the machine's registry, check that the session holds the coordinator claim or runtime use it needs; release the session's claims when it ends.",
+  "author": {
+    "name": "bobthearsonist",
+    "url": "https://github.com/bobthearsonist"
+  },
+  "repository": "https://github.com/bobthearsonist/ai",
+  "keywords": [
+    "coordination",
+    "hooks",
+    "guard",
+    "multi-session"
+  ]
+}

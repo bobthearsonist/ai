@@ -91,9 +91,17 @@ belong there, never in this skill. Check it with `scripts/guard.py validate`.
 | rule `tool` | Regex over the tool name; default `Bash\|PowerShell\|Monitor` |
 | rule `all`, `none` | Regexes that must all match, and that must not match |
 | rule `scope` | `command` to match the whole command at once instead of each part |
-| rule `mode` | `claim`, `holder`, `route` or `deny` (below) |
+| rule `mode` | `claim`, `holder`, `route`, `deny` or `ask` (below) |
 | rule `strict` | Deny until access is held; default true for every mode except `claim` |
+| rule `registered` | Apply the rule only when the command names a registered target (below) |
+| rule `unreadable` | When the ledger cannot be read: `allow` (default), `ask` or `deny` |
 | `ignore` | Command parts the guard never judges, such as commit messages |
+| `include` | Globs of registry fragments to add; each glob's newest match is used |
+| `shadow` | `true`, or `{"compare": [command...]}`: evaluate and log, enforce nothing |
+
+Every `*.json` in a `registry.d` folder beside the registry is added as a fragment
+too. A fragment holds `resources` and `ignore` only, so a plugin can ship its own
+rules and a machine opts in by listing the plugin's file under `include`.
 
 Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
 part. Patterns scan at most the first 8,000 characters of a part; write option
@@ -127,6 +135,27 @@ For other tools, patterns see the tool input as JSON.
 | `holder` | an active runtime use, or the prepared turn, on the target | Turn: testing or reproducing against the running instance |
 | `route` | the prepared turn on the target | Turn: rebuilding or deploying loaded artifacts |
 | `deny` | never | Turn: the adapter's own start and stop commands |
+| `ask` | the user's approval | Anything only the user should decide, such as creating untracked infrastructure |
+
+`ask` returns a permission prompt in Claude Code. Other clients cannot answer a
+prompt from a hook, so they get a deny that tells the agent to ask the user to
+run the command in their own terminal.
+
+A `registered` condition ties a rule to the ledger's targets:
+
+```json
+{"id": "cluster-lifecycle", "mode": "deny", "all": ["\\bcluster\\s+(?:start|stop)\\b"],
+ "registered": {"provider": "k3d", "fields": ["config.k3d.name", "config.containers[].name"],
+                "capture": "\\bcluster\\s+(?:start|stop)\\s+(?P<name>\\S+)", "default": "k3s-default",
+                "opaque": "\\s(?:-a|--all)\\b", "otherwise": "ask"}}
+```
+
+The `capture` group `name` (or `default`) is compared, ignoring case, with the
+values at `fields` in targets whose `config.provider` matches. A registered name
+applies the rule's mode; an unregistered one applies `otherwise` (`allow`,
+`ask` or `deny`). A name the command does not spell literally (an `opaque`
+match, or one with `$`, `*` or similar) counts as registered whenever a target
+of that provider exists.
 
 - `pre-tool` (PreToolUse): denies a matching call without the required access,
   once, listing every resource the command needs, the exact `join` (with
@@ -145,7 +174,18 @@ For other tools, patterns see the tool input as JSON.
   part in a running target, whose leave could park it.
 - `check [--tool T] [--cwd D] "<command>"` prints the rules a command triggers;
   `validate` checks the registry; `status` prints live sessions, claims, the
-  runtime and, after a reboot, the recovery commands.
+  runtime and, after a reboot, the recovery commands; `report [--since H]`
+  summarises the log, including shadow-mode agreement.
+- **Clients:** the guard reads Claude Code payloads and Copilot payloads
+  (camelCase, `toolArgs` as a JSON string) and answers in both shapes. A Copilot
+  subagent carries its own session ID, which never matches a claim, so under
+  Copilot a strict rule allows one retry instead of denying forever.
+
+The hooks ship as the `resource-coordination` plugin, rooted at this skill's
+folder (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`),
+so the hook and the script it runs always come from the same version. Install
+it from the marketplace that lists this skill; the skill itself is delivered
+separately.
 
 Without a registry the hooks do nothing. Decisions are logged as JSON lines to
 `~/.local/state/resource-coordination/guard.log` (registry `log` overrides it).
@@ -161,15 +201,28 @@ not secret. Subagents share their parent's harness session ID, so they share its
 claims, retry allowances and session end. On Windows PowerShell 5.1, pass JSON
 with `--request-file` rather than an inline `--request-json`.
 
-## One owner per mode
+## Writing Turn rules
 
-On a machine that already runs its own Turn guard, keep Turn rules out of the
-registry, or replace that guard; two guards on the same command give two sets of
-instructions. To write Turn rules: register the target first (the ID is in
-`inspect`); a `holder` or `route` rule for an unregistered target denies until
-it exists. Map tests and reproduction to `holder`, rebuilds and deploys of loaded
-artifacts to `route`, and the adapter's own start and stop commands to `deny`.
-Reading logs and status needs no rule.
+Register the target first (the ID is in `inspect`); a `holder` or `route` rule
+for an unregistered target denies until it exists. Map tests and reproduction to
+`holder`, rebuilds and deploys of loaded artifacts to `route`, and the adapter's
+own start and stop commands to `deny`, with a `registered` condition when the
+same command can also act on things the coordinator does not track. Reading logs
+and status needs no rule.
+
+## Combining with another guard
+
+Two guards on the same command give two sets of instructions, so each machine
+has one enforcing guard per resource. To replace a domain plugin's own guard
+with this one:
+
+1. Express the plugin's rules as a registry fragment that the plugin ships, and
+   list it under `include` in the machine's registry.
+2. Run this guard in shadow mode next to the old one, comparing decisions:
+   `"shadow": {"compare": ["node", "<path to the old guard>"]}`. The old guard
+   keeps enforcing; this one logs both decisions.
+3. Read `guard.py report` until the decisions agree, adjusting the fragment.
+4. Remove the old guard's hook and turn shadow mode off, in the same change.
 
 ## After a reboot or a crash
 

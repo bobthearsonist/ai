@@ -355,5 +355,128 @@ class GuardTest(unittest.TestCase):
         self.assertTrue((self.tmp / "app-world").exists())
 
 
+    # Shadow mode, ask, registered targets, Copilot, fragments ---------------
+
+    def write_registry(self, **extra):
+        registry = json.loads(self.registry.read_text())
+        registry.update(extra)
+        self.registry.write_text(json.dumps(registry))
+
+    def log_entries(self):
+        path = self.tmp / "guard.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_shadow_mode_logs_but_never_enforces(self):
+        self.write_registry(shadow=True)
+        self.assertIsNone(self.hook("uci commit network"))
+        self.assertIsNone(self.hook("uci commit network"))
+        entry = self.log_entries()[-1]
+        self.assertTrue(entry["shadow"])
+        self.assertEqual(entry["ours"], "deny")
+        self.assertFalse((self.tmp / "resource-guard").exists(), "shadow mode leaves enforcement markers alone")
+
+    def test_shadow_compares_with_a_reference_guard(self):
+        reference = self.tmp / "reference.py"
+        reference.write_text(
+            "import json, os, pathlib, sys\n"
+            "payload = json.load(sys.stdin)\n"
+            "pathlib.Path(os.environ['TMPDIR'], 'reference-ran').touch()\n"
+            "if 'uci' in payload['tool_input']['command']:\n"
+            "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny'}}))\n")
+        self.write_registry(shadow={"compare": [sys.executable, str(reference)]})
+        self.hook("uci commit network")
+        self.hook("docker restart gateway")
+        entries = [e for e in self.log_entries() if e.get("shadow")]
+        self.assertEqual([(e["ours"], e["reference"]) for e in entries], [("deny", "deny"), ("deny", "allow")])
+        self.assertFalse((self.tmp / "reference-ran").exists(), "the reference gets its own temp directory")
+        done = subprocess.run([sys.executable, str(GUARD), "report"], capture_output=True, text=True, env=self.env)
+        self.assertIn("shadow comparison: 1/2 agree", done.stdout)
+
+    def test_shadow_session_end_changes_nothing(self):
+        self.claim("s-1", "net:lan")
+        self.write_registry(shadow=True)
+        self.hook(session="s-1", event="session-end", tool_input={})
+        self.assertEqual(len(self.state()["claims"]), 1)
+
+    def test_ask_mode_prompts_in_claude_and_denies_elsewhere(self):
+        registry = json.loads(self.registry.read_text())
+        registry["resources"].append({"key": "k3d:new", "rules": [
+            {"id": "cluster-create", "mode": "ask", "all": [r"\bk3d\s+cluster\s+create\b"],
+             "message": "creates a cluster the coordinator does not track"}]})
+        self.registry.write_text(json.dumps(registry))
+        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "k3d cluster create dev"},
+                   "transcript_path": "/tmp/t.jsonl"}
+        done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
+                              capture_output=True, text=True, env=self.env)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(out["permissionDecision"], "ask", "Copilot reads the top-level shape")
+        reason = self.denied("k3d cluster create dev")  # no transcript_path: not Claude Code
+        self.assertIn("cannot show an approval prompt", reason)
+
+    def register_k3d_target(self):
+        admin = self.join("admin", "k3d", "admin")
+        adapter = self.tmp / "k3d_adapter.py"
+        adapter.write_text(ADAPTER)
+        digest = hashlib.sha256(adapter.read_bytes()).hexdigest().upper()
+        self.room("register-adapter", {"sessionId": admin["sessionId"], "name": "k3d", "path": str(adapter),
+                                       "sha256": digest})
+        self.room("register-target", {"sessionId": admin["sessionId"], "target": {
+            "id": "spine", "fingerprint": "v1", "adapter": "k3d",
+            "resources": [{"kind": "key", "identity": "k3d-cluster:spine", "mode": "exclusive"}],
+            "config": {"stateFile": str(self.tmp / "k3d-world"), "provider": "k3d", "k3d": {"name": "spine"}},
+            "state": {}}})
+        self.room("leave", {"sessionId": admin["sessionId"]})
+        registry = json.loads(self.registry.read_text())
+        registry["resources"].append({"key": "k3d:clusters", "mode": "turn", "target": "spine", "rules": [
+            {"id": "k3d-lifecycle", "mode": "deny", "all": [r"\bk3d\s+cluster\s+(?:start|stop)\b"],
+             "registered": {"provider": "k3d", "fields": ["config.k3d.name"],
+                            "capture": r"\bcluster\s+(?:start|stop)\s+(?P<name>\S+)", "default": "k3s-default",
+                            "opaque": r"\s(?:-a|--all)\b", "otherwise": "ask"},
+             "message": "request and activate the target instead"}]})
+        self.registry.write_text(json.dumps(registry))
+
+    def test_registered_target_denies_and_unregistered_asks(self):
+        self.register_k3d_target()
+        self.assertIn("do not run this yourself", self.denied("k3d cluster start spine"))
+        self.assertIn("approval prompt", self.denied("k3d cluster start scratch"))
+        self.assertIn("do not run this yourself", self.denied("k3d cluster stop --all"))
+
+    def test_unreadable_policy(self):
+        registry = json.loads(self.registry.read_text())
+        next(r for r in registry["resources"] if r["key"] == "net:lan")["rules"][0]["unreadable"] = "deny"
+        self.registry.write_text(json.dumps(registry))
+        self.claim("s-1", "docker:gateway")
+        (self.root / "state.json").write_text("{corrupt")
+        self.assertIn("cannot be checked", self.denied("uci commit network"))
+        self.assertIn("unchecked", self.hook("docker restart gateway")["systemMessage"])
+
+    def test_copilot_payload_and_retry(self):
+        payload = {"sessionId": "cp-1", "toolName": "bash",
+                   "toolArgs": json.dumps({"command": "uci commit network"})}
+        env = {**self.env, "COPILOT_HOOK_DEPTH": "1"}
+        def run():
+            done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env)
+            return json.loads(done.stdout) if done.stdout.strip() else None
+        first = run()
+        self.assertEqual(first["permissionDecision"], "deny")
+        self.assertIsNone(run(), "a strict rule allows one retry for Copilot, whose subagent ids never match")
+
+    def test_registry_fragments(self):
+        fragments = self.tmp / "registry.d"
+        fragments.mkdir()
+        (fragments / "extra.json").write_text(json.dumps({"resources": [
+            {"key": "printer:office", "rules": [{"id": "printer-reset", "all": [r"\bprinter-reset\b"]}]}]}))
+        plugin = self.tmp / "plugin-cache"
+        for version in ("0.9.0", "0.10.0"):
+            (plugin / version).mkdir(parents=True)
+            (plugin / version / "registry.json").write_text(json.dumps({"resources": [
+                {"key": f"plugin:{version}", "rules": [{"id": f"plugin-{version}", "all": [r"\bplugin-thing\b"]}]}]}))
+        self.write_registry(include=[str(plugin / "*" / "registry.json")])
+        self.assertIn("printer:office", self.denied("printer-reset now"))
+        self.assertIn("plugin:0.10.0", self.denied("plugin-thing go", session="b"), "the newest include match wins")
+
+
 if __name__ == "__main__":
     unittest.main()
