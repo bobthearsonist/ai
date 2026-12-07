@@ -8,10 +8,11 @@ description: >-
 
 # Agent Communication
 
-- With the user's go-ahead, start agent-written or reworded content sent from
-  their account with exactly one `🤖 Agent: `. Assume the user's account if
-  unclear. Skip it for bot/app/service identities, verbatim user text, or
-  wording the user will post themselves. Keep or restore it on agent edits.
+- Start drafts and final messages written or reworded by the agent for the
+  user's account with exactly one `🤖 Agent: `. Send only with permission.
+  Assume the user's account if unclear. Skip the prefix for bot/app/service
+  identities, verbatim user text, or wording the user will post themselves.
+  Keep or restore it on agent edits.
 - Put it before any heading, mention, quote or link. In HTML, put it inside
   the first element (`<p>🤖 Agent: ...</p>`). Prefix the email body, not an
   existing or user-written subject.
