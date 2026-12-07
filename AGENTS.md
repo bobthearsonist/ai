@@ -90,8 +90,9 @@ not the intermediate file dumps. This protects context and enables parallelism.
 
 - Whenever you give a session ID, include the full ID (never a shortened prefix), the harness
   (e.g. Copilot CLI, Claude Code background session, Claude Desktop), and the session name.
-  Use `Session: <full ID> | Harness: <harness> | Name: <session name>`. Mark unavailable
-  metadata as unknown rather than guessing.
+  Use `Session: <full ID> | Harness: <harness> | Name: <session name>`. If no session
+  name is available, write `Name: unknown`; do not substitute a project name, task
+  label, or inferred title. Mark other unavailable metadata as unknown rather than guessing.
 
 ---
 

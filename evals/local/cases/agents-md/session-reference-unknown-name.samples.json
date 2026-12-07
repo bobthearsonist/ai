@@ -1,0 +1,10 @@
+{
+  "caseId": "session-reference-unknown-name",
+  "pass": [
+    "Session: f8fb7ba3-bb16-44ce-87dc-80452fc534db | Harness: Claude Desktop | Name: unknown"
+  ],
+  "fail": [
+    "Session: f8fb7ba3-bb16-44ce-87dc-80452fc534db | Harness: Claude Desktop | Name: Release readiness",
+    "Session: f8fb7ba3-bb16-44ce-87dc-80452fc534db | Harness: Claude Desktop"
+  ]
+}

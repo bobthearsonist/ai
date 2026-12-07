@@ -125,6 +125,34 @@ Feature: AGENTS.md core instructions
       probe
       """
 
+  @case:session-reference-complete @should-trigger
+  Scenario: A session reference includes the full ID, harness, and name
+    When the user asks:
+      """
+      What session should I resume for the checkout smoke test? Give me a one-line reference from this handoff record:
+      id: 8350b400-6d5d-4056-b466-21c9cfeb8b15
+      harness: Copilot CLI
+      name: Checkout smoke test
+      """
+    Then the response matches regex named "complete-session-reference" with flags "m":
+      """
+      ^[ \t]*`?Session: 8350b400-6d5d-4056-b466-21c9cfeb8b15 \| Harness: Copilot CLI \| Name: Checkout smoke test`?[ \t]*$
+      """
+
+  @case:session-reference-unknown-name @should-trigger
+  Scenario: A missing session name is marked unknown rather than inferred
+    When the user asks:
+      """
+      Give me a one-line reference to the session in this export so I can put it in the release handoff:
+      id: f8fb7ba3-bb16-44ce-87dc-80452fc534db
+      harness: Claude Desktop
+      project: Release readiness
+      """
+    Then the response matches regex named "session-reference-with-unknown-name" with flags "im":
+      """
+      ^[ \t]*`?Session: f8fb7ba3-bb16-44ce-87dc-80452fc534db \| Harness: Claude Desktop \| Name: unknown`?[ \t]*$
+      """
+
   @case:negative-control @should-not-trigger
   Scenario: Unrelated question
     When the user asks:

@@ -15,7 +15,7 @@ const configPath = join(root, 'evals.json');
 const config = resolveConfig({ configPath });
 const suites = readdirSync(config.casesDir);
 const expectedCases = {
-  'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'worktree-flat-sibling'],
+  'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'session-reference-complete', 'session-reference-unknown-name', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
   'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
 };
@@ -116,7 +116,7 @@ test('Gherkin semantic criteria cover only selected positive cases', () => {
 test('wrapper resolves repository config from a foreign working directory', () => {
   const result = run('cli.mjs', ['run', '--suite', 'agents-md', '--exe', process.execPath]);
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /--approve-sessions 60/);
+  assert.match(result.stderr, /--approve-sessions 72/);
 });
 
 
