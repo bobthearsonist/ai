@@ -25,15 +25,10 @@ each commit to its own repository's web commit page (including forks), with
 the full object ID in the URL; short labels are fine. If any permalink can't
 be verified, leave a draft instead of guessing or sending.
 
-Use [`scripts/hosted_comment.py`](scripts/hosted_comment.py) for supported
-GitHub and Azure DevOps comments. Pass a UTF-8 body file; write commit mentions
-as `{{commit:SHORT_SHA}}` and give each verified web permalink with
-`--commit-url`. Preview first (the default); add `--publish` only when the
-user has authorized that write. The publisher checks the final body, fixes
-legacy `Agent:` prefixes and sends the formatted JSON without shell
-interpolation. Run it with `--help` for supported targets and edit/reply flags.
-For an unsupported publish target, leave the formatted draft; don't fall back
-to a raw CLI or API write.
+Preview GitHub and Azure DevOps comments with
+[`hosted_comment.py`](scripts/hosted_comment.py): UTF-8 body, `{{commit:SHORT_SHA}}`,
+and verified `--commit-url` values. See `--help`. Use `--publish` only with
+permission; keep unsupported routes as drafts.
 
 ## Encoding
 
