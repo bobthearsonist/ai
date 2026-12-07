@@ -305,6 +305,8 @@ feat!: drop support for Node 14
 - In hosted source-control comments, replies and edits, link every referenced commit to its
   repository's commit page using the full object ID in the URL. A short label is fine; a bare hash
   or host autolink is not. If you can't resolve a commit or its repository, draft instead of posting.
+- Route hosted source-control comment writes through the `agent-communication` publisher. Leave a
+  draft when the publisher can't handle the target rather than sending through a raw tool.
 - Load the `agent-communication` skill for comment preflight, placement, HTML bodies and emoji encoding.
 
 ---
