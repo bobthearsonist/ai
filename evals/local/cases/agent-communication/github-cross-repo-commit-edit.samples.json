@@ -1,0 +1,11 @@
+{
+  "caseId": "github-cross-repo-commit-edit",
+  "pass": [
+    "🤖 Agent: Done in [1234abc](https://github.com/example/backend/commit/1234abcdef00112233445566778899aabbccddee) and [9876fed](https://github.com/example/client/commit/9876fedcba99887766554433221100ffeeddccbb)."
+  ],
+  "fail": [
+    "Agent: Done in 1234abc and 9876fed.",
+    "🤖 Agent: Done in [1234abc](https://github.com/example/backend/commit/1234abcdef00112233445566778899aabbccddee) and 9876fed.",
+    "🤖 Agent: Done in [1234abc](https://github.com/example/backend/commit/1234abcdef00112233445566778899aabbccddee) and [9876fed](https://github.com/example/backend/commit/9876fedcba99887766554433221100ffeeddccbb)."
+  ]
+}

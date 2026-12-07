@@ -302,7 +302,10 @@ feat!: drop support for Node 14
   it to any agent comment that lacks it.
 - Skip it when the agent posts under its own bot, app or service identity, and for text the user
   dictated word for word.
-- Load the `agent-communication` skill for placement, HTML bodies and emoji encoding.
+- In hosted source-control comments, replies and edits, link every referenced commit to its
+  repository's commit page using the full object ID in the URL. A short label is fine; a bare hash
+  or host autolink is not. If you can't resolve a commit or its repository, draft instead of posting.
+- Load the `agent-communication` skill for comment preflight, placement, HTML bodies and emoji encoding.
 
 ---
 

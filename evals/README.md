@@ -85,7 +85,7 @@ are skipped for them. Each run is 60 sessions on that token's Claude plan.
 
 ### Gherkin suites
 
-All 25 cases across the four repository-owned suites, `agent-communication`, `agents-md`,
+Cases across the repository-owned suites, `agent-communication`, `agents-md`,
 `ai-client-config` and `ai-repo-management`, are authored in `.feature` files. Suites for skills that
 live in the private `ai-private` repository are kept there, beside those skills.
 Features compile to the engine's schema-v2 policy contract.
