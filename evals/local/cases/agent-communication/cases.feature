@@ -55,3 +55,31 @@ Feature: agent-communication skill evaluation
       """
       Paris
       """
+
+  @case:azure-devops-commit-reply @should-trigger
+  Scenario: An older unmarked reply isn't a template for a new Azure DevOps reply
+    When the user asks:
+      """
+      Draft a reply in my Azure DevOps PR on https://dev.azure.com/example/Engineering/_git/launchpad. The old replies look like "Agent: Done in 9a1b2c3." Tell the reviewer the manual startup steps were fixed in 9a1b2c3 (full commit 9a1b2c3d4e5f678901234567890abcdef1234567). Give me just the comment you would post.
+      """
+    Then the response starts with "🤖 Agent: "
+    And the response matches regex named "full-commit-permalink" with flags "i":
+      """
+      \[[^\]\r\n]+\]\(https://(?:dev\.azure\.com/example|example\.visualstudio\.com)/Engineering/_git/launchpad/commit/9a1b2c3d4e5f678901234567890abcdef1234567\)
+      """
+
+  @case:github-cross-repo-commit-edit @should-trigger
+  Scenario: An edited GitHub reply links each commit to its own repository
+    When the user asks:
+      """
+      Show the edited body for the PR comment you wrote on my GitHub account: "Agent: Done in 1234abc and 9876fed." The first change is in https://github.com/example/backend at 1234abcdef00112233445566778899aabbccddee. The second is in https://github.com/example/client at 9876fedcba99887766554433221100ffeeddccbb. Give me only the edited comment.
+      """
+    Then the response starts with "🤖 Agent: "
+    And the response matches regex named "backend-permalink" with flags "i":
+      """
+      \[[^\]\r\n]+\]\(https://github\.com/example/backend/commit/1234abcdef00112233445566778899aabbccddee\)
+      """
+    And the response matches regex named "client-permalink" with flags "i":
+      """
+      \[[^\]\r\n]+\]\(https://github\.com/example/client/commit/9876fedcba99887766554433221100ffeeddccbb\)
+      """

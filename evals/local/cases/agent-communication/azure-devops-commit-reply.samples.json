@@ -1,0 +1,12 @@
+{
+  "caseId": "azure-devops-commit-reply",
+  "pass": [
+    "🤖 Agent: Fixed the manual startup steps in [9a1b2c3](https://dev.azure.com/example/Engineering/_git/launchpad/commit/9a1b2c3d4e5f678901234567890abcdef1234567)."
+  ],
+  "fail": [
+    "Agent: Done in 9a1b2c3. The manual startup steps are fixed.",
+    "🤖 Agent: Done in 9a1b2c3.",
+    "Agent: Done in [9a1b2c3](https://dev.azure.com/example/Engineering/_git/launchpad/commit/9a1b2c3d4e5f678901234567890abcdef1234567).",
+    "🤖 Agent: Done in [9a1b2c3](https://dev.azure.com/example/Engineering/_git/launchpad/commit/9a1b2c3)."
+  ]
+}
