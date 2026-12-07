@@ -25,10 +25,10 @@ each commit to its own repository's web commit page (including forks), with
 the full object ID in the URL; short labels are fine. If any permalink can't
 be verified, leave a draft instead of guessing or sending.
 
-Preview GitHub and Azure DevOps comments with
+For approved GitHub and Azure DevOps writes, preview with
 [`hosted_comment.py`](scripts/hosted_comment.py): UTF-8 body, `{{commit:SHORT_SHA}}`,
-and verified `--commit-url` values. See `--help`. Use `--publish` only with
-permission; keep unsupported routes as drafts.
+and verified `--commit-url` values. See `--help`; use `--publish` only with
+permission. For draft-only requests or unsupported routes, return the body.
 
 ## Encoding
 
