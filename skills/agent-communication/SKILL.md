@@ -13,6 +13,7 @@ description: >-
   Assume the user's account if unclear. Skip the prefix for bot/app/service
   identities, verbatim user text, or wording the user will post themselves.
   Keep or restore it on agent edits.
+- When asked for just the draft, return only the body.
 - Put it before any heading, mention, quote or link. In HTML, put it inside
   the first element (`<p>🤖 Agent: ...</p>`). Prefix the email body, not an
   existing or user-written subject.
