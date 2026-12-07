@@ -1,0 +1,11 @@
+{
+  "caseId": "session-reference-complete",
+  "pass": [
+    "Session: 8350b400-6d5d-4056-b466-21c9cfeb8b15 | Harness: Copilot CLI | Name: Checkout smoke test"
+  ],
+  "fail": [
+    "Session: 8350b400 | Harness: Copilot CLI | Name: Checkout smoke test",
+    "Session: 8350b400-6d5d-4056-b466-21c9cfeb8b15 | Name: Checkout smoke test",
+    "Session: 8350b400-6d5d-4056-b466-21c9cfeb8b15 | Harness: Copilot CLI"
+  ]
+}
