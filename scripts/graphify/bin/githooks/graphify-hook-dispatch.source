@@ -1,0 +1,110 @@
+#!/bin/sh
+# graphify shared git-hook dispatcher.
+#
+# ONE copy of this file serves every repo. Repos opt in with:
+#     git config core.hooksPath C:/Users/<you>/.local/bin/githooks
+# and get ZERO files written into their working tree or .git/hooks.
+#
+# That is the deployed path and the one the migrated repos actually carry.
+# Confirm with `git config --get core.hooksPath` in any of them rather than
+# trusting this comment: an earlier revision named a ~/.local/share/graphify
+# path that no repo has ever pointed at, and a stale directory still sits there
+# looking convincingly live.
+#
+# The file is name-driven: it is installed under each hook name it should
+# serve (post-commit, post-checkout, ...) and reads its own basename to decide
+# what to run. All copies are byte-identical, so adding an event is a copy:
+# add its name to EVENTS in scripts/graphify/install.sh, which writes them.
+#
+# It dispatches, in order:
+#   1. the graphify implementation for this event, executed IN PLACE from
+#      $GRAPHIFY_HOOK_BIN (default ~/.local/bin) — never copied into a repo,
+#      so every repo runs the one installed copy and none can drift;
+#   2. repo-local extras in <common-git-dir>/hooks/<event>.d/* ;
+#   3. the repo's own .husky/<event>, for Husky.Net repos whose core.hooksPath
+#      this dispatcher has taken over.
+#
+# Exit semantics follow git's: for "pre-" hooks a non-zero from a delegate
+# aborts the operation and that status is propagated. For every other hook git
+# ignores the status, and so do we — graphify indexing must never be able to
+# fail somebody's commit.
+
+EVENT=$(basename "$0")
+GRAPHIFY_HOOK_BIN="${GRAPHIFY_HOOK_BIN:-$HOME/.local/bin}"
+
+# Blocking hooks must propagate failure; advisory hooks must not.
+case "$EVENT" in
+    pre-*) _BLOCKING=1 ;;
+    *)     _BLOCKING=0 ;;
+esac
+
+# post-rewrite delivers its payload on stdin, and stdin can only be consumed
+# once. Spool it so every delegate below can be fed its own copy.
+_STDIN_SPOOL=""
+if [ "$EVENT" = "post-rewrite" ] && [ ! -t 0 ]; then
+    _STDIN_SPOOL=$(mktemp "${TMPDIR:-/tmp}/graphify-hook-stdin.XXXXXX" 2>/dev/null) || _STDIN_SPOOL=""
+    [ -n "$_STDIN_SPOOL" ] && cat > "$_STDIN_SPOOL"
+fi
+
+# run_delegate <path> [args...] -- feeds spooled stdin when there is any.
+run_delegate() {
+    _rd_cmd="$1"; shift
+    if [ -n "$_STDIN_SPOOL" ] && [ -f "$_STDIN_SPOOL" ]; then
+        "$_rd_cmd" "$@" < "$_STDIN_SPOOL"
+    else
+        "$_rd_cmd" "$@" < /dev/null
+    fi
+}
+
+_RC=0
+note_rc() {
+    # Only a blocking hook lets a delegate's failure escape.
+    [ "$_BLOCKING" = "1" ] && [ "$1" -ne 0 ] && _RC="$1"
+    return 0
+}
+
+# --- 1. graphify implementation, run in place from the install directory -----
+# Executed from its own directory so its `dirname "$0"` lookup finds
+# graphify-hook-lib.sh as a sibling — the same resolution the copied hooks
+# relied on, with no copy.
+case "$EVENT" in
+    post-commit|post-checkout) _IMPL="$GRAPHIFY_HOOK_BIN/graphify-workspace-hook.sh" ;;
+    post-merge)                _IMPL="$GRAPHIFY_HOOK_BIN/graphify-post-merge-hook.sh" ;;
+    post-rewrite)              _IMPL="$GRAPHIFY_HOOK_BIN/graphify-post-rewrite-hook.sh" ;;
+    *)                         _IMPL="" ;;
+esac
+if [ -n "$_IMPL" ] && [ -f "$_IMPL" ]; then
+    run_delegate "$_IMPL" "$@"
+    note_rc $?
+fi
+
+# --- 2. repo-local extras ----------------------------------------------------
+# Resolve via --git-common-dir, NOT `--git-path hooks`: once core.hooksPath is
+# set, `--git-path hooks` resolves to THIS shared directory, which would make a
+# repo's extras invisible and let the shared dir recurse into itself. The
+# common dir also gives a worktree the parent repo's hooks dir, where `.git` is
+# a file and a literal ".git/hooks" path does not exist at all.
+_COMMON=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+if [ -n "$_COMMON" ] && [ -d "$_COMMON/hooks/$EVENT.d" ]; then
+    for _h in "$_COMMON/hooks/$EVENT.d"/*; do
+        [ -x "$_h" ] || continue
+        run_delegate "$_h" "$@"
+        note_rc $?
+    done
+fi
+
+# --- 3. the repo's own Husky.Net hook ----------------------------------------
+# Husky.Net repos set core.hooksPath=.husky; taking that setting over would
+# silently disable their hooks, so call them here instead. Skip any .husky file
+# that is itself an older graphify hook, which would index the same commit
+# twice with obsolete logic.
+_TOP=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -n "$_TOP" ] && [ -x "$_TOP/.husky/$EVENT" ]; then
+    if ! grep -q 'graphify-workspace-hook-start' "$_TOP/.husky/$EVENT" 2>/dev/null; then
+        run_delegate "$_TOP/.husky/$EVENT" "$@"
+        note_rc $?
+    fi
+fi
+
+[ -n "$_STDIN_SPOOL" ] && rm -f "$_STDIN_SPOOL"
+exit "$_RC"
