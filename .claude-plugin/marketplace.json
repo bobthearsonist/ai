@@ -30,6 +30,15 @@
         "url": "https://github.com/bobthearsonist/ai.git",
         "path": "skills/resource-coordination"
       }
+    },
+    {
+      "name": "graphify-reminders",
+      "description": "Opt-in reminders that route code search and source-file reads through an available Graphify graph before raw file inspection",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai.git",
+        "path": "plugins/graphify-reminders"
+      }
     }
   ]
 }
