@@ -1,0 +1,55 @@
+# Graphify workspace allowlist example.
+#
+# Replace the placeholder repository names below with the canonical clones
+# that belong to this workspace. Worktrees are not named here: the managed
+# block re-includes one active flat-sibling worktree per canonical repo.
+
+# ── Deny every top-level folder by default ──
+# Keep the leading slash. An unanchored */ also denies folders inside the
+# re-included repos, leaving each one with only its top-level files.
+/*/
+
+# ── Canonical repositories ──
+!app-a/
+!app-b/
+!shared-lib/
+
+# ── Skip generated and local-only content inside allowed repositories ──
+**/.git/
+**/graphify-out/
+**/.history/
+**/node_modules/
+**/bin/
+**/obj/
+**/packages/
+**/dist/
+**/build/
+**/target/
+**/.vs/
+**/.idea/
+**/.vscode/
+**/.venv/
+**/venv/
+**/TestResults/
+**/coverage/
+**/.next/
+**/.nuxt/
+**/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.cache/
+
+# ── Generated / lock files ──
+**/package-lock.json
+**/yarn.lock
+**/pnpm-lock.yaml
+**/*.min.js
+**/*.min.css
+**/*.map
+
+# --- BEGIN managed worktrees (regenerated; do not hand-edit) ---
+# Worktrees are flat siblings of their canonical clone, so the hand-written
+# re-includes above do not name them. graphify-worktree-list.py maintains the
+# active entries here and keeps the block bounded to one worktree per repo.
+# --- END managed worktrees ---
