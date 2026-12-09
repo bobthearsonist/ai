@@ -299,6 +299,20 @@ class WriteTests(unittest.TestCase):
         self.assertIn("**/new-rule/", text)
         self.assertEqual(self.f.entries(text), ["app-a-work"])
 
+    def test_explicit_template_replaces_a_malformed_live_block(self) -> None:
+        self.ignore.write_text(
+            IGNORE_TEMPLATE.replace("# --- END managed worktrees ---\n", ""),
+            encoding="utf-8",
+        )
+        template = self.f.tmp / "template"
+        template.write_text(IGNORE_TEMPLATE, encoding="utf-8")
+        r = self.f.run("--write", "--template", str(template))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("live managed block is malformed", r.stderr)
+        text = self.ignore.read_text()
+        self.assertEqual(self.f.entries(text), ["app-a-work"])
+        self.assertIn("# --- END managed worktrees ---", text)
+
     def test_hook_environment_does_not_redirect_git(self) -> None:
         # Hooks run with GIT_DIR set for the repo that fired them.
         self.f.env["GIT_DIR"] = str(self.f.root / "app-b" / ".git")
