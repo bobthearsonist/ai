@@ -33,7 +33,7 @@
     },
     {
       "name": "graphify-reminders",
-      "description": "Opt-in reminders that route code search and source-file reads through an available Graphify graph before raw file inspection",
+      "description": "Answers code-name searches with what references the name, from a running Graphify graph server",
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/bobthearsonist/ai.git",

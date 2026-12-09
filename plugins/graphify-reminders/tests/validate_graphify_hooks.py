@@ -1,304 +1,267 @@
+"""Tests for the graphify-reminders hook (graphify_assist.py).
+
+Run from the repository root:  python plugins/graphify-reminders/tests/validate_graphify_hooks.py
+
+Unit tests cover which search patterns count as code identifiers and how a
+pattern is read out of a shell command. End-to-end tests run the hook as a
+subprocess against a fixture graph folder and a fake graph server.
+"""
+
+from __future__ import annotations
+
+import importlib.util
 import json
 import os
-from pathlib import Path
-import re
 import shutil
+import socket
 import subprocess
 import sys
-import time
-
+import tempfile
+import threading
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = PLUGIN_ROOT / "hooks" / "graphify_assist.py"
 HOOKS = PLUGIN_ROOT / "hooks" / "hooks.json"
-SCRIPT = PLUGIN_ROOT / "hooks" / "graphify-reminder.sh"
-BASH = shutil.which("bash")
-if BASH is None:
-    raise SystemExit("Bash is required to validate the graphify hooks.")
 
-CASES = [
-    ("search-hit", "Bash", {"command": "rg needle source.py"}, True, True),
-    ("search-miss", "Bash", {"command": "echo hello"}, True, False),
-    ("search-no-graph", "Bash", {"command": "rg needle source.py"}, False, False),
-    ("grep-hit", "Grep", {"pattern": "needle"}, True, True),
-    ("grep-path-hit", "Grep", {"pattern": "needle", "path": "src"}, True, True),
-    (
-        "grep-graph-miss",
-        "Grep",
-        {"pattern": "needle", "path": "graphify-out", "glob": "*.json"},
-        True,
-        False,
-    ),
-    ("read-hit", "Read", {"file_path": r"C:\repo\source.py"}, True, True),
-    ("glob-hit", "Glob", {"pattern": "**/*.ts"}, True, True),
-    ("glob-brace-js-ts", "Glob", {"pattern": "**/*.{js,ts}"}, True, True),
-    ("glob-brace-cs-py", "Glob", {"pattern": "src/*.{cs,py}"}, True, True),
-    ("read-graph", "Read", {"file_path": "graphify-out/report.md"}, True, False),
-    ("read-image", "Read", {"file_path": "logo.png"}, True, False),
-    ("read-no-graph", "Read", {"file_path": "source.py"}, False, False),
-    ("unicode-path", "Read", {"file_path": "src/caf\u00e9.py"}, True, True),
-    ("ancestor-search-hit", "Bash", {"command": "grep needle source.py"}, "ancestor", True),
-    ("ancestor-read-hit", "Read", {"file_path": "nested/source.py"}, "ancestor", True),
-]
-SEARCH_CONTEXT = 'MANDATORY: graphify-out/graph.json exists. You MUST run `graphify query "<question>"` before grepping raw files. Only grep after graphify has oriented you, or to modify/debug specific lines.'
-READ_CONTEXT = 'MANDATORY: graphify-out/graph.json exists. You MUST run graphify before reading source files. Use: `graphify query "<question>"` (scoped subgraph), `graphify explain "<concept>"`, or `graphify path "<A>" "<B>"`. Only read raw files after graphify has oriented you, or to modify/debug specific lines. This rule applies to subagents too \u2014 include it in every subagent prompt involving code exploration.'
-EXPECTED_DISPATCH = {
-    "Bash": ('bash "${CLAUDE_PLUGIN_ROOT}/hooks/graphify-reminder.sh" search', "search"),
-    "Grep": ('bash "${CLAUDE_PLUGIN_ROOT}/hooks/graphify-reminder.sh" search', "search"),
-    "Glob": ('bash "${CLAUDE_PLUGIN_ROOT}/hooks/graphify-reminder.sh" read', "read"),
-    "Read": ('bash "${CLAUDE_PLUGIN_ROOT}/hooks/graphify-reminder.sh" read', "read"),
-}
+spec = importlib.util.spec_from_file_location("graphify_assist", SCRIPT)
+assist = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assist)
 
 
-def run(command, cwd, payload, env):
-    return subprocess.run(
-        [BASH, "-c", command],
-        cwd=cwd,
-        input=payload if isinstance(payload, str) else json.dumps(payload),
-        text=True,
-        encoding="utf-8",
-        capture_output=True,
-        timeout=15,
-        env=env,
-    )
+class Identifier(unittest.TestCase):
+    def test_code_names_are_symbols(self):
+        for pattern, want in [
+            ("IStrategyDisabler", "IStrategyDisabler"),
+            (r"\bStrategyDisabler\b", "StrategyDisabler"),
+            ("^getAddOn$", "getAddOn"),
+            ("vault_path", "vault_path"),
+            (r"StrategyDisabler\.DisableAsync", "DisableAsync"),
+            ("Matching::RunJob", "RunJob"),
+        ]:
+            self.assertEqual(assist.identifier(pattern), want, pattern)
+
+    def test_text_and_plain_words_are_not(self):
+        for pattern in ["vault", "Server", "ANTHROPIC_BASE_URL", "fooBar|bazQux",
+                        "165866", "credential (fill|approve)", "a b", "abc", "x.y",
+                        '"timestamp":"[^"]*"', "__init__"]:
+            self.assertIsNone(assist.identifier(pattern), pattern)
 
 
-def portable_bash_command(command):
-    bash_path = BASH.replace("\\", "/").replace("'", "'\\''")
-    return command.replace("bash ", f"'{bash_path}' ", 1)
+class ShellPattern(unittest.TestCase):
+    def test_reads_the_pattern(self):
+        for command, want in [
+            ('rg -n "StrategyDisabler" src', "StrategyDisabler"),
+            ("grep -rn --include=*.cs fooBar .", "fooBar"),
+            ("git grep -n FooBar -- src", "FooBar"),
+            ("cat x.log | grep -i fooBar", "fooBar"),
+            ("grep -A 3 fooBar file.cs", "fooBar"),
+            ("rg -e fooBar src", "fooBar"),
+            ("grep -rn 'IStrategyDisabler' /c/Repositories/example-repo | head -20", "IStrategyDisabler"),
+        ]:
+            self.assertEqual(assist.shell_pattern(command), want, command)
+
+    def test_no_search(self):
+        for command in ["echo hello", "ls -la", "graphify query fooBar", "git log --grep=x"]:
+            self.assertIsNone(assist.shell_pattern(command), command)
 
 
-hook_document = json.loads(HOOKS.read_text(encoding="utf-8"))
-hook_entries = hook_document["hooks"]["PreToolUse"]
+def affected_answer(symbol, *lines):
+    """An `affected` reply in the graph server's format."""
+    return "\n".join([f"Affected nodes for {symbol}", "Relations: calls, references, implements",
+                      "Depth: 1", *lines])
 
 
-def dispatch(tool_name):
-    return [
-        (entry["matcher"], entry["hooks"][0])
-        for entry in hook_entries
-        if re.fullmatch(entry["matcher"], tool_name)
-    ]
+ANSWER = affected_answer("IStrategyDisabler",
+                         "- StrategyDisabler [implements] matching/Core/StrategyDisabler.cs:L12")
+TWINS = ("Ambiguous: 'IStrategyDisabler' matches 2 nodes in different files.\n"
+         "  matching/Core/IStrategyDisabler.cs\n    id: matching_core_istrategydisabler\n"
+         "  matching-feature/Core/IStrategyDisabler.cs\n    id: matching_feature_core_istrategydisabler\n"
+         "Retry with path::symbol using one of the paths above.")
 
 
-failures = []
-checks = 0
-fixture_root = Path(__file__).resolve().parent / ".graphify-hook-fixtures"
-shutil.rmtree(fixture_root, ignore_errors=True)
-try:
-    graph_root = fixture_root / "with-graph"
-    plain_root = fixture_root / "without-graph"
-    scan_root = fixture_root / "shared-scan-root"
-    nested_worktree = scan_root / "repo-worktree" / "src" / "nested"
+class FakeServer(BaseHTTPRequestHandler):
+    calls: list = []
+    reply = ANSWER
+    replies: dict = {}
 
-    (graph_root / "graphify-out").mkdir(parents=True)
-    (graph_root / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
-    plain_root.mkdir(parents=True)
-    (scan_root / "graphify-out").mkdir(parents=True)
-    (scan_root / "graphify-out" / "graph.json").write_text("{}", encoding="utf-8")
-    nested_worktree.mkdir(parents=True)
+    def do_POST(self):  # noqa: N802 - http.server API
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeServer.calls.append(body["params"])
+        text = FakeServer.replies.get(body["params"]["arguments"].get("target"), FakeServer.reply)
+        out = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {
+            "content": [{"type": "text", "text": text}], "isError": False}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
 
-    for tool_name, (expected_command, mode) in EXPECTED_DISPATCH.items():
-        checks += 1
-        matches = dispatch(tool_name)
-        if len(matches) != 1:
-            reason = f"expected one matcher, found {matches!r}"
-        else:
-            matcher, hook = matches[0]
-            if hook.get("command") != expected_command:
-                reason = f"unexpected {matcher} command: {hook.get('command')!r}"
-            elif "powershell" in hook or set(hook) - {"type", "command", "timeout"}:
-                reason = f"hook must contain one portable command: {hook!r}"
-            elif not expected_command.endswith(f" {mode}"):
-                reason = f"unexpected mode for {tool_name}: {mode!r}"
-            else:
-                reason = None
-        if reason:
-            failures.append(("schema", tool_name, reason))
-            print(f"FAIL schema {tool_name}: {reason}")
-        else:
-            print(f"PASS schema {tool_name}")
+    def log_message(self, *args):
+        pass
 
-    base_env = os.environ.copy()
-    base_env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT.as_posix()
 
-    for name, tool_name, args, graph, expected in CASES:
-        checks += 1
-        if graph == "ancestor":
-            cwd = nested_worktree
-            env_root = scan_root
-        elif graph:
-            cwd = graph_root
-            env_root = graph_root
-        else:
-            cwd = plain_root
-            env_root = plain_root
-        env = base_env.copy()
-        env["GRAPHIFY_REMINDER_SCAN_ROOT"] = env_root.as_posix()
-        matches = dispatch(tool_name)
-        if len(matches) != 1:
-            failures.append((tool_name, name, f"dispatch matched {len(matches)} hooks"))
-            print(f"FAIL {name}: dispatch matched {len(matches)} hooks")
-            continue
-        command = matches[0][1]["command"]
-        mode = EXPECTED_DISPATCH[tool_name][1]
-        result = run(
-            command,
-            cwd,
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": tool_name,
-                "tool_input": args,
-            },
-            env,
-        )
-        reason = None
-        output = result.stdout.strip()
-        if result.returncode != 0:
-            reason = f"exit {result.returncode}: {result.stderr.strip()[:240]}"
-        elif expected:
-            try:
-                parsed = json.loads(output)
-                context = parsed["hookSpecificOutput"]["additionalContext"]
-                expected_context = SEARCH_CONTEXT if mode == "search" else READ_CONTEXT
-                if context != expected_context or parsed["hookSpecificOutput"]["hookEventName"] != "PreToolUse":
-                    reason = f"unexpected context: {context!r}"
-            except (ValueError, KeyError) as error:
-                reason = f"missing/invalid reminder output: {output!r} ({error})"
-        elif output:
-            reason = f"unexpected output: {output!r}"
-        if reason:
-            failures.append((tool_name, name, reason))
-            print(f"FAIL {name}: {reason}")
-        else:
-            print(f"PASS {name}")
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
-    error_env = base_env.copy()
-    error_env["GRAPHIFY_REMINDER_SCAN_ROOT"] = graph_root.as_posix()
-    search_command = dispatch("Bash")[0][1]["command"]
-    for name, command, payload in (
-        ("empty-input", search_command, ""),
-        ("malformed-input", search_command, "{bad-json"),
-        ("null-tool-input", search_command, {"tool_input": None}),
-        ("invalid-mode", search_command.replace(" search", " invalid"), {}),
-    ):
-        checks += 1
-        result = run(command, graph_root, payload, error_env)
-        if result.returncode != 0 or result.stdout or result.stderr:
-            reason = (
-                f"exit={result.returncode}, stdout={result.stdout!r}, "
-                f"stderr={result.stderr!r}"
-            )
-            failures.append(("fail-open", name, reason))
-            print(f"FAIL {name}: {reason}")
-        else:
-            print(f"PASS {name}")
 
-    checks += 1
-    unbounded_env = base_env.copy()
-    unbounded_env.pop("GRAPHIFY_REMINDER_SCAN_ROOT", None)
-    started = time.monotonic()
-    root_result = run(
-        search_command,
-        plain_root,
-        {"tool_input": {"command": "rg needle source.py"}},
-        unbounded_env,
-    )
-    elapsed = time.monotonic() - started
-    script_text = SCRIPT.read_text(encoding="utf-8")
-    valid_root_output = not root_result.stdout
-    if root_result.stdout:
-        try:
-            parsed = json.loads(root_result.stdout)
-            valid_root_output = (
-                parsed["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-                and parsed["hookSpecificOutput"]["additionalContext"] == SEARCH_CONTEXT
-            )
-        except (ValueError, KeyError):
-            valid_root_output = False
-    if (
-        root_result.returncode != 0
-        or root_result.stderr
-        or not valid_root_output
-        or elapsed >= 2.0
-        or "graph=${current%/}/graphify-out/graph.json" not in script_text
-        or "$current/graphify-out/graph.json" in script_text
-    ):
-        reason = (
-            f"exit={root_result.returncode}, elapsed={elapsed:.3f}s, "
-            f"stdout={root_result.stdout!r}, stderr={root_result.stderr!r}"
-        )
-        failures.append(("root-termination", "unbounded-root", reason))
-        print(f"FAIL unbounded-root: {reason}")
-    else:
-        print(f"PASS unbounded-root ({elapsed:.3f}s)")
+class EndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), FakeServer)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/mcp"
 
-    bin_dir = fixture_root / "bin"
-    bin_dir.mkdir()
-    python_stub = bin_dir / "python"
-    python_stub.write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
-    python_stub.chmod(0o755)
-    python3_shim = bin_dir / "python3"
-    python_path = sys.executable.replace("\\", "/").replace("'", "'\\''")
-    python3_shim.write_text(f"#!/bin/bash\nexec '{python_path}' \"$@\"\n", encoding="utf-8")
-    python3_shim.chmod(0o755)
-    fallback_env = base_env.copy()
-    fallback_env["GRAPHIFY_REMINDER_SCAN_ROOT"] = graph_root.as_posix()
-    fallback_env["PATH"] = str(bin_dir)
-    portable_search_command = portable_bash_command(search_command)
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
 
-    for name, expected_output, python3_command in (
-        ("python3-fallback", True, f"#!/bin/bash\nexec '{python_path}' \"$@\"\n"),
-        ("failing-python-aliases", False, "#!/bin/bash\nexit 1\n"),
-    ):
-        checks += 1
-        python3_shim.write_text(python3_command, encoding="utf-8")
-        python3_shim.chmod(0o755)
-        result = run(
-            portable_search_command,
-            graph_root,
-            {"tool_input": {"command": "grep needle source.py"}},
-            fallback_env,
-        )
-        passed = result.returncode == 0 and result.stderr == ""
-        passed = passed and (
-            "before grepping raw files" in result.stdout if expected_output else not result.stdout
-        )
-        if passed:
-            print(f"PASS {name}")
-        else:
-            failures.append(
-                (
-                    "python",
-                    name,
-                    f"exit={result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}",
-                )
-            )
-            print(
-                f"FAIL {name}: exit={result.returncode}, "
-                f"stdout={result.stdout!r}, stderr={result.stderr!r}"
-            )
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="graphify-assist-test-"))
+        out = self.root / "graphify-out"
+        out.mkdir()
+        (out / "graph.json").write_text("{}", encoding="utf-8")
+        self.record = out / ".server.json"
+        self.record.write_text(json.dumps({"url": self.url, "pid": 1}), encoding="utf-8")
+        self.nested = self.root / "repo-feature" / "src"
+        self.nested.mkdir(parents=True)
+        self.plain = Path(tempfile.mkdtemp(prefix="graphify-assist-plain-"))
+        self.session = f"test-{uuid.uuid4().hex}"
+        FakeServer.calls = []
+        FakeServer.reply = ANSWER
+        FakeServer.replies = {}
 
-    checks += 1
-    missing_bin = fixture_root / "missing-bin"
-    missing_bin.mkdir()
-    missing_env = fallback_env.copy()
-    missing_env["PATH"] = str(missing_bin)
-    result = run(
-        portable_search_command,
-        graph_root,
-        {"tool_input": {"command": "grep needle source.py"}},
-        missing_env,
-    )
-    if result.returncode != 0 or result.stdout or result.stderr:
-        reason = (
-            f"exit={result.returncode}, stdout={result.stdout!r}, "
-            f"stderr={result.stderr!r}"
-        )
-        failures.append(("python", "missing-python", reason))
-        print(f"FAIL missing-python: {reason}")
-    else:
-        print("PASS missing-python")
-finally:
-    shutil.rmtree(fixture_root, ignore_errors=True)
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.plain, ignore_errors=True)
 
-print(f"{checks - len(failures)}/{checks} passed")
-raise SystemExit(bool(failures))
+    def run_hook(self, tool, tool_input, cwd=None, session=None, raw=None):
+        payload = raw if raw is not None else json.dumps({
+            "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+            "cwd": str(cwd or self.nested), "session_id": session or self.session,
+        })
+        result = subprocess.run([sys.executable, str(SCRIPT)], input=payload, text=True,
+                                capture_output=True, timeout=20, cwd=str(cwd or self.nested))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        return result.stdout.strip()
+
+    def context(self, output):
+        parsed = json.loads(output)
+        self.assertEqual(parsed["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        return parsed["hookSpecificOutput"]["additionalContext"]
+
+    def test_symbol_grep_is_answered_from_an_ancestor_graph(self):
+        ctx = self.context(self.run_hook("Grep", {"pattern": "IStrategyDisabler"}))
+        self.assertIn("`IStrategyDisabler`", ctx)
+        self.assertIn("- StrategyDisabler [implements] matching/Core/StrategyDisabler.cs:L12", ctx)
+        self.assertEqual(FakeServer.calls, [{"name": "affected",
+                                             "arguments": {"target": "IStrategyDisabler", "depth": 1}}])
+
+    def test_shell_grep_is_answered(self):
+        ctx = self.context(self.run_hook("Bash", {"command": "rg -n IStrategyDisabler ."}))
+        self.assertIn("StrategyDisabler.cs", ctx)
+
+    def test_search_path_outside_cwd_finds_its_graph(self):
+        ctx = self.context(self.run_hook("Grep", {"pattern": "IStrategyDisabler",
+                                                  "path": str(self.nested)}, cwd=self.plain))
+        self.assertIn("StrategyDisabler.cs", ctx)
+
+    def test_once_per_session(self):
+        self.assertTrue(self.run_hook("Grep", {"pattern": "IStrategyDisabler"}))
+        self.assertEqual(self.run_hook("Grep", {"pattern": "IStrategyDisabler"}), "")
+        self.assertTrue(self.run_hook("Grep", {"pattern": "IStrategyDisabler"},
+                                      session=self.session + "-other"))
+
+    def test_silent_cases(self):
+        self.assertEqual(self.run_hook("Grep", {"pattern": "connection refused"}), "")
+        self.assertEqual(self.run_hook("Bash", {"command": "echo IStrategyDisabler"}), "")
+        self.assertEqual(self.run_hook("Read", {"file_path": "x.cs"}), "")
+        self.assertEqual(self.run_hook("Grep", {"pattern": "IStrategyDisabler"}, cwd=self.plain), "")
+        self.assertEqual(FakeServer.calls, [])
+
+    def test_no_live_server_is_silent(self):
+        self.record.unlink()
+        self.assertEqual(self.run_hook("Grep", {"pattern": "fooBarBaz"}), "")
+        self.record.write_text(json.dumps({"url": f"http://127.0.0.1:{free_port()}/mcp"}),
+                               encoding="utf-8")
+        self.assertEqual(self.run_hook("Grep", {"pattern": "fooBarBaz"}), "")
+
+    def test_graph_miss_is_silent(self):
+        for reply in ["No unique node match for fooBarBaz",
+                      affected_answer("fooBarBaz", "No affected nodes found.")]:
+            FakeServer.reply = reply
+            self.assertEqual(self.run_hook("Grep", {"pattern": "fooBarBaz"},
+                                           session=f"{self.session}-{len(reply)}"), "")
+
+    def twin_setup(self):
+        FakeServer.reply = TWINS
+        FakeServer.replies = {
+            "matching/Core/IStrategyDisabler.cs::IStrategyDisabler": affected_answer(
+                "IStrategyDisabler", "No affected nodes found."),
+            # Edges from both checkouts landed on the worktree's copy.
+            "matching-feature/Core/IStrategyDisabler.cs::IStrategyDisabler": affected_answer(
+                "IStrategyDisabler",
+                "- StrategyDisabler [implements] matching-feature/Infra/StrategyDisabler.cs:L18",
+                "- StrategyDisabler [implements] matching/Infra/StrategyDisabler.cs:L18",
+                "- Startup.Configure() [references] platform/Web/Startup.cs:L40"),
+        }
+        for checkout in ("matching", "matching-feature", "platform"):
+            (self.root / checkout).mkdir(exist_ok=True)
+
+    def test_twin_copies_answer_for_the_callers_checkout(self):
+        self.twin_setup()
+        ctx = self.context(self.run_hook("Grep", {"pattern": "IStrategyDisabler"},
+                                         cwd=self.root / "matching"))
+        self.assertIn("the copy in matching/", ctx)
+        self.assertIn("matching/Infra/StrategyDisabler.cs:L18", ctx)
+        self.assertIn("platform/Web/Startup.cs:L40", ctx)
+        self.assertNotIn("matching-feature/Infra", ctx)
+        self.assertNotIn("Relations:", ctx)
+
+    def test_twin_copies_default_to_the_canonical_clone(self):
+        self.twin_setup()
+        ctx = self.context(self.run_hook("Grep", {"pattern": "IStrategyDisabler"},
+                                         cwd=self.root / "platform"))
+        self.assertIn("the copy in matching/", ctx)
+        self.assertNotIn("matching-feature/Infra", ctx)
+
+    def test_names_defined_in_different_files_are_left_alone(self):
+        FakeServer.reply = ("Ambiguous: 'Options' matches 2 nodes in different files.\n"
+                            "  matching/A/Options.cs\n    id: a\n"
+                            "  matching/B/Options.cs\n    id: b\n")
+        self.assertEqual(self.run_hook("Grep", {"pattern": "MatchOptions"}), "")
+
+    def test_long_answers_are_trimmed(self):
+        FakeServer.reply = affected_answer(
+            "IStrategyDisabler", *(f"- Caller{i} [calls] repo/File{i}.cs:L{i}" for i in range(400)))
+        ctx = self.context(self.run_hook("Grep", {"pattern": "IStrategyDisabler"}))
+        self.assertLess(len(ctx), assist.MAX_CONTEXT + 800)
+        self.assertIn("...", ctx)
+
+    def test_bad_input_fails_open(self):
+        for raw in ["", "{bad-json", json.dumps({"tool_input": None}), json.dumps([1, 2])]:
+            self.assertEqual(self.run_hook("Grep", {}, raw=raw), "")
+
+
+class HookConfig(unittest.TestCase):
+    def test_runs_the_assist_script_for_searches_only(self):
+        entries = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertEqual(sorted(e["matcher"] for e in entries), ["Bash", "Grep"])
+        for entry in entries:
+            for hook in entry["hooks"]:
+                self.assertIn("graphify_assist.py", hook["command"])
+        bash = next(e for e in entries if e["matcher"] == "Bash")
+        # A process launch per shell call is expensive on Windows; only searches start one.
+        self.assertEqual(sorted(h.get("if") for h in bash["hooks"]),
+                         ["Bash(git grep *)", "Bash(grep *)", "Bash(rg *)"])
+
+
+if __name__ == "__main__":
+    os.environ.pop("GRAPHIFY_ASSIST_TIMEOUT", None)
+    unittest.main(verbosity=1)

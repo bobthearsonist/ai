@@ -1,7 +1,7 @@
 {
   "name": "graphify-reminders",
-  "version": "0.1.0",
-  "description": "Opt-in Graphify reminders that route code search and source-file reads through an ancestor graph before raw file inspection.",
+  "version": "0.2.0",
+  "description": "Answers an agent's grep for a code name with what references it, from a running Graphify graph server; silent for text searches and when no server runs.",
   "author": {
     "name": "bobthearsonist",
     "url": "https://github.com/bobthearsonist"
