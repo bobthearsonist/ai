@@ -760,6 +760,26 @@ graphify_queue_pending() {
 #                             manual rebuild through this same locked path.
 #      GRAPHIFY_CHANGED_MAX_BYTES (default 262144) a larger change set is
 #                             queued and turned into an incremental pass.
+# graphify_prune_backups <scan_root>
+#   Once a graph's community labels are curated, graphify copies the outgoing
+#   graph into graphify-out/<YYYY-MM-DD>/ before each write and never deletes
+#   those folders; a workspace graph adds about 1 GB per day of rebuilds. Keep
+#   the newest GRAPHIFY_BACKUP_KEEP (default 3, 0 keeps all). Call it only
+#   while holding the rebuild lock, after a successful rebuild, so it never
+#   races a backup being written.
+graphify_prune_backups() {
+    _gpb_keep="${GRAPHIFY_BACKUP_KEEP:-3}"
+    case "$_gpb_keep" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$_gpb_keep" -gt 0 ] || return 0
+    ls -d "$1"/graphify-out/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] 2>/dev/null |
+        sort -r | tail -n +"$((_gpb_keep + 1))" |
+        while IFS= read -r _gpb_dir; do
+            rm -rf "$_gpb_dir" &&
+                echo "[graphify-workspace] removed old graph backup $(basename "$_gpb_dir")"
+        done
+    return 0
+}
+
 graphify_launch_rebuild() {
     _changed="$1"
     _ws="$2"
@@ -825,6 +845,7 @@ graphify_launch_rebuild() {
     [ -z "$_regen" ] || _regen=$(graphify_native_path "$_regen")
 
     # Export for the backgrounded subshell.
+    GRAPHIFY_LAUNCHED="$(date "+%Y-%m-%d %H:%M:%S")" \
     GRAPHIFY_CHANGED="$_changed" \
     GRAPHIFY_WORKSPACE_PATH="$_ws_native" \
     GRAPHIFY_PY="$_py" \
@@ -852,8 +873,19 @@ graphify_launch_rebuild() {
         # No -I here, unlike the stdlib-only list regenerator above: graphify
         # must import exactly as it did when graphify_detect_python chose
         # this interpreter, PYTHONPATH and user site included.
+        # Stamp each run, so the log shows how long rebuilds take and how long
+        # they waited for the lock. -u makes graphify output reach the log as
+        # it happens instead of when the process exits.
         _run_python() {
-            "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_REBUILD_PY"
+            _rp_t0=$(date +%s)
+            echo "[graphify-workspace] $(date "+%Y-%m-%d %H:%M:%S") rebuild started" \
+                 "(mode ${GRAPHIFY_REBUILD_MODE:-auto}; launched $GRAPHIFY_LAUNCHED)"
+            "$GRAPHIFY_PY" -u -X utf8 "$GRAPHIFY_REBUILD_PY"
+            _rp_rc=$?
+            echo "[graphify-workspace] $(date "+%Y-%m-%d %H:%M:%S") rebuild finished:" \
+                 "exit $_rp_rc after $(( $(date +%s) - _rp_t0 ))s"
+            [ "$_rp_rc" -ne 0 ] || graphify_prune_backups "$GRAPHIFY_WORKSPACE_PATH"
+            return "$_rp_rc"
         }
         # The path was verified readable before launch, so reaching here means
         # it became unreadable in between, or sourcing failed part-way. Either

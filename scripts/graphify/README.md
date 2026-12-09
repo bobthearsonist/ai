@@ -354,7 +354,16 @@ the worktree-list script parses it directly. With neither value configured, the
 hooks skip quietly and explicit installer/list commands report how to configure
 the scan root. The hooks skip active rebase, merge, and cherry-pick operations,
 honour `GRAPHIFY_SKIP_HOOK=1`, and send detached rebuild output to
-`~/.cache/graphify-workspace-rebuild.log`.
+`~/.cache/graphify-workspace-rebuild.log`. Each locked run logs a
+`rebuild started` line with its launch time and a `rebuild finished` line with
+its exit status and duration, so lock waits and rebuild times can be read from
+the log.
+
+Once a graph's community labels are curated, Graphify copies the outgoing graph
+into a dated `graphify-out/<YYYY-MM-DD>/` folder before every write and never
+removes those folders; a large workspace graph adds about 1 GB per day of
+rebuilds. After each successful locked rebuild the hooks keep the newest
+`GRAPHIFY_BACKUP_KEEP` folders (default 3; `0` keeps all).
 
 ## Rebuild locking
 

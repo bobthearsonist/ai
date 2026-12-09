@@ -214,6 +214,27 @@ if command -v cygpath >/dev/null 2>&1; then
     fi
 fi
 
+# graphify keeps a dated copy of the outgoing graph per day with no retention;
+# after a successful rebuild only the newest GRAPHIFY_BACKUP_KEEP stay.
+_pb=$T/prune-backups
+mkdir -p "$_pb/graphify-out/cache"
+for _d in 2026-12-01 2026-12-03 2026-12-04 2026-12-06 2026-12-09; do
+    mkdir -p "$_pb/graphify-out/$_d" && : > "$_pb/graphify-out/$_d/graph.json"
+done
+( . "$SRC_BIN/graphify-hook-lib.sh"; graphify_prune_backups "$_pb" >/dev/null )
+_left=$(cd "$_pb/graphify-out" && ls -d * | tr '\n' ' ')
+if [ "$_left" = "2026-12-04 2026-12-06 2026-12-09 cache " ]; then
+    ok "old dated graph backups are pruned to the newest three"
+else
+    bad "old dated graph backups are pruned to the newest three (left: $_left)"
+fi
+( . "$SRC_BIN/graphify-hook-lib.sh"; GRAPHIFY_BACKUP_KEEP=0 graphify_prune_backups "$_pb" >/dev/null )
+if [ "$(cd "$_pb/graphify-out" && ls -d 20* | wc -l | tr -d ' ')" = 3 ]; then
+    ok "GRAPHIFY_BACKUP_KEEP=0 keeps every backup"
+else
+    bad "GRAPHIFY_BACKUP_KEEP=0 keeps every backup"
+fi
+
 # Python discovery must honor an explicit override and otherwise use the
 # interpreter installed beside the graphify launcher.
 FAKE_PY=$T/fake-python
