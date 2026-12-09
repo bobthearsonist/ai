@@ -149,7 +149,10 @@ def default_scan_root() -> str:
                 return to_native(m.group(1).strip())
     except OSError:
         pass
-    return to_native("/c/Repositories")
+    raise RegenError(
+        "scan_root is not configured; pass --scan-root, set "
+        "GRAPHIFY_SCAN_ROOT_OVERRIDE, or configure graphify.scan_root in ~/ai/local.yaml"
+    )
 
 
 # --- .graphifyignore -------------------------------------------------------------
@@ -438,7 +441,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--write", action="store_true",
                       help="rewrite the managed block when it differs")
     p.add_argument("--scan-root", help="workspace root (default: GRAPHIFY_SCAN_ROOT_OVERRIDE, "
-                   "then graphify.scan_root in ~/ai/local.yaml, then C:/Repositories)")
+                   "then graphify.scan_root in ~/ai/local.yaml)")
     p.add_argument("--ignore-file", help="ignore file to read (default: <scan root>/.graphifyignore)")
     p.add_argument("--template", help="take everything outside the managed block from this file "
                    "instead of the ignore file")
@@ -460,13 +463,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    scan_root = to_native(args.scan_root) if args.scan_root else default_scan_root()
-    scan_root = os.path.normpath(scan_root)
-    ignore_file = Path(to_native(args.ignore_file)) if args.ignore_file else Path(scan_root, ".graphifyignore")
-    target = Path(to_native(args.output)) if args.output else ignore_file
-    now = time.time()
-
     try:
+        scan_root = to_native(args.scan_root) if args.scan_root else default_scan_root()
+        scan_root = os.path.normpath(scan_root)
+        ignore_file = Path(to_native(args.ignore_file)) if args.ignore_file else Path(scan_root, ".graphifyignore")
+        target = Path(to_native(args.output)) if args.output else ignore_file
+        now = time.time()
         live_text = read_text(ignore_file)
         base_text = read_text(Path(to_native(args.template))) if args.template else live_text
         before, _, after = split_block(base_text)
@@ -475,7 +477,18 @@ def main(argv: list[str]) -> int:
             raise RegenError(f"no canonical re-includes found in {args.template or ignore_file}")
         # The incumbents come from the block as it stands on disk, also when
         # --template supplies the rest of the file.
-        listed = frozenset(n.casefold() for n in block_entries(live_text))
+        try:
+            live_entries = block_entries(live_text)
+        except RegenError:
+            if not args.template:
+                raise
+            print(
+                "graphify-worktree-list: warning: live managed block is malformed; "
+                "ignoring its incumbent entries because --template was supplied",
+                file=sys.stderr,
+            )
+            live_entries = []
+        listed = frozenset(n.casefold() for n in live_entries)
         sel = select(scan_root, canonicals, args.max_age_days, now,
                      listed=listed, switch_margin_s=max(args.switch_margin_min, 0.0) * 60)
         entries = sorted((c.name for c in sel.picks.values()), key=str.casefold)
@@ -499,7 +512,22 @@ def main(argv: list[str]) -> int:
             report(sel, now, True, sys.stderr)
         return 0
 
-    old_entries = set(block_entries(current_text)) if current_text else set()
+    if target == ignore_file:
+        old_entries = set(live_entries)
+    elif current_text:
+        try:
+            old_entries = set(block_entries(current_text))
+        except RegenError:
+            if not args.template:
+                raise
+            print(
+                "graphify-worktree-list: warning: output managed block is malformed; "
+                "treating its incumbent entries as empty because --template was supplied",
+                file=sys.stderr,
+            )
+            old_entries = set()
+    else:
+        old_entries = set()
     added = sorted(set(entries) - old_entries, key=str.casefold)
     removed = sorted(old_entries - set(entries), key=str.casefold)
     summary = " ".join([*(f"+{n}" for n in added), *(f"-{n}" for n in removed)]) or "block reformatted"

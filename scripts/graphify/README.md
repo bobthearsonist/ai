@@ -209,6 +209,11 @@ feature is absent. The Graphify CLI's bare `<path>` invocation may request an
 LLM API key, but the initial `graphify update <scan_root>` build and the hooks use
 AST-only internals and do not need one.
 
+The hooks locate the interpreter that belongs to the `graphify` CLI, including
+`uv` and `pipx` installations on Windows, macOS, and Linux. Set
+`GRAPHIFY_PYTHON` to an explicit Python executable to override that discovery;
+the configured interpreter must be able to `import graphify`.
+
 ### 1. Choose the workspace scope
 
 Pick a parent `scan_root` that contains the repositories and their flat-sibling
@@ -286,7 +291,8 @@ The installer is safe for an existing workspace:
   that file and regenerates the managed block;
 - `--no-ignore` skips all allowlist handling;
 - `--bin DIR` selects another installation directory;
-- `--dry-run` previews script and allowlist changes without writing them.
+- `--dry-run` previews script and allowlist changes without writing into the
+  scan root, including when that directory does not exist yet.
 
 Replaced files are backed up under
 `~/.cache/graphify-install-backup/<timestamp>/`. Files are copied rather than
@@ -300,7 +306,12 @@ git -C <repo> config core.hooksPath ~/.local/bin/githooks
 
 Linked worktrees inherit that repository configuration. A Husky repository is
 handled by the dispatcher, which runs the repository's own Husky event after the
-Graphify implementation while skipping stale Graphify hook copies.
+Graphify implementation while skipping stale Graphify hook copies. If
+`<common-git-dir>/hooks/<event>` already exists and is executable, the
+dispatcher runs it too, so opting in does not silently disable an existing
+repository hook. A pre-existing hook may also be moved into
+`<common-git-dir>/hooks/<event>.d/` before setting `core.hooksPath`; every
+executable in that directory is dispatched after the legacy hook.
 
 ### 4. Build the first graph
 
@@ -337,10 +348,13 @@ commit becomes `app-a/...`; a commit in `app-a-feature/...` remains under that
 worktree name. The hooks do nothing for a checkout that the live allowlist does
 not explicitly include.
 
-The hook path reads `scan_root` from `~/ai/local.yaml` through `yq`, with the
-platform fallback used by the library. It skips active rebase, merge, and
-cherry-pick operations, honours `GRAPHIFY_SKIP_HOOK=1`, and sends detached
-rebuild output to `~/.cache/graphify-workspace-rebuild.log`.
+The hook path requires `GRAPHIFY_SCAN_ROOT_OVERRIDE` or `graphify.scan_root` in
+`~/ai/local.yaml`; the shell hook reads the YAML setting through `yq`, while
+the worktree-list script parses it directly. With neither value configured, the
+hooks skip quietly and explicit installer/list commands report how to configure
+the scan root. The hooks skip active rebase, merge, and cherry-pick operations,
+honour `GRAPHIFY_SKIP_HOOK=1`, and send detached rebuild output to
+`~/.cache/graphify-workspace-rebuild.log`.
 
 ## Rebuild locking
 
