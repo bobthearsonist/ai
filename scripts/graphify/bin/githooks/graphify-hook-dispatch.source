@@ -18,10 +18,13 @@
 #
 # It dispatches, in order:
 #   1. the graphify implementation for this event, executed IN PLACE from
-#      $GRAPHIFY_HOOK_BIN (default ~/.local/bin) — never copied into a repo,
-#      so every repo runs the one installed copy and none can drift;
-#   2. repo-local extras in <common-git-dir>/hooks/<event>.d/* ;
-#   3. the repo's own .husky/<event>, for Husky.Net repos whose core.hooksPath
+#      $GRAPHIFY_HOOK_BIN (default: the install bin beside this githooks dir)
+#      — never copied into a repo, so every repo runs the one installed copy
+#      and none can drift;
+#   2. an existing repo hook in <common-git-dir>/hooks/<event>, when it is not
+#      another copy of this dispatcher;
+#   3. repo-local extras in <common-git-dir>/hooks/<event>.d/* ;
+#   4. the repo's own .husky/<event>, for Husky.Net repos whose core.hooksPath
 #      this dispatcher has taken over.
 #
 # Exit semantics follow git's: for "pre-" hooks a non-zero from a delegate
@@ -30,7 +33,7 @@
 # fail somebody's commit.
 
 EVENT=$(basename "$0")
-GRAPHIFY_HOOK_BIN="${GRAPHIFY_HOOK_BIN:-$HOME/.local/bin}"
+GRAPHIFY_HOOK_BIN="${GRAPHIFY_HOOK_BIN:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
 
 # Blocking hooks must propagate failure; advisory hooks must not.
 case "$EVENT" in
@@ -78,13 +81,26 @@ if [ -n "$_IMPL" ] && [ -f "$_IMPL" ]; then
     note_rc $?
 fi
 
-# --- 2. repo-local extras ----------------------------------------------------
+# --- 2. existing repo hook ---------------------------------------------------
 # Resolve via --git-common-dir, NOT `--git-path hooks`: once core.hooksPath is
 # set, `--git-path hooks` resolves to THIS shared directory, which would make a
 # repo's extras invisible and let the shared dir recurse into itself. The
 # common dir also gives a worktree the parent repo's hooks dir, where `.git` is
 # a file and a literal ".git/hooks" path does not exist at all.
 _COMMON=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+if [ -n "$_COMMON" ] && [ -x "$_COMMON/hooks/$EVENT" ]; then
+    _LEGACY="$_COMMON/hooks/$EVENT"
+    # If core.hooksPath is .git/hooks, the "legacy" hook is this dispatcher.
+    # The marker also catches older dispatcher copies whose bytes have changed.
+    if ! cmp -s "$_LEGACY" "$0" &&
+       ! cmp -s "$_LEGACY" "$GRAPHIFY_HOOK_BIN/githooks/graphify-hook-dispatch.source" &&
+       ! grep -q '^# graphify shared git-hook dispatcher\.' "$_LEGACY" 2>/dev/null; then
+        run_delegate "$_LEGACY" "$@"
+        note_rc $?
+    fi
+fi
+
+# --- 3. repo-local extras ----------------------------------------------------
 if [ -n "$_COMMON" ] && [ -d "$_COMMON/hooks/$EVENT.d" ]; then
     for _h in "$_COMMON/hooks/$EVENT.d"/*; do
         [ -x "$_h" ] || continue
@@ -93,7 +109,7 @@ if [ -n "$_COMMON" ] && [ -d "$_COMMON/hooks/$EVENT.d" ]; then
     done
 fi
 
-# --- 3. the repo's own Husky.Net hook ----------------------------------------
+# --- 4. the repo's own Husky.Net hook ----------------------------------------
 # Husky.Net repos set core.hooksPath=.husky; taking that setting over would
 # silently disable their hooks, so call them here instead. Skip any .husky file
 # that is itself an older graphify hook, which would index the same commit

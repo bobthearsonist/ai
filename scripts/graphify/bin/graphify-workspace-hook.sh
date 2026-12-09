@@ -4,8 +4,8 @@
 # Replaces the default graphify hook (which rebuilds a per-repo graph)
 # with workspace-targeted rebuild — preserves cross-repo edges.
 #
-# Workspace location: read from ~/ai/local.yaml graphify.scan_root
-#   (typically a symlink/junction directory; falls back to /c/Repositories)
+# Workspace location: read from GRAPHIFY_SCAN_ROOT_OVERRIDE or
+#   ~/ai/local.yaml graphify.scan_root (typically a symlink/junction directory)
 # Source: scripts/graphify/bin; installed to ~/.local/bin,
 # where the shared dispatcher in ~/.local/bin/githooks runs it for
 # post-commit and post-checkout in every repo whose core.hooksPath names it.

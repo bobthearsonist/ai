@@ -70,7 +70,7 @@ graphify_resolve_scan_root() {
         _sr=$(yq '.graphify.scan_root' "$HOME/ai/local.yaml" 2>/dev/null)
         [ "$_sr" = "null" ] && _sr=""
     fi
-    [ -z "$_sr" ] && _sr="/c/Repositories"
+    [ -n "$_sr" ] || return 1
     graphify_bash_path "$_sr"
 }
 
@@ -137,7 +137,7 @@ EOF
 graphify_index_changes() {
     _gic_label="$1"
     _gic_changed="$2"
-    _gic_root=$(graphify_resolve_scan_root)
+    _gic_root=$(graphify_resolve_scan_root) || return 0
     # No graphify-out: this scan root is not set up for graphify.
     [ -d "$_gic_root/graphify-out" ] || return 0
     # No graph yet: the first build is a manual one, so nothing is launched.
@@ -202,15 +202,74 @@ graphify_request_incremental() {
 }
 
 # --- python detection -------------------------------------------------------
+graphify_python_imports() {
+    [ -n "$1" ] &&
+        command -v "$1" >/dev/null 2>&1 &&
+        "$1" -c "import graphify" >/dev/null 2>&1
+}
+
 graphify_detect_python() {
-    if command -v graphify >/dev/null 2>&1; then
-        _uv="$HOME/AppData/Roaming/uv/tools/graphifyy/Scripts/python.exe"
-        [ -f "$_uv" ] && { echo "$_uv"; return 0; }
+    if [ -n "${GRAPHIFY_PYTHON:-}" ]; then
+        if graphify_python_imports "$GRAPHIFY_PYTHON"; then
+            echo "$GRAPHIFY_PYTHON"
+            return 0
+        fi
+        return 1
     fi
-    if command -v python3 >/dev/null 2>&1 && python3 -c "import graphify" 2>/dev/null; then
+
+    _gdp_bin=$(command -v graphify 2>/dev/null) || _gdp_bin=""
+    if [ -n "$_gdp_bin" ]; then
+        _gdp_shebang=""
+        [ "$(head -c 2 "$_gdp_bin" 2>/dev/null)" = "#!" ] &&
+            _gdp_shebang=$(sed -n '1{s/^#!//;s/[[:space:]].*$//;p;q;}' "$_gdp_bin" 2>/dev/null)
+        case "$_gdp_shebang" in
+            ""|*/env) ;;
+            *)
+                if graphify_python_imports "$_gdp_shebang"; then
+                    echo "$_gdp_shebang"
+                    return 0
+                fi
+                ;;
+        esac
+        _gdp_dir=$(dirname "$_gdp_bin")
+        for _gdp_candidate in "$_gdp_dir/python.exe" "$_gdp_dir/python"; do
+            if graphify_python_imports "$_gdp_candidate"; then
+                echo "$_gdp_candidate"
+                return 0
+            fi
+        done
+    fi
+
+    if command -v uv >/dev/null 2>&1; then
+        _gdp_uv_dir=$(uv tool dir 2>/dev/null) || _gdp_uv_dir=""
+        for _gdp_candidate in \
+            "$_gdp_uv_dir/graphifyy/Scripts/python.exe" \
+            "$_gdp_uv_dir/graphifyy/bin/python"; do
+            if graphify_python_imports "$_gdp_candidate"; then
+                echo "$_gdp_candidate"
+                return 0
+            fi
+        done
+    fi
+
+    if command -v pipx >/dev/null 2>&1; then
+        _gdp_pipx_dir=$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null) || _gdp_pipx_dir=""
+        for _gdp_env in graphifyy graphify; do
+            for _gdp_candidate in \
+                "$_gdp_pipx_dir/$_gdp_env/Scripts/python.exe" \
+                "$_gdp_pipx_dir/$_gdp_env/bin/python"; do
+                if graphify_python_imports "$_gdp_candidate"; then
+                    echo "$_gdp_candidate"
+                    return 0
+                fi
+            done
+        done
+    fi
+
+    if command -v python3 >/dev/null 2>&1 && python3 -c "import graphify" >/dev/null 2>&1; then
         echo "python3"; return 0
     fi
-    if command -v python >/dev/null 2>&1 && python -c "import graphify" 2>/dev/null; then
+    if command -v python >/dev/null 2>&1 && python -c "import graphify" >/dev/null 2>&1; then
         echo "python"; return 0
     fi
     return 1

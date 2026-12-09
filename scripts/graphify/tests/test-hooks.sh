@@ -41,7 +41,8 @@ mkdir -p "$T/home" "$T/nohooks"
 export HOME="$T/home"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 export GRAPHIFY_TEST_RECORD="$REC"
-unset GRAPHIFY_SKIP_HOOK GRAPHIFY_REBUILD_MODE GRAPHIFY_WORKTREE_MAX_AGE_DAYS || true
+unset GRAPHIFY_HOOK_BIN GRAPHIFY_SKIP_HOOK GRAPHIFY_REBUILD_MODE \
+    GRAPHIFY_WORKTREE_MAX_AGE_DAYS || true
 
 g() { git "$@" >> "$T/git.log" 2>&1 || { echo "git $* failed; see below"; cat "$T/git.log"; exit 2; }; }
 # commit_file <repo> <path> [content]
@@ -100,6 +101,25 @@ if [ -z "$SRC_BIN" ]; then
     else
         bad "a second install changes nothing"
     fi
+
+    # The dispatcher resolves the bin directory from its own location. This
+    # must work even when the caller did not export GRAPHIFY_HOOK_BIN.
+    CUSTOM_BIN=$T/custom-bin
+    if sh "$HERE/../install.sh" --bin "$CUSTOM_BIN" --no-ignore > "$T/custom-install.log" 2>&1; then
+        cat > "$CUSTOM_BIN/graphify-workspace-hook.sh" <<'EOF'
+#!/bin/sh
+echo CUSTOM_BIN >> "$GRAPHIFY_TEST_RECORD"
+EOF
+        write_config "$CUSTOM_BIN/githooks"
+        g init -q "$T/custom-repo"
+        : > "$REC"
+        commit_file "$T/custom-repo" README.md
+        expect "a custom --bin dispatcher finds hooks without GRAPHIFY_HOOK_BIN" "CUSTOM_BIN"
+    else
+        bad "a custom --bin dispatcher finds hooks without GRAPHIFY_HOOK_BIN"
+        cat "$T/custom-install.log"
+    fi
+
     # Existing allowlists are preserved by default, including hand edits.
     mkdir -p "$T/ws0"
     cp "$HERE/../workspace.graphifyignore.example" "$T/ws0/.graphifyignore"
@@ -111,6 +131,13 @@ if [ -z "$SRC_BIN" ]; then
         ok "install preserves an existing allowlist by default"
     else
         bad "install preserves an existing allowlist by default"
+    fi
+    if sh "$HERE/../install.sh" --bin "$SRC_BIN" --scan-root "$T/ws0" > "$T/install0.log" 2>&1 &&
+       grep -q "existing .* was left untouched" "$T/install0.log" &&
+       cmp -s "$T/ws0/before" "$T/ws0/.graphifyignore"; then
+        ok "a real default install preserves an existing allowlist byte for byte"
+    else
+        bad "a real default install preserves an existing allowlist byte for byte"
     fi
     if ! find "$T/ws0" -maxdepth 1 -name '.graphifyignore.install.*' -print -quit | grep -q .; then
         ok "a preserving install leaves no temp file behind"
@@ -151,6 +178,18 @@ if [ -z "$SRC_BIN" ]; then
         bad "an explicit-template install writes the anchored deny rule"
     fi
 
+    mkdir -p "$T/dry-run-parent"
+    NOT_CREATED=$T/dry-run-parent/ws-not-created
+    if sh "$HERE/../install.sh" --bin "$SRC_BIN" --scan-root "$NOT_CREATED" \
+        --dry-run > "$T/install-dry-missing.log" 2>&1 &&
+       [ ! -e "$NOT_CREATED" ] &&
+       grep -q "dry run:" "$T/install-dry-missing.log"; then
+        ok "a dry run handles a scan root that does not exist"
+    else
+        bad "a dry run handles a scan root that does not exist"
+        cat "$T/install-dry-missing.log"
+    fi
+
     mkdir -p "$T/ws-missing"
     sh "$HERE/../install.sh" --bin "$SRC_BIN" --scan-root "$T/ws-missing" > "$T/install-missing.log" 2>&1
     if grep -qx '!app-a/' "$T/ws-missing/.graphifyignore" &&
@@ -175,6 +214,41 @@ if command -v cygpath >/dev/null 2>&1; then
     fi
 fi
 
+# Python discovery must honor an explicit override and otherwise use the
+# interpreter installed beside the graphify launcher.
+FAKE_PY=$T/fake-python
+cat > "$FAKE_PY" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$FAKE_PY"
+if ( . "$SRC_BIN/graphify-hook-lib.sh"
+     GRAPHIFY_PYTHON="$FAKE_PY"
+     [ "$(graphify_detect_python)" = "$FAKE_PY" ] ); then
+    ok "GRAPHIFY_PYTHON overrides Python discovery"
+else
+    bad "GRAPHIFY_PYTHON overrides Python discovery"
+fi
+mkdir -p "$T/fake-graphify-bin"
+cp "$FAKE_PY" "$T/fake-graphify-bin/python.exe"
+cat > "$T/fake-graphify-bin/graphify" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$T/fake-graphify-bin/graphify"
+FAKE_GRAPHIFY_PATH=$T/fake-graphify-bin
+if command -v cygpath >/dev/null 2>&1; then
+    FAKE_GRAPHIFY_PATH=$(cygpath -u "$FAKE_GRAPHIFY_PATH")
+fi
+if ( . "$SRC_BIN/graphify-hook-lib.sh"
+     unset GRAPHIFY_PYTHON
+     PATH="$FAKE_GRAPHIFY_PATH:$PATH"
+     [ "$(graphify_detect_python)" = "$FAKE_GRAPHIFY_PATH/python.exe" ] ); then
+    ok "Python discovery checks beside the graphify CLI"
+else
+    bad "Python discovery checks beside the graphify CLI"
+fi
+
 echo "Part 1: which paths each event indexes"
 
 BIN=$T/bin1
@@ -190,6 +264,18 @@ graphify_launch_rebuild() {
 EOF
 write_config "$BIN/githooks"
 export GRAPHIFY_HOOK_BIN="$BIN"
+
+# A repository hook that predates core.hooksPath remains active.
+LEGACY_REPO=$T/legacy-repo
+g init -q "$LEGACY_REPO"
+cat > "$LEGACY_REPO/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+echo LEGACY_PRE_COMMIT >> "$GRAPHIFY_TEST_RECORD"
+EOF
+chmod +x "$LEGACY_REPO/.git/hooks/pre-commit"
+: > "$REC"
+commit_file "$LEGACY_REPO" README.md
+expect "the dispatcher runs an existing .git/hooks/pre-commit" "LEGACY_PRE_COMMIT"
 
 WS=$T/ws1
 export GRAPHIFY_SCAN_ROOT_OVERRIDE="$WS"
@@ -319,7 +405,8 @@ commit_file "$WS/alpha" src/M.cs
 g -C "$WS/alpha" checkout -q topic
 : > "$REC"
 g -C "$WS/alpha" rebase -q main
-expect "a rebase indexes every replayed commit's files once" "LAUNCH
+expect "a rebase indexes upstream base and replayed files once" "LAUNCH
+ alpha/src/M.cs
  alpha/src/R1.cs
  alpha/src/R2.cs
  alpha/src/R3.cs"

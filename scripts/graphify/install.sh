@@ -102,7 +102,12 @@ if [ "$IGNORE" = 0 ]; then
 else
     # shellcheck source=bin/graphify-hook-lib.sh
     . "$HERE/bin/graphify-hook-lib.sh"
-    [ -n "$SCAN_ROOT" ] || SCAN_ROOT=$(graphify_resolve_scan_root)
+    if [ -z "$SCAN_ROOT" ]; then
+        SCAN_ROOT=$(graphify_resolve_scan_root) || {
+            echo "install.sh: scan_root is not configured; pass --scan-root or configure graphify.scan_root in ~/ai/local.yaml" >&2
+            exit 1
+        }
+    fi
     LIVE="$SCAN_ROOT/.graphifyignore"
     echo "workspace allowlist -> $LIVE"
 
@@ -143,10 +148,18 @@ else
         fi
 
         if [ "$DRY" = 1 ]; then
-            _out="$SCAN_ROOT/.graphifyignore.install.$$.dry-run"
-            trap 'rm -f "$_out"' EXIT INT TERM HUP
+            _out=$(mktemp "./.graphify-allowlist.XXXXXX") ||
+                { echo "install.sh: could not create allowlist preview" >&2; exit 1; }
+            _preview_dir=""
+            _render_root="$SCAN_ROOT"
+            if [ ! -d "$SCAN_ROOT" ]; then
+                _preview_dir=$(mktemp -d "./.graphify-scan-root.XXXXXX") ||
+                    { rm -f "$_out"; echo "install.sh: could not create allowlist preview root" >&2; exit 1; }
+                _render_root=$_preview_dir
+            fi
+            trap 'rm -f "$_out"; [ -z "$_preview_dir" ] || rm -rf "$_preview_dir"' EXIT INT TERM HUP
             run_py -I -X utf8 "$REGEN" --write --quiet \
-                --scan-root "$ROOT_NATIVE" \
+                --scan-root "$(native "$_render_root")" \
                 --ignore-file "$(native "$_source")" \
                 --template "$TEMPLATE_NATIVE" \
                 --output "$(native "$_out")"
@@ -161,6 +174,7 @@ else
                 diff -u "$LIVE" "$_out" || true
             fi
             rm -f "$_out"
+            [ -z "$_preview_dir" ] || rm -rf "$_preview_dir"
             trap - EXIT INT TERM HUP
         elif [ -f "$LIVE" ]; then
             mkdir -p "$BACKUP"
