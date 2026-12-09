@@ -104,6 +104,13 @@ collections:
   #   skills:
   #     - incident-response
 
+  # Opt-in public catalogue (https://github.com/bobthearsonist/ai-catalogue).
+  # Use a detached worktree so sync serves the published main branch.
+  # ai_catalogue:
+  #   path: ~/Repositories/ai-catalogue-published
+  #   ref: origin/main
+  #   skills: [qdrant-search]
+
   # Plugin collection - a repo whose skills and agents also ship inside a
   # Claude-format plugin. `plugin` names an entry under `plugins:` below. When
   # that entry exists on this machine, Claude Code and Copilot CLI get these
