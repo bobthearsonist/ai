@@ -30,7 +30,11 @@ resource while you act; the coordinator starts and stops nothing. It uses only
    before claiming everything exclusively in one call.
 
 Release Guard claims before queueing a Turn: a session holding manual claims
-cannot `request` runtime access.
+cannot `request` runtime access, and a session with a queued request cannot
+take a manual claim. Plain `claim` and `wait-claim` are not blocked by an
+in-flight Turn operation on unrelated resources, while a running target keeps
+its declared resources claimed until it stops so a Guard claim on the same key
+conflicts with it.
 
 ## Dependencies nobody claims
 
@@ -237,6 +241,10 @@ created readable by the owner only. Command text is kept for tuning, with
 credentials, authorization values and long tokens redacted.
 
 ## Limits and trust
+
+The guard never acquires a claim on a session's behalf: `PreToolUse` cannot
+guarantee a matching release and claims do not expire, so auto-acquiring would
+leave orphaned claims on crash or interruption.
 
 The guard reads command text. A change made inside a script, through an alias, by
 container ID only, or from a client whose hooks it does not see gets past it; it
