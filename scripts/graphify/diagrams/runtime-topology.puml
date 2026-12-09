@@ -1,0 +1,40 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 14
+skinparam roundCorner 10
+skinparam shadowing false
+skinparam nodesep 34
+skinparam ranksep 30
+skinparam ArrowColor #475569
+skinparam ArrowFontSize 12
+
+title Graphify runtime: how the graph is built and how agents reach it
+
+package "Host" as host #F8FAFC {
+  rectangle "**Git checkouts**\nAllowlisted repos + one active worktree each" as sources #FFFFFF
+  rectangle "**Workspace hooks**\nCommit/checkout/merge/rewrite -> locked rebuild\n(patched Graphify engine)" as builder #DBEAFE
+  artifact "**Workspace graph**\n<scan_root>/graphify-out/graph.json" as graph #DCFCE7
+  rectangle "**Graph server** (graphify-serve.py)\nMCP over HTTP, 127.0.0.1:7050\nGraph kept in memory; reloads after a rebuild\nPublishes graphify-out/.server.json" as server #DBEAFE
+
+  rectangle "**AI session**\nClaude Code / Copilot CLI" as agent #FFFFFF
+  rectangle "**graphify-reminders hook**\nOn a grep for a code name:\nadds what references it" as hook #DBEAFE
+  rectangle "**graphify-ask**\nShell client, ~1 s per question" as ask #DBEAFE
+  rectangle "**graphify CLI**\nLoads the whole graph per call (~1 min)" as cli #F1F5F9
+
+  sources -[#2563EB,thickness=2]down-> builder : Git events + source files
+  builder -[#2563EB,thickness=2]down-> graph : builds and updates
+  graph -[#15803D,thickness=2]right-> server : loaded once
+  agent -down-> hook : Grep / grep / rg
+  hook -[#15803D]down-> server : affected
+  agent -down-> ask : structural questions
+  ask -[#15803D]down-> server : query, path, neighbors
+  agent .down.> cli : fallback without a server
+  cli .left.> graph : reads from an ancestor folder
+}
+
+legend bottom
+  |<#DBEAFE> Our tooling |<#DCFCE7> Shared workspace graph |<#F1F5F9> Stock Graphify |
+endlegend
+@enduml

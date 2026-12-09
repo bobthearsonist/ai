@@ -6,7 +6,14 @@ workspace graph up to date.
 
 ## Graphify setup diagrams
 
-In VS Code, use **Markdown Preview Enhanced: Open Preview** to render these blocks locally with PlantUML.
+The sources are in [`diagrams/`](diagrams/) as PlantUML. After editing one, render it to SVG
+next to its source, for example with a local PlantUML server:
+
+```bash
+curl -s --data-binary @diagrams/runtime-topology.puml \
+     -H 'Content-Type: text/plain; charset=utf-8' \
+     http://127.0.0.1:8787/svg -o diagrams/runtime-topology.svg
+```
 
 ### Worktree-aware workspace indexing
 
@@ -17,80 +24,7 @@ In VS Code, use **Markdown Preview Enhanced: Open Preview** to render these bloc
 
 Same folders (`repo-a/`, `repo-b/`, plus active sibling worktrees `repo-a-feat/` and `repo-b-fix/`), showing what breaks or stays isolated in **stock Graphify** versus how our **config files, custom hooks, and patched fork** work together.
 
-```plantuml
-@startuml
-!theme plain
-skinparam backgroundColor #FFFFFF
-skinparam defaultFontName "Segoe UI"
-skinparam defaultFontSize 13
-skinparam roundCorner 10
-skinparam shadowing false
-skinparam nodesep 22
-skinparam ranksep 24
-skinparam ArrowColor #475569
-skinparam ArrowFontSize 11
-skinparam rectangle {
-  FontColor #0F172A
-  BackgroundColor #FFFFFF
-  BorderColor #64748B
-  BackgroundColor<<gap>> #FEE2E2
-  BorderColor<<gap>> #DC2626
-  BackgroundColor<<custom>> #DBEAFE
-  BorderColor<<custom>> #2563EB
-  BackgroundColor<<cfg>> #F3E8FF
-  BorderColor<<cfg>> #7E22CE
-  BackgroundColor<<shared>> #DCFCE7
-  BorderColor<<shared>> #15803D
-}
-hide stereotype
-
-title Functional differences & configuration: Stock Graphify vs. Custom Worktree Setup
-
-package "Stock Graphify (out of the box)" as stock #F8FAFC {
-  rectangle "**Main checkouts**\nrepo-a/   ·   repo-b/" as s_main
-  rectangle "**Sibling worktrees**\nrepo-a-feat/   ·   repo-b-fix/" as s_wt
-
-  rectangle "**Isolated per-repo graphs**\nrepo-a/graphify-out/graph.json\nrepo-b/graphify-out/graph.json\n<i>No cross-repo edges · 512 MiB cap</i>" as s_graphs #F1F5F9
-  rectangle "**Worktrees skipped / pruned**\nParent scans prune linked worktrees\nNo automatic worktree selection" <<gap>> as s_pruned
-
-  rectangle "**Agent in repo-a-feat/**" as s_agent
-  rectangle "**Query fails**\n'graph file not found'\n<i>Only checks cwd/graphify-out</i>" <<gap>> as s_fail
-
-  s_main -down-> s_graphs : per-repo hooks\n(commit, checkout)
-  s_wt -[#DC2626,dashed]down-> s_pruned : excluded
-  s_agent -[#DC2626,dashed]down-> s_fail : graphify query
-  s_graphs -[hidden]down- s_agent
-}
-
-package "Our Custom Setup (config + workspace hooks + patched fork)" as custom #EFF6FF {
-  rectangle "**Machine config: <home>/ai/local.yaml**\ngraphify.scan_root: <workspace>\ngraphify.output_dir: <optional>" <<cfg>> as c_local
-  rectangle "**Git config (each coupled repo)**\ncore.hooksPath = <home>/.local/bin/githooks\n<i>Inherited by linked worktrees</i>" <<cfg>> as c_gitcfg
-
-  rectangle "**Custom workspace hooks**\n• Triggers: commit, checkout, merge, rebase\n• Serializes rebuilds with workspace lock\n• Runs worktree selector (60m switch margin)" <<custom>> as c_hooks
-
-  rectangle "**Allowlist: scan_root/.graphifyignore**\n/~*/  <i>(deny all top-level dirs)</i>\n!repo-a/   !repo-b/  <i>(manual main repos)</i>\n!repo-a-feat/   !repo-b-fix/  <i>(generated: 1/repo)</i>\n~*~*/bin/  ~*~*/obj/  ~*~*/.history/  <i>(noise excluded)</i>" <<cfg>> as c_ignore
-
-  rectangle "**Patched Graphify fork**\n• Keeps explicitly re-included linked worktrees\n• Raises graph.json size cap to 2 GiB" <<custom>> as c_engine
-
-  rectangle "**One shared workspace graph**\nscan_root/graphify-out/graph.json\n<b>Cross-repo & cross-branch edges</b>\n(repo-a-feat ↔ repo-b-fix)\n<i>Optional: junction/symlink to output_dir</i>" <<shared>> as c_graph
-
-  rectangle "**Agent in repo-a-feat/**" as c_agent
-
-  c_local -[#7E22CE]down-> c_hooks : locates scan_root
-  c_gitcfg -[#7E22CE]down-> c_hooks : routes Git events
-  c_hooks -[#2563EB,thickness=2]down-> c_ignore : updates managed\nworktree block
-  c_ignore -[#7E22CE,thickness=2]down-> c_engine : defines scan scope
-  c_engine -[#2563EB,thickness=2]down-> c_graph : single-pass AST rebuild
-  c_agent -[#15803D,thickness=2]up-> c_graph : **Fork: ancestor walk-up**\nresolves cwd branch first
-}
-
-s_wt -[hidden]right- c_local
-
-legend bottom
-  |<#FEE2E2> Stock gap / failure |<#F3E8FF> Config files & values |<#DBEAFE> Custom hooks & fork patches |<#DCFCE7> Shared cross-repo + worktree graph |
-endlegend
-@enduml
-```
+![Stock Graphify compared with the worktree-aware workspace setup](diagrams/stock-vs-workspace.svg)
 
 Install the patched engine and the workspace hook bundle, then build the initial graph once with `graphify update <scan_root>`. The hooks keep an existing graph up to date. The optional output link changes where files are stored; the hooks still write through `scan_root/graphify-out`.
 
@@ -98,91 +32,18 @@ Install the patched engine and the workspace hook bundle, then build the initial
 
 The sequence assumes an initial graph exists and the checkout belongs to the workspace. Labels distinguish stock behavior from our hooks and fork changes.
 
-```plantuml
-@startuml
-!theme plain
-skinparam backgroundColor #FFFFFF
-skinparam defaultFontName "Segoe UI"
-skinparam defaultFontSize 13
-skinparam shadowing false
-skinparam sequenceMessageAlign center
-hide footbox
-
-actor "You" as user
-participant "Git\nSTANDARD" as git #F1F5F9
-participant "Workspace hook\nCUSTOM" as hook #DBEAFE
-participant "Rebuild worker\nCUSTOM" as worker #DBEAFE
-database ".graphifyignore\nWORKSPACE CONFIG" as scope #F3E8FF
-participant "Graphify engine\nPATCHED FORK" as engine #DBEAFE
-database "graph.json\nSTANDARD OUTPUT" as graph #DCFCE7
-
-user -> git: Commit in a repo\nor worktree
-git -> hook: post-commit\nvia core.hooksPath
-hook -> hook: Read scan_root via yq;\ncollect workspace-relative paths
-hook ->> worker: Launch background update
-git --> user: Return without\nwaiting for rebuild
-
-worker -> scope: Refresh managed\nworktree entries
-worker -> worker: Take workspace lock
-alt Worktree selection changed
-  worker -> engine: Scan for additions and removals
-else Ordinary commit to an indexed checkout
-  worker -> engine: Re-index the changed paths
-end
-engine -> scope: Read scan rules
-note over scope, engine #EFF6FF
-  **Standard:** AST extraction and graph output.
-  **Fork change:** keep re-included worktrees
-  that stock Graphify would prune here.
-end note
-engine -> graph: Write structural index
-@enduml
-```
+![What happens on a commit](diagrams/commit-data-flow.svg)
 
 ### Graphify runtime topology
 
-The host builds and queries the index without Docker. The optional MCP container is a separate serving path.
+Git hooks keep one workspace graph current. A graph server holds that graph in memory so agents get
+answers in about a second: the `graphify-reminders` plugin answers code-name searches through it, and
+`graphify-ask` asks it structural questions. The `graphify` CLI still works without a server, at about
+a minute per call on a workspace graph.
 
-```plantuml
-@startuml
-!theme plain
-skinparam backgroundColor #FFFFFF
-skinparam defaultFontName "Segoe UI"
-skinparam defaultFontSize 14
-skinparam roundCorner 10
-skinparam shadowing false
-skinparam nodesep 34
-skinparam ranksep 28
-skinparam ArrowColor #475569
-skinparam ArrowFontSize 12
+![How the graph is built and how agents reach it](diagrams/runtime-topology.svg)
 
-title Graphify runtime topology
-
-package "Host" as host #F8FAFC {
-  rectangle "**Git checkouts**\nAllowlisted repos + selected worktrees" as sources #FFFFFF
-  rectangle "**Workspace indexer**\nCustom Git hooks + patched Graphify" as builder #DBEAFE
-  rectangle "**AI sessions**\nClaude Code / Copilot" as agents #FFFFFF
-  rectangle "**Local Graphify CLI**\nPatched ancestor lookup" as cli #DBEAFE
-  artifact "**Shared workspace index**\n<workspace>/graphify-out/graph.json" as graph #DCFCE7
-
-  sources -[#2563EB,thickness=2]down-> builder : Git events + source files
-  builder -[#2563EB,thickness=2]down-> graph : builds and updates
-  agents -down-> cli : local queries
-  cli -down-> graph : reads from a parent directory
-  sources -[hidden]right- agents
-}
-
-package "Docker (optional)" as docker #FFF7ED {
-  component "**Graphify MCP server**\nStreamable HTTP; serves only" as server #FFEDD5
-}
-rectangle "**MCP client**\nIf configured" as mcp_client #FFFFFF
-
-graph .down.> server : read via bind mount\nat /data/graph.json
-mcp_client .right.> server : HTTP query
-@enduml
-```
-
-An MCP client can query the container over Streamable HTTP if explicitly configured. The ordinary local agent path uses the CLI, not the container or the MCP gateway.
+See [Graph server](#graph-server) for running it.
 
 ## Workspace setup
 
@@ -325,6 +186,64 @@ Changes made while the first build runs are queued in
 `graphify-out/.pending_changes` and drained when the build reaches its merge
 step.
 
+## Graph server
+
+The `graphify` CLI parses the whole graph on every call, which takes about a
+minute on a large workspace graph. `graphify-serve.py` loads it once and serves
+Graphify's MCP tools (`affected`, `get_node`, `get_neighbors`, `query_graph`,
+`shortest_path`, `graph_stats` and the rest) over Streamable HTTP on
+`127.0.0.1:7050`. A 380,000-node workspace graph takes about a minute and a half
+to load and about 1.7 GB of memory; each answer then takes about a second. The
+server reloads the graph after a rebuild changes `graph.json`, answering from
+the previous copy until the new one is loaded, and runs at below-normal
+priority.
+
+While it runs, the server records itself in
+`<scan_root>/graphify-out/.server.json` (`url`, `pid`, `graph`, `started`) and
+removes the record when it exits. Clients find a server through that file, next
+to the graph they would otherwise read. The server has no authentication and
+listens on the loopback interface only.
+
+Run it from the Graphify tool environment, so it imports the patched engine:
+
+```bash
+py=$(. ~/.local/bin/graphify-hook-lib.sh && graphify_detect_python)
+"$py" ~/.local/bin/graphify-serve.py        # --port, --scan-root, --log
+```
+
+Without a terminal its output goes to `~/.cache/graphify-server.log`. To start
+it at logon on Windows, run `pythonw.exe` from the same folder as that Python
+with the script's path, for example from a Task Scheduler task.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--scan-root` | `GRAPHIFY_SCAN_ROOT_OVERRIDE`, then `graphify.scan_root` | Workspace whose `graphify-out/graph.json` is served. |
+| `--port` | `GRAPHIFY_SERVER_PORT`, then `7050` | Loopback port. |
+| `--log` | `~/.cache/graphify-server.log` | Output file when there is no terminal. |
+
+`graphify-ask` is the shell client:
+
+```bash
+graphify-ask affected IStrategyDisabler 2   # what references it, two hops out
+graphify-ask neighbors StrategyDisabler     # direct edges, with file and line
+graphify-ask node StrategyDisabler          # where it is defined
+graphify-ask path FailedStateFilterAttribute StrategyDisabler   # either direction
+graphify-ask query "strategy disabler"      # keyword-seeded; about 20 s and noisier
+```
+
+It exits 3 when no server runs for the graph above the current folder. MCP
+clients can connect to the `url` in `.server.json` directly. The
+`graphify-reminders` plugin uses the same server to answer an agent's grep for a
+code name before the search runs.
+
+A workspace graph that indexes a worktree holds every file of that repository
+once per checkout, so a bare name such as `StrategyDisabler` matches one node
+per copy and the server answers "Ambiguous". `graphify-ask` and the plugin
+resolve such names to the copy in the caller's checkout (outside every copy, the
+canonical clone) and merge results across the copies, keeping lines from that
+checkout and from unrelated repositories. A name defined in genuinely different
+files stays ambiguous; qualify it as `path::Name`.
+
 ## The scripts
 
 Edit the source under `scripts/graphify/`; the copies in `~/.local/bin/` are
@@ -339,6 +258,9 @@ installation output and are overwritten by the next install.
 | `bin/graphify-hook-lib.sh` | Resolves the scan root, classifies checkouts, detects Python, queues changes, and serializes detached rebuilds. |
 | `bin/graphify-worktree-list.py` | Regenerates the managed worktree block. |
 | `bin/graphify-workspace-rebuild.py` | Runs the locked rebuild through Graphify's private engine functions. |
+| `bin/graphify-serve.py` | Keeps the workspace graph loaded and serves it over MCP; see [Graph server](#graph-server). |
+| `bin/graphify-ask`, `bin/graphify-ask.py` | Shell client for the graph server. Needs only the Python standard library. |
+| `diagrams/` | PlantUML sources and rendered SVGs for the diagrams above. |
 | `workspace.graphifyignore.example` | Sanitized allowlist template with generic repository placeholders and noise exclusions. |
 | `install.sh` | Installs the hooks and safely initializes or explicitly replaces the workspace allowlist. |
 | `tests/` | Real-Git hook tests plus Python worktree-selection tests. |

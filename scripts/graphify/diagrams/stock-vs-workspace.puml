@@ -1,0 +1,72 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 13
+skinparam roundCorner 10
+skinparam shadowing false
+skinparam nodesep 22
+skinparam ranksep 24
+skinparam ArrowColor #475569
+skinparam ArrowFontSize 11
+skinparam rectangle {
+  FontColor #0F172A
+  BackgroundColor #FFFFFF
+  BorderColor #64748B
+  BackgroundColor<<gap>> #FEE2E2
+  BorderColor<<gap>> #DC2626
+  BackgroundColor<<custom>> #DBEAFE
+  BorderColor<<custom>> #2563EB
+  BackgroundColor<<cfg>> #F3E8FF
+  BorderColor<<cfg>> #7E22CE
+  BackgroundColor<<shared>> #DCFCE7
+  BorderColor<<shared>> #15803D
+}
+hide stereotype
+
+title Functional differences & configuration: Stock Graphify vs. Custom Worktree Setup
+
+package "Stock Graphify (out of the box)" as stock #F8FAFC {
+  rectangle "**Main checkouts**\nrepo-a/   ·   repo-b/" as s_main
+  rectangle "**Sibling worktrees**\nrepo-a-feat/   ·   repo-b-fix/" as s_wt
+
+  rectangle "**Isolated per-repo graphs**\nrepo-a/graphify-out/graph.json\nrepo-b/graphify-out/graph.json\n<i>No cross-repo edges · 512 MiB cap</i>" as s_graphs #F1F5F9
+  rectangle "**Worktrees skipped / pruned**\nParent scans prune linked worktrees\nNo automatic worktree selection" <<gap>> as s_pruned
+
+  rectangle "**Agent in repo-a-feat/**" as s_agent
+  rectangle "**Query fails**\n'graph file not found'\n<i>Only checks cwd/graphify-out</i>" <<gap>> as s_fail
+
+  s_main -down-> s_graphs : per-repo hooks\n(commit, checkout)
+  s_wt -[#DC2626,dashed]down-> s_pruned : excluded
+  s_agent -[#DC2626,dashed]down-> s_fail : graphify query
+  s_graphs -[hidden]down- s_agent
+}
+
+package "Our Custom Setup (config + workspace hooks + patched fork)" as custom #EFF6FF {
+  rectangle "**Machine config: <home>/ai/local.yaml**\ngraphify.scan_root: <workspace>\ngraphify.output_dir: <optional>" <<cfg>> as c_local
+  rectangle "**Git config (each coupled repo)**\ncore.hooksPath = <home>/.local/bin/githooks\n<i>Inherited by linked worktrees</i>" <<cfg>> as c_gitcfg
+
+  rectangle "**Custom workspace hooks**\n• Triggers: commit, checkout, merge, rebase\n• Serializes rebuilds with workspace lock\n• Runs worktree selector (60m switch margin)" <<custom>> as c_hooks
+
+  rectangle "**Allowlist: scan_root/.graphifyignore**\n/~*/  <i>(deny all top-level dirs)</i>\n!repo-a/   !repo-b/  <i>(manual main repos)</i>\n!repo-a-feat/   !repo-b-fix/  <i>(generated: 1/repo)</i>\n~*~*/bin/  ~*~*/obj/  ~*~*/.history/  <i>(noise excluded)</i>" <<cfg>> as c_ignore
+
+  rectangle "**Patched Graphify fork**\n• Keeps explicitly re-included linked worktrees\n• Raises graph.json size cap to 2 GiB" <<custom>> as c_engine
+
+  rectangle "**One shared workspace graph**\nscan_root/graphify-out/graph.json\n<b>Cross-repo & cross-branch edges</b>\n(repo-a-feat ↔ repo-b-fix)\n<i>Optional: junction/symlink to output_dir</i>" <<shared>> as c_graph
+
+  rectangle "**Agent in repo-a-feat/**" as c_agent
+
+  c_local -[#7E22CE]down-> c_hooks : locates scan_root
+  c_gitcfg -[#7E22CE]down-> c_hooks : routes Git events
+  c_hooks -[#2563EB,thickness=2]down-> c_ignore : updates managed\nworktree block
+  c_ignore -[#7E22CE,thickness=2]down-> c_engine : defines scan scope
+  c_engine -[#2563EB,thickness=2]down-> c_graph : single-pass AST rebuild
+  c_agent -[#15803D,thickness=2]up-> c_graph : **Fork: ancestor walk-up**\nresolves cwd branch first
+}
+
+s_wt -[hidden]right- c_local
+
+legend bottom
+  |<#FEE2E2> Stock gap / failure |<#F3E8FF> Config files & values |<#DBEAFE> Custom hooks & fork patches |<#DCFCE7> Shared cross-repo + worktree graph |
+endlegend
+@enduml

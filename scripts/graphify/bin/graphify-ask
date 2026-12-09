@@ -1,0 +1,13 @@
+#!/bin/sh
+# Launcher for graphify-ask.py, which needs only the Python standard library.
+# Tries python before python3: on Windows, python3 is often the Microsoft
+# Store stub, which the version check below rejects.
+here=$(dirname "$0")
+for py in python python3; do
+    if command -v "$py" >/dev/null 2>&1 &&
+       "$py" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
+        exec "$py" "$here/graphify-ask.py" "$@"
+    fi
+done
+echo "graphify-ask: needs Python 3.8 or later on PATH" >&2
+exit 2

@@ -1,0 +1,38 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "You" as user
+participant "Git\nSTANDARD" as git #F1F5F9
+participant "Workspace hook\nCUSTOM" as hook #DBEAFE
+participant "Rebuild worker\nCUSTOM" as worker #DBEAFE
+database ".graphifyignore\nWORKSPACE CONFIG" as scope #F3E8FF
+participant "Graphify engine\nPATCHED FORK" as engine #DBEAFE
+database "graph.json\nSTANDARD OUTPUT" as graph #DCFCE7
+
+user -> git: Commit in a repo\nor worktree
+git -> hook: post-commit\nvia core.hooksPath
+hook -> hook: Read scan_root via yq;\ncollect workspace-relative paths
+hook ->> worker: Launch background update
+git --> user: Return without\nwaiting for rebuild
+
+worker -> scope: Refresh managed\nworktree entries
+worker -> worker: Take workspace lock
+alt Worktree selection changed
+  worker -> engine: Scan for additions and removals
+else Ordinary commit to an indexed checkout
+  worker -> engine: Re-index the changed paths
+end
+engine -> scope: Read scan rules
+note over scope, engine #EFF6FF
+  **Standard:** AST extraction and graph output.
+  **Fork change:** keep re-included worktrees
+  that stock Graphify would prune here.
+end note
+engine -> graph: Write structural index
+@enduml
