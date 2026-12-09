@@ -230,12 +230,19 @@ root covering many child repos, so a child repo has no local `graphify-out/`.
   `.graphifyignore` to see which worktrees are currently indexed. `graphify query` resolves exact-name
   tie-breaks by cwd, but does not restrict ranking or traversal to the current checkout. When branch
   precision matters, verify returned `source_file` paths or use a checkout-qualified `path::symbol` / node ID.
-- **A query on a workspace graph takes about a minute**, because the CLI loads the whole graph each
-  time. Ask one well-scoped question rather than many small ones, and don't mistake the wait for a hang.
+- **Ask the graph structural questions; grep for text.** Who calls or implements a name, what a change
+  affects, and how two components connect across repos and worktrees are graph questions. Log lines,
+  config keys, ticket numbers and phrases are grep questions.
+- **Use the graph server when one runs.** The CLI loads the whole graph on every call, about a minute
+  for a workspace graph. When `graphify-out/.server.json` sits next to the graph (resolve a linked
+  `graph.json` first), a server already holds it: `graphify-ask affected <Name>`, `node <Name>`,
+  `neighbors <Name>` and `path <A> <B>` answer in about a second and resolve a bare name to the copy in
+  your own checkout; `query "<question>"` takes about 20 s. Without a server, ask one well-scoped CLI
+  question rather than many small ones, and don't mistake the wait for a hang.
 - **Never run `graphify update .` inside a repo or worktree that a workspace graph covers.** It builds a
   separate per-repo graph there, for hours, and the walk-up then finds that graph first and hides the
   workspace graph from every session in the folder. Commits update the workspace graph through its git
-  hooks; a manual rebuild goes through the same lock (see `ai-infrastructure/docs/graphify-workspace-setup.md`).
+  hooks; a manual rebuild goes through the same lock (see `scripts/graphify/README.md` in the `ai` repo).
   Never write `graph.json` directly — see the store-ownership rule above.
 
 ### Sequential thinking — recommended, not mandatory
@@ -472,7 +479,7 @@ A `graphify-out/` knowledge graph may exist **per-repo** or as a **multi-root wo
 Rules:
 - **Find the graph by walking up, not just cwd.** Check `graphify-out/graph.json` in the current dir and each ancestor. A missing `./graphify-out/` ≠ no graph — in a workspace setup it lives above the repo. Don't fall back to grep/manual reads until you've checked ancestors.
 - **Query an ancestor graph explicitly:** `graphify query "<q>" --graph <path/to/graph.json>` (same for `path`/`explain`), or `cd` to the root that owns it.
-- Prefer `graphify query`/`path`/`explain` first — a scoped subgraph beats reading `GRAPH_REPORT.md` or grepping.
+- Use the graph for structural questions (callers, implementers, impact, paths between components) and grep for text. When `graphify-out/.server.json` sits next to the graph, `graphify-ask` answers in about a second; otherwise `graphify query`/`path`/`explain` take about a minute on a workspace graph.
 - Use `graphify-out/wiki/index.md` for broad navigation; read `GRAPH_REPORT.md` only for architecture-level review or when query/path/explain fall short.
 - A workspace graph holds up to one eligible sibling worktree per canonical repo (kept until a rival is active >60 minutes later); check the managed block in `.graphifyignore` to see which worktrees are currently indexed. `graphify query` resolves exact-name tie-breaks by cwd, but does not restrict ranking or traversal to the current checkout. When branch precision matters, verify returned `source_file` paths or use a checkout-qualified `path::symbol` / node ID.
 - Never run `graphify update .` in a repo or worktree a workspace graph covers: it builds a per-repo graph there that hides the workspace graph. The workspace git hooks keep the graph current on commit.
