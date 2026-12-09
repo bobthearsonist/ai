@@ -13,6 +13,16 @@
         ]
       },
       {
+        "matcher": "Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/graphify-reminder.sh\" search",
+            "timeout": 15
+          }
+        ]
+      },
+      {
         "matcher": "Read|Glob",
         "hooks": [
           {
