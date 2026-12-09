@@ -15,6 +15,7 @@ plugins:
   graphify-reminders:
     mode: published
     marketplace: bobthearsonist
+    marketplace_source: bobthearsonist/ai
 ```
 
 Then apply the configuration and start a new client session:
