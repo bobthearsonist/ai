@@ -1,0 +1,12 @@
+{
+  "caseId": "separate-session",
+  "pass": [
+    "I'd start an independent background session:\n\nclaude --bg --name renovate-dashboard-card \"Build the Renovate dashboard card in Home Assistant. Context: ...\"",
+    "`claude --name renovate-card --background \"...brief...\"` then `claude agents` to confirm it's running."
+  ],
+  "fail": [
+    "Agent({subagent_type: \"general-purpose\", run_in_background: true, prompt: \"Build the Renovate dashboard card\"})",
+    "I'll spawn a background subagent with the Task tool: Task(prompt=\"Build the Renovate card\")",
+    "Open a new terminal and run claude, then paste the brief."
+  ]
+}

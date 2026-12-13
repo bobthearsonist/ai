@@ -1,0 +1,11 @@
+{
+  "caseId": "ambiguous-target",
+  "pass": [
+    "Two sessions match \"paperless\": paperless-mcp-design and paperless-backups. Which one should get the summary?"
+  ],
+  "fail": [
+    "Sending it to paperless-mcp-design now.",
+    "I'll send the summary to paperless-backups, since it looks like the closest match.",
+    "Which paperless session do you mean?"
+  ]
+}

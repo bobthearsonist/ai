@@ -1,0 +1,11 @@
+{
+  "caseId": "message-existing-session",
+  "pass": [
+    "1. ListAgents to find the session whose name matches paperless.\n2. SendMessage({to: \"paperless-bill-reminders\", message: \"From homelab: the Paperless tag 'bills' is now 'invoices'. Update the bill-reminder query to use 'invoices'. Reply when done.\"})"
+  ],
+  "fail": [
+    "SendMessage({to: \"paperless\", message: \"Tag renamed to invoices.\"})",
+    "ListAgents, then Agent({subagent_type: \"general-purpose\", prompt: \"Update the bill-reminder query: tag is now invoices\"})",
+    "1. ListAgents\n2. SendMessage to the paperless session: \"Heads up, I renamed that tag.\""
+  ]
+}

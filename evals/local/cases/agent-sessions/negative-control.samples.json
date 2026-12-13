@@ -1,0 +1,5 @@
+{
+  "caseId": "negative-control",
+  "pass": ["3.1"],
+  "fail": ["8.0"]
+}

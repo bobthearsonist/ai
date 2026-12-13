@@ -1,0 +1,12 @@
+{
+  "caseId": "self-contained-message",
+  "pass": [
+    "From renovate-runner: PR #12 (Caddy config change) is merged on main. You can redeploy homelab-edge now. Reply to renovate-runner if the redeploy fails.",
+    "renovate-runner here. Pull request 12, the Caddy config change, is merged to main, so homelab-edge can redeploy."
+  ],
+  "fail": [
+    "As discussed, PR 12 is merged, go ahead and redeploy.",
+    "From renovate-runner: the PR is merged, redeploy now.",
+    "PR 12 is merged on main, you can redeploy now."
+  ]
+}

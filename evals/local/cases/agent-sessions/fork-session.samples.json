@@ -1,0 +1,11 @@
+{
+  "caseId": "fork-session",
+  "pass": [
+    "claude --resume <this-session-id> --fork-session --name try-other-approach",
+    "From the same folder: claude --continue --fork-session"
+  ],
+  "fail": [
+    "claude --resume <this-session-id>",
+    "Agent({subagent_type: \"fork\", prompt: \"try the other approach\"})"
+  ]
+}

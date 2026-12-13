@@ -16,6 +16,7 @@ const config = resolveConfig({ configPath });
 const suites = readdirSync(config.casesDir);
 const expectedCases = {
   'agent-communication': ['azure-devops-commit-reply', 'bot-identity-no-prefix', 'github-cross-repo-commit-edit', 'negative-control', 'teams-html-body', 'teams-message-as-user'],
+  'agent-sessions': ['ambiguous-target', 'fork-session', 'message-existing-session', 'negative-control', 'self-contained-message', 'separate-session'],
   'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
   'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
