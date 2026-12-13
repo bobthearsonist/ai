@@ -28,6 +28,14 @@ skills:
     # Also the skill-creator plugin in claude-plugins-official.
     plugin: skill-creator
 
+  - name: home-assistant-best-practices
+    type: git
+    description: Home Assistant authoring best practices (automations, helpers, templates, dashboards)
+    source: https://github.com/homeassistant-ai/skills.git
+    branch: main
+    path: skills/home-assistant-best-practices
+    target: skills/home-assistant-best-practices
+
   # === Internal skills (in-repo, no sync needed) ===
   - name: agent-communication
     type: internal
