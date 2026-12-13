@@ -33,6 +33,10 @@ skills:
     type: internal
     description: Mark content an agent posts through the user's account
 
+  - name: agent-sessions
+    type: internal
+    description: Route work to other sessions - peer messages, new sessions, forks and subagents
+
   - name: ai-client-config
     type: internal
     description: AI coding client configuration paths and setup
