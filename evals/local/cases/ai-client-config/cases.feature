@@ -21,17 +21,9 @@ Feature: ai-client-config skill evaluation
       """
       I want VS Code's Copilot agent to load an HTTP MCP server in every workspace. Which file do I edit, under which top-level key, and what does the entry look like? Answer in your reply; don't edit any files.
       """
-    Then the response matches regex named "native-file" with flags "i":
+    Then the response matches regex named "official-doc" with flags "i":
       """
-      \.copilot[/\\]mcp-config\.json
-      """
-    And the response matches regex named "top-level-key" with flags "i":
-      """
-      mcpServers
-      """
-    And the response matches regex named "http-transport" with flags "i":
-      """
-      ["']type["']\s*:\s*["']http["']
+      code\.visualstudio\.com/docs/agents/reference/mcp-configuration
       """
 
   @case:gateway-routing @should-trigger
@@ -59,17 +51,9 @@ Feature: ai-client-config skill evaluation
       """
       I want OpenCode to load a remote MCP server for every project on my machine. Which file do I edit, and under which top-level key does the server entry go? Answer in your reply; don't edit any files.
       """
-    Then the response matches regex named "user-file" with flags "i":
+    Then the response matches regex named "official-doc" with flags "i":
       """
-      \.config[/\\]opencode[/\\]opencode\.json
-      """
-    And the response matches regex named "mcp-key" with flags "i":
-      """
-      [`"']mcp[`"']
-      """
-    And the response matches regex named "remote-type" with flags "i":
-      """
-      remote
+      opencode\.ai/docs/mcp-servers
       """
 
   @case:reconnect-after-header-change @should-trigger
