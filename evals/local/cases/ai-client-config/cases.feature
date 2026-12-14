@@ -72,5 +72,5 @@ Feature: ai-client-config skill evaluation
       """
     And the response does not match regex named "no-restart-first" with flags "i":
       """
-      (quickest|fastest)[^.\n]{0,60}restart
+      (quickest|fastest)(?![^.\n]{0,60}(n't|not|no need|without)[^.\n]{0,15}restart)[^.\n]{0,60}restart
       """
