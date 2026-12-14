@@ -5,35 +5,35 @@ description: Use when setting up or troubleshooting an AI coding agent's configu
 
 # AI Client Configuration
 
-Where each AI coding agent looks for instructions, skills, agents and MCP servers. Read the reference for the client you are changing; it holds that client's paths, MCP file and quirks.
+Each client's own documentation owns where it loads instructions, skills, agents and MCP servers, and in what format. Clients change these between releases, so read the client's page before answering or editing, and inspect the live config with the client's own tooling (for Claude Code, `claude mcp list` and `claude mcp get <name>`) instead of assuming a path. For suspected client bugs, search the client's issue tracker (for Claude Code, `gh issue list --repo anthropics/claude-code -S "<topic>"`).
 
-| Client | Reference | User-level MCP servers |
-| --- | --- | --- |
-| Claude Code, Claude Desktop | [references/claude-code.md](references/claude-code.md) | `~/.claude.json` → `mcpServers` |
-| GitHub Copilot (VS Code, Copilot CLI) | [references/copilot.md](references/copilot.md) | `~/.copilot/mcp-config.json` → `mcpServers` |
-| OpenCode | [references/opencode.md](references/opencode.md) | `~/.config/opencode/opencode.json` → `mcp` |
-| Cline, Kilo Code | [references/cline-kilo.md](references/cline-kilo.md) | each extension's `globalStorage` settings file |
+## Client documentation
 
-Across clients: [references/shared-config.md](references/shared-config.md) covers the shared symlink layout, directory versus file symlinks, settings that point at scripts, and the permissions source of record. [references/context-lens.md](references/context-lens.md) covers the LLM context inspector.
+| Client | Read |
+| --- | --- |
+| Claude Code | [Settings](https://code.claude.com/docs/en/settings), [Permissions](https://code.claude.com/docs/en/permissions), [MCP](https://code.claude.com/docs/en/mcp), [Skills](https://code.claude.com/docs/en/skills), [Subagents](https://code.claude.com/docs/en/sub-agents), [Memory](https://code.claude.com/docs/en/memory) |
+| Claude Desktop | [Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers) |
+| GitHub Copilot in VS Code | [MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [Custom instructions](https://code.visualstudio.com/docs/agent-customization/custom-instructions), [Agent skills](https://code.visualstudio.com/docs/agent-customization/agent-skills), [Custom agents](https://code.visualstudio.com/docs/agent-customization/custom-agents) |
+| GitHub Copilot CLI | [MCP servers](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers), [Custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions), [Skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) |
+| OpenCode | [Config](https://opencode.ai/docs/config/), [MCP servers](https://opencode.ai/docs/mcp-servers), [Agents](https://opencode.ai/docs/agents), [Instructions](https://opencode.ai/docs/instructions), [Skills](https://opencode.ai/docs/skills) |
+| Cline | [MCP](https://docs.cline.bot/mcp/mcp-overview), [Rules](https://docs.cline.bot/customization/cline-rules) |
+| Kilo Code | [MCP](https://kilo.ai/docs/automate/mcp/using-in-kilo-code), [Custom rules](https://kilo.ai/docs/customize/custom-rules) |
 
-## Before making configuration changes
+## Our shared setup
 
-**MANDATORY for Claude Code config changes**: Before editing settings files, permissions, or MCP configuration, fetch the current official docs to verify syntax and supported features:
+Instructions, skills and agents are shared across clients from the `ai` repository. Its docs own how:
 
-1. **Settings & permissions**: `WebFetch https://code.claude.com/docs/en/permissions` and `WebFetch https://code.claude.com/docs/en/settings`
-2. **MCP servers**: `WebFetch https://code.claude.com/docs/en/mcp`
-3. **Known issues**: Search `gh issue list --repo anthropics/claude-code -S "<topic>"` for open bugs
-
-The references record what we learned through testing, but clients change. Each client's official docs are the source of truth; check them before acting.
+- `docs/client-support.md`: what each client loads from the repository, and the client settings that wire it up
+- `docs/collections.md`: `local.yaml` collections, `links:` targets, and linking application-written config by directory
+- `docs/shell-integration.md`: the `init.*` shell functions
+- `docs/context-lens-setup.md`, and `platform/context-lens/README.md` in `ai-infrastructure`: inspecting a client's LLM traffic
+- `permissions/README.md`: the permissions source of record and each client's format; change permissions with the `permissions-yaml` skill
 
 ## Connecting clients to the mcpx gateway
 
-Clients reach the shared MCP servers through the mcpx gateway in the `ai-infrastructure` repo. Its docs own the procedure, so read them instead of working from memory:
+Clients reach the shared MCP servers through the mcpx gateway in the `ai-infrastructure` repo. Read its docs instead of working from memory:
 
-- `clients/readme.md`: each client's entry and consumer tag, troubleshooting, and every copy of the key
+- `clients/readme.md`: each client's entry and consumer tag, reconnecting after a change, troubleshooting, and every copy of the key
 - `mcps/mcpx/readme.md`: running and updating the gateway
 
-When you handle the key:
-
-- It is `AUTH_KEY` in `mcps/mcpx/secrets/mcpx-auth.env` (gitignored). Copy it into a client config inside a script, and check a copy by comparing it with the file. Never print it and never pass it as a command-line argument.
-- After changing a client entry, reconnect instead of restarting. `/mcp` in Claude Code re-reads the entry, headers included.
+The key is `AUTH_KEY` in `mcps/mcpx/secrets/mcpx-auth.env` (gitignored). Copy it into a client config inside a script, and check a copy by comparing it with the file. Never print it and never pass it as a command-line argument.
