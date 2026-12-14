@@ -71,10 +71,14 @@ lift against the current file, then edit `AGENTS.md` and confirm the lift.
 Claude only for now; scenario tags keep the shared grammar but add no
 skill-trigger check.
 
-**In GitHub Actions** (`.github/workflows/agents-md-evals.yml`), the suite runs
-on pull requests to `main` and after pushes to `main`, whenever `AGENTS.md`,
-`evals/` or the workflow changes; otherwise the job passes without running
-anything. A pull request compares its `AGENTS.md` with the base branch's; a
+**In GitHub Actions** (`.github/workflows/agents-md-evals.yml`), the job runs
+on pull requests to `main` and after pushes to `main`. A change to `AGENTS.md`,
+`evals/` or the workflow runs the offline tests. The live suite runs only when
+a change can affect its results: `AGENTS.md`, `local/cases/agents-md/`, the
+`local/*.mjs` runner scripts, `package.json`, `package-lock.json`, `.npmrc`,
+`evals.json` or the workflow. Another suite's cases, the tests, docs and
+calibration data run the offline tests only, and other changes pass without
+running anything. A pull request compares its `AGENTS.md` with the base branch's; a
 push compares with the commit before it. `local/gate.mjs` then fails the job
 when `shouldBlock` finds a `regression` verdict, an invalid run or an
 unmeasured case, and writes the per-case table to the job summary. The run
