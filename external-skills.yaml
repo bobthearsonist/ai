@@ -32,7 +32,10 @@ skills:
     type: git
     description: Home Assistant authoring best practices (automations, helpers, templates, dashboards)
     source: https://github.com/homeassistant-ai/skills.git
-    branch: main
+    # Pinned to a reviewed commit (a full SHA fetches like a branch), so upstream
+    # changes reach agents only after a deliberate bump: audit the diff of
+    # skills/home-assistant-best-practices, then update this SHA.
+    branch: 44adb82118b6d802cbc7e64aae15338821654276
     path: skills/home-assistant-best-practices
     target: skills/home-assistant-best-practices
 
