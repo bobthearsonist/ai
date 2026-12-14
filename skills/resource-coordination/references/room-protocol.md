@@ -2,9 +2,9 @@
 
 ## Invocation
 
-Select one root for every cooperating client, never one per task: local storage off
-repositories and synchronized storage, in a directory whose ACLs are limited to
-trusted participants. A shared cross-user root works only when every caller selects
+Select one root for every cooperating client, never one per task and never a parallel
+root to bypass reservations: local storage off repositories and synchronized storage,
+in a directory whose ACLs are limited to trusted participants. A shared cross-user root works only when every caller selects
 it. Resolve paths before elevation.
 
 ```text
@@ -24,8 +24,8 @@ not usable.
 
 The helper exclusively owns `state.json` (a checksummed atomic snapshot bound to host,
 root and boot) and the persistent `state.lock` and `operation.lock`. Never edit the
-snapshot or its checksum, never delete a lock file to force progress, and treat a
-leftover `.pending` file as non-authoritative. Missing, malformed or incompatible state
+snapshot or its checksum, and never delete a lock file to force progress. Missing,
+malformed or incompatible state
 is Blocked: preserve it and ask the user. Every client sharing a root must use this
 implementation; never mix coordinator releases against one root.
 
@@ -47,7 +47,7 @@ stay arrays even when empty or singleton.
 | `wait-claim` | `roomId`, `resources`; optional `timeoutMs` (default 300000, maximum 86400000), `pollMs` (default 1000, range 10-5000) | Retries a manual claim on transient contention; returns `claim`, `attempts`, `waitedMilliseconds`; a timeout exits 3 with no claim |
 | `release` | `claimId` | Owner only, manual claims only |
 | `cohort` | `roomId`, `expectedGeneration`, `candidate`, `cohort:[sessionIds]`, `resources` | At an idle candidate boundary any member becomes captain; an existing unfrozen candidate stays captain-only |
-| `ready`, `unready` | `roomId`, `generation`, `candidate` | Explicit cohort member only |
+| `ready`, `unready` | `roomId`, `generation`, `candidate`; current `turnId`, `turnGeneration` when prepared | Explicit cohort member only |
 | `freeze`, `thaw` | `roomId`, `generation`, `candidate`; current `turnId`, `turnGeneration` when prepared | Barrier owner only; thaw needs a stopped prepared runtime |
 | `register-adapter` | `name`, absolute `path`, `sha256` | Trusted explicit registration; returns the immutable registry entry |
 | `register-target` | `target` descriptor | Any member; returns the immutable descriptor with `generation`; no lifecycle call |
@@ -81,8 +81,9 @@ For a canonical execution room pass the same opaque `roomKey` on every concurren
 
 Keys are immutable, NFC-normalized, case-insensitive and stored uppercase. `name` is
 needed only for a new room and never renames one; `roomId` and `roomKey` are mutually
-exclusive; unkeyed joins create distinct rooms. `room.owner` is the current captain,
-initially the creator. A boot mismatch rejects `join` except `recoverBoot:true` on a
+exclusive; unkeyed joins create distinct rooms. Keyed joins never transfer existing
+candidate ownership or recycle keys after departures. `room.owner` is the current
+captain, initially the creator. A boot mismatch rejects `join` except `recoverBoot:true` on a
 completely idle root ([recovery.md](recovery.md)).
 
 `wait-claim` is for manual claims only (edit claims and Guard-mode key claims, see
@@ -151,7 +152,9 @@ with a pending runtime request cannot acquire claims.
 - `effects:"runtime"`: also `targetId`, `fingerprint`, `descriptorGeneration`,
   `runtimeGeneration`. The target must be active with no uses (the caller's included)
   and no queued runtime request; target resources are added exclusively and success
-  advances the runtime generation.
+  advances the runtime generation. Inside a prepared turn the already-held slot runs
+  ahead of later requests, which may queue, but the call still needs zero uses and the
+  exact active descriptor and runtime generations.
 - Add `barrierGeneration` and `candidate` for your own frozen room, and `turnId`,
   `turnGeneration` for a prepared turn ([candidate-turns.md](candidate-turns.md)).
 

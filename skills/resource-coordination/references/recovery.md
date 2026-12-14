@@ -32,7 +32,8 @@ with `confirm:"RECONCILE"`, `mode:"verify-stopped"` and the inspected
 unknown. An idle ledger is not proof that native resources are stopped, and deleting
 the root never bypasses a failed inventory.
 
-`recoveryRequired` is true while any operation exists, even an executing one. No
+`recoveryRequired` is true while any operation exists, even an executing one, and
+`recover` cannot run (exit 6) while the original controller still executes. No
 heartbeat, absent PID or old timestamp grants permission to recover.
 
 ## Exact recovery requests
@@ -59,7 +60,7 @@ exempt.
 | Mode | Required proof or behavior |
 |---|---|
 | `verify-stopped` | Read-only Inspect of **every active** registered target and any unresolved replacement must return stopped; content blockers are acceptable proof, never permission to Start |
-| `stop-owned` | Explicitly authorizes scoped Stop only for established runtime- or operation-owned targets with nonempty identity state; merely requested or inspected targets are never owned; all unowned or unknown other inventory blocks before any Stop; every target must inspect stopped afterwards |
+| `stop-owned` | Explicitly authorizes scoped Stop only for established runtime- or operation-owned targets with nonempty identity state; merely requested or inspected targets are never owned; it can reconcile a returned partial-start identity while the target's ordinary status is still unknown, but never adopts inventory-only discoveries; all unowned or unknown other inventory blocks before any Stop; every target must inspect stopped afterwards |
 | `adopt` | Also pass `targetId`, `fingerprint`, `descriptorGeneration`; exactly that target must inspect running and ready without blockers and all others stopped; its physical claims are obtained before adoption is recorded |
 | `release-unstarted-run` | Same boot and exact owner and operation token. Only a faulted `run` whose first `Inspect` failed before any result, with no runtime, launch attempt or prepared reservation. It only archives the fault and releases its operation claim: no adapter call, no pin repair, nothing proved stopped, so a pending activation still needs fresh inventory |
 
@@ -116,6 +117,7 @@ adopted prepared runtime first. Adoption never lets a target jump the queue.
 | Owned runtime not ready, or content drift | Reject reuse and Start; an authorized park can still Stop established identities |
 | Prepared turn holder gone | Resume its exact owner; recover any operation, park if needed, thaw, `release-turn`; never expire the turn |
 | Malformed or missing snapshot, wrong root or host, incompatible schema | Blocked: preserve the evidence and ask the user; restoring the root needs a reviewed procedure run by the user, never JSON editing by agents |
+| Orphan `.pending` snapshot | Non-authoritative: never promote it over the committed state merely because it is newer |
 | Busy state lock | Retry; if an operation is hung, inspect its controller and resources and never delete the lock |
 
 There is deliberately no `force`, `expire`, `clear-all`, live registry replacement or

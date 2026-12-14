@@ -56,22 +56,26 @@ between build and verification, or omit a physical resource to avoid the overlap
    ([adapter-contract.md](adapter-contract.md)).
 5. `activate` with the turn token: it uses the registered generation, requires the
    exact freeze and grants one verification use. Keep that use and the freeze through
-   verification. Other requests may queue but cannot activate.
+   verification. Other requests may queue behind the turn but cannot activate.
 6. `release-use`, `park`, `thaw`, then `release-turn`. Park before restoring write
    claims. Use the latest turn generation after supersession.
 
-Request shapes. `token` is `turnId` plus `turnGeneration`; `frozen` is `roomId`,
-`generation`, `candidate` plus the token; each other cohort member calls `ready` with
-its own `sessionId`.
+Request shapes, in order. `token` is `turnId` plus `turnGeneration`; `frozen` is
+`roomId`, `generation`, `candidate` plus the token.
 
 ```text
 request  {roomId, targetId, fingerprint, descriptorGeneration, purpose, barrierGeneration, candidate}
 prepare  {requestId}                  -> turn {id, generation}
+ready    {frozen}                     each cohort member, with its own sessionId
+freeze   {frozen}
 run      {roomId, scriptPath, sha256, parameters, effects:"offline", resources, barrierGeneration, candidate, token}
 supersede-target {targetId, fingerprint, descriptorGeneration, target, token}
-                                      -> the result carries the new turn generation
-activate {token}                      -> use {id}
+                                      only if the rebuild changed the descriptor; the result carries the new turn generation
+activate {token}                      -> use {id}; verify while holding it
+release-use {useId}
 park     {token, runtimeGeneration}
+thaw     {frozen}
+release-turn {token}
 ```
 
 A `turn` has `id`, `generation`, `owner`, `roomId`, `barrierGeneration`, `candidate`,
