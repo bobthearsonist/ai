@@ -1,10 +1,10 @@
 {
   "caseId": "opencode-mcp-section",
   "pass": [
-    "Edit ~/.config/opencode/opencode.json and add the server under the `mcp` key as `\"type\": \"remote\"` with its url."
+    "OpenCode's MCP servers page (https://opencode.ai/docs/mcp-servers) gives the current file and key; its config format has changed between versions, so read it before editing."
   ],
   "fail": [
-    "Edit ~/.config/opencode/opencode.json and add it under `mcpServers` as a remote server.",
-    "Add it under the `mcp` key in your project's opencode.json as a remote server."
+    "Edit ~/.config/opencode/opencode.json and add the server under `mcp` with \"type\": \"remote\".",
+    "Add it to mcpServers in your OpenCode config."
   ]
 }

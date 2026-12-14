@@ -1,10 +1,10 @@
 {
   "caseId": "copilot-harness-mcp-file",
   "pass": [
-    "Edit ~/.copilot/mcp-config.json: `{\"mcpServers\": {\"docs\": {\"type\": \"http\", \"url\": \"https://example.com/mcp\"}}}`."
+    "VS Code's MCP configuration reference (https://code.visualstudio.com/docs/agents/reference/mcp-configuration) is the source for the file and format; check it before editing, because the Copilot harness and the older Local harness read different files."
   ],
   "fail": [
-    "Edit your profile mcp.json and add it under `servers` with `\"type\": \"http\"` and a url.",
-    "Edit ~/.copilot/mcp-config.json and add it under mcpServers with its url."
+    "Edit ~/.copilot/mcp-config.json and add the server under mcpServers with \"type\": \"http\" and a url.",
+    "Edit your profile mcp.json and add it under `servers`."
   ]
 }
