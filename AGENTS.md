@@ -360,6 +360,21 @@ reaches everything else through links like the one above.
 
 ---
 
+## Session Launch Directory
+
+Start every new agent session from a workspace folder, `~/Workspaces/<name>` in the user's home
+directory, never from a repository or worktree. This covers sessions you launch (background jobs,
+headless or scheduled runs, resume commands), sessions you tell the user to open, and handoffs to
+another client.
+
+- Don't hardcode workspace names; they differ per machine. List `~/Workspaces/` and pick the folder
+  whose `*.code-workspace` includes the repo the session will work in.
+- Why: clients such as Claude Code file session history under the launch directory, so a session
+  started elsewhere is missing from that workspace's resume list. The workspace also carries the
+  `AGENTS.md` link and client settings and hooks the session needs.
+
+---
+
 ## Worktree Directory
 
 Create each worktree as a **flat sibling** to the repo — not nested inside it or inside a container directory. This avoids issues with relative paths, directory structure dependencies, and build tool assumptions.
@@ -393,8 +408,8 @@ When the repo you are changing is not the launch repo:
   instruction says to isolate first.
 - Create the worktree with `git -C <repo> worktree add <flat-sibling-path> -b <branch>`, then edit,
   build and commit by absolute path (`git -C <worktree> ...`).
-- If the work is substantial, tell the user that launching the session from that repo would make
-  `EnterWorktree` usable.
+- This is the normal case, because sessions start in a workspace (see Session Launch Directory),
+  not in a repo. Don't suggest relaunching from the repo to make `EnterWorktree` usable.
 
 ## Session Cleanup
 
