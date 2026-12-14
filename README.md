@@ -94,4 +94,5 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). In short: update source files, no
 - [Collections reference](docs/collections.md)
 - [Client support](docs/client-support.md)
 - [Skills and agents architecture](docs/skills-agents-architecture.md)
-- [Context Lens setup](docs/context-lens-setup.md)
+- [Shell integration](docs/shell-integration.md)
+- [Context Lens setup](https://github.com/bobthearsonist/ai-infrastructure/blob/main/platform/context-lens/README.md) (in ai-infrastructure)
