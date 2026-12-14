@@ -53,8 +53,8 @@ to "it" or descriptor-only shorthand.
 
 ## Steps
 
-1. Resolve **one shared absolute root**, default `$HOME\.resource-rooms`. Pass it
-   explicitly across tool calls and elevation; a different root does not coordinate
+1. Resolve **one shared absolute root**, default `~/.resource-rooms` (the CLI default).
+   Pass it explicitly across tool calls and elevation; a different root does not coordinate
    with this one, so never use a separate root to bypass another session's
    reservations. Keep live state off repositories and synchronized/network storage.
 2. `inspect`, then `join`; keep the returned session and room IDs. `join` records your

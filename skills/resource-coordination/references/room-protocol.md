@@ -2,14 +2,13 @@
 
 ## Invocation
 
-Select one root for every cooperating client, never one per task and never a parallel
-root to bypass reservations: local storage off repositories and synchronized storage,
-in a directory whose ACLs are limited to trusted participants. A shared cross-user root works only when every caller selects
-it. Resolve paths before elevation.
+Every call uses the one root chosen in [SKILL.md](../SKILL.md) step 1, in a directory
+whose ACLs are limited to trusted participants; a shared cross-user root works only when
+every caller selects it. Resolve paths before elevation.
 
 ```text
-python .\scripts\resource_room.py --root C:\Coordination\ResourceRooms --action inspect
-python .\scripts\resource_room.py --root C:\Coordination\ResourceRooms --action join --request-file .\join-request.json
+python scripts/resource_room.py --root <root from step 1> --action inspect
+python scripts/resource_room.py --root <root from step 1> --action join --request-file ./join-request.json
 ```
 
 `--request-json '<json>'` passes the body inline. Each call returns one UTF-8 JSON
@@ -120,9 +119,8 @@ against other roots, nonparticipants or unregistered resources. Requests are str
 FIFO, including same-target ones: a head request matching the active descriptor shares
 its runtime generation while other uses remain, and a queued different target stops
 later same-target users jumping it. Switching waits for every current use; there is no
-time slice and no daemon, so transitions progress only when called. Request only when
-ready to run and actively polling; cancel and leave otherwise, because an idle request
-at the head of the queue blocks every session.
+time slice and no daemon, so transitions progress only when called (see the
+idle-request rule in [SKILL.md](../SKILL.md) step 5).
 
 Before any transition or reuse the core inspects every registered descriptor through
 its pinned adapter; unknown or unexpected running inventory faults the operation. It
