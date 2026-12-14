@@ -108,6 +108,8 @@ links:
 
 `target` paths support `~` expansion.
 
+Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
+
 ## Layout Examples
 
 Default `skills/` directory:
@@ -156,4 +158,4 @@ collections:
       - claude
 ```
 
-Prefer directory links for application-written config. File symlinks can be replaced by apps that write through an atomic temp-file rename.
+Prefer directory links for application-written config. File symlinks can be replaced by apps that write through an atomic temp-file rename. The sign is a file link that turns back into a regular file after the application saves; `ls -la` on the path shows a regular file instead of a link.
