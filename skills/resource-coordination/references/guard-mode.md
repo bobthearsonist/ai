@@ -123,17 +123,26 @@ and matching for one call stops after 4 seconds where the platform allows it,
 failing open with a message.
 
 Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
-part. Patterns scan at most the first 8,000 characters of a part; write option
-lists so each token has a single parse, or a long command can backtrack.
+part. Patterns scan a part in overlapping 8,000-character windows, so one match
+must fit in 4,000 characters (windows past a part's first stop after 2 seconds
+per call); write option lists so each token has a single parse, or a long
+command can backtrack.
 
 How a shell command is read:
 
-- It is split on unquoted `;`, `&`, `|` and newlines, and each part is judged
-  alone, so `git commit ... && docker restart x` still triggers.
+- It is split on unquoted `;`, `&`, `|` and newlines (not inside `2>&1` or
+  `&>`), and each part is judged alone, so `git commit ... && docker restart x`
+  still triggers.
 - Line continuations are joined, `#` comments dropped, and leading `(`, `{` and
-  `!` removed. The contents of `$(...)` and backticks are judged as parts too.
+  `!` removed. The contents of `$(...)` and backticks are judged as parts too,
+  except where the shell would not run them: in single quotes, after a
+  backslash, or in a heredoc with a quoted delimiter (`<<'EOF'`). A `PowerShell`
+  command follows PowerShell's rules: a backtick escapes, and `$(...)` and
+  `@(...)` run except in single-quoted strings and `@'...'@`.
 - A heredoc body is folded into the line that opened it as one quoted argument,
-  so `ssh host <<EOF ... EOF` reads as `ssh host '<body>'`.
+  so `ssh host <<EOF ... EOF` reads as `ssh host '<body>'`. Fed to a shell
+  (`bash <<EOF`, `cat <<EOF | sh`, `pwsh -Command - <<EOF`), its commands are
+  judged as parts instead.
 - `cd` and `pushd` parts set the working directory for later parts (relative
   paths are resolved; a path with a variable makes it unknown), starting from
   the payload's working directory. `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME` and

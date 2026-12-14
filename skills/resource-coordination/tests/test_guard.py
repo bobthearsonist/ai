@@ -678,6 +678,91 @@ class GuardTest(unittest.TestCase):
         for kept in ["docker compose -p playwright down", "docker restart " + "a1" * 32]:
             self.assertEqual(guard.redact(kept), kept)
 
+    # Shell reading ---------------------------------------------------------
+
+    def guard_module(self):
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import guard
+        return guard
+
+    def add_deploy_rule(self):
+        # Anchored to the start of a part, so it matches a part that runs deploy-app and never
+        # text that only mentions it.
+        self.add_resource({"key": "stack:deploy", "rules": [
+            {"id": "deploy-app", "strict": True, "all": [r"^\s*deploy-app\b"]}]})
+
+    def test_substitutions_are_judged_only_where_the_shell_runs_them(self):
+        self.add_deploy_rule()
+        heredoc_commit = ("git commit -m \"$(cat <<'EOF'\nfix(guard): deny `deploy-app` without a claim\n\n"
+                         "It's what (most) callers expect.\nEOF\n)\"")
+        for command in ["echo 'run `deploy-app` later'", 'git commit -m "fix: deny \\`deploy-app -h\\`"',
+                        heredoc_commit, "printf $'a `deploy-app` \\' b'", "cat <<'EOF'\n$(deploy-app)\nEOF",
+                        'echo "\\$(deploy-app)"']:
+            self.assertIsNone(self.hook(command), command)
+        for command in ['echo "now $(deploy-app)"', 'echo "now `deploy-app`"', "cat <<EOF\n$(deploy-app)\nEOF",
+                        "cat <<EOF\n`deploy-app`\nEOF", 'echo "$(echo "$(deploy-app)")"', "diff <(deploy-app) x",
+                        "echo 'never closed $(deploy-app)"]:
+            self.assertIsNotNone(self.denied(command), command)
+
+    def test_powershell_backticks_are_escapes(self):
+        self.add_deploy_rule()
+        for command in ['git commit -m "fix: deny `deploy-app -h` without a claim"',
+                        'git commit -m @"\nfix: `deploy-app` and "quotes"\n"@', "Write-Output '$(deploy-app)'",
+                        "Write-Output @'\n$(deploy-app)\n'@", 'Write-Output "`$(deploy-app)"']:
+            self.assertIsNone(self.hook(command, tool="PowerShell"), command)
+        for command in ['Write-Output "x $(deploy-app)"', 'Write-Output @"\n$(deploy-app)\n"@',
+                        "$x = @(deploy-app)", 'Write-Output "C:\\tools\\"; deploy-app']:
+            self.assertIsNotNone(self.denied(command, tool="PowerShell"), command)
+        self.assertIsNotNone(self.denied('echo "`deploy-app` now"'), "a Bash command keeps backtick substitution")
+        guard = self.guard_module()
+        command = {"command": 'echo "a `deploy-app` b"'}
+        self.assertEqual(len(guard.command_units(command, "", "powershell")), 1, "Copilot's lowercase tool name")
+        self.assertEqual(len(guard.command_units(command, "", "Bash")), 2)
+
+    def test_heredoc_fed_to_a_shell_is_judged_as_commands(self):
+        self.add_deploy_rule()
+        for command in ["bash <<'EOF'\ndeploy-app\nEOF", "sh -s <<EOF\necho start\ndeploy-app --now\nEOF",
+                        "cat <<'EOF' | bash\ndeploy-app\nEOF", "sudo -u root zsh <<'EOF'\ncd /srv && deploy-app\nEOF",
+                        "pwsh -NoProfile -Command - <<'EOF'\nWrite-Host 'go'; deploy-app\nEOF"]:
+            self.assertIsNotNone(self.denied(command), command)
+        for command in ["cat <<'EOF'\ndeploy-app\nEOF", "tee notes.txt <<'EOF'\ndeploy-app\nEOF",
+                        "git commit -F - <<'EOF'\ndeploy-app\nEOF", "bash -c 'echo ok' <<'EOF'\ndeploy-app\nEOF",
+                        "bash setup.sh <<'EOF'\ndeploy-app\nEOF", "cat <<A && cat <<B\nalpha\nA\ndeploy-app\nB"]:
+            self.assertIsNone(self.hook(command), command)
+
+    def test_a_long_part_is_judged_in_full(self):
+        self.assertIn("docker:gateway", self.denied("timeout " + "-v " * 5000 + "docker restart gateway"))
+        guard = self.guard_module()
+        self.assertTrue(guard.search(r"\bdeploy-app\b", "x " * 9000 + "deploy-app"))
+        self.assertFalse(guard.search(r"^\s*git\s+commit\b", "a" * 8000 + " git commit"),
+                         "a later window does not move the start of the text")
+        self.assertFalse(guard.search(r"\bdeploy-app\b", "x " * 9000 + "deploy-app", deadline=0),
+                         "past the deadline only the first window is scanned")
+
+    def test_redirections_are_not_target_names(self):
+        guard = self.guard_module()
+        for text, names in [("stop-cluster my-cluster *> .stop.log", ["my-cluster"]),
+                            ("stop-cluster my-cluster *>> .stop.log", ["my-cluster"]),
+                            ("stop-cluster my-cluster *>&1", ["my-cluster"]),
+                            ("stop-cluster my-cluster 2>&1", ["my-cluster"]),
+                            ("stop-cluster my-cluster 3>> err.log", ["my-cluster"]),
+                            ("stop-cluster my-cluster &> all.log", ["my-cluster"]),
+                            ("stop-cluster my-cluster > out.log < in.txt", ["my-cluster"]),
+                            ("stop-cluster my-cluster>/dev/null", ["my-cluster"]),
+                            ("stop-cluster 2 > out.log", ["2"]), ("stop-cluster *", ["*"])]:
+            self.assertEqual(guard.positional_names(r"\bstop-cluster\b", text), names, text)
+        self.register_k3d_target()
+        self.add_resource({"key": "k3d:args", "rules": [
+            {"id": "k3d-stop-args", "mode": "deny", "all": [r"\bk3dx\s+cluster\s+stop\b"],
+             "registered": {"provider": "k3d", "fields": ["config.k3d.name"], "args_after": r"\bstop\b",
+                            "default": "spine", "otherwise": "allow"}}]})
+        self.assertIsNone(self.hook("k3dx cluster stop scratch *> .stop.log", tool="PowerShell"))
+        self.assertIsNone(self.hook("k3dx cluster stop scratch 2>&1"))
+        self.assertIn("do not run this yourself", self.denied("k3dx cluster stop 2>&1"), "no name: the default")
+        self.assertIn("do not run this yourself",
+                      self.denied("k3dx cluster stop spine *> .stop.log", tool="PowerShell"))
+
 
 if __name__ == "__main__":
     unittest.main()
