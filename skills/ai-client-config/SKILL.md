@@ -26,7 +26,7 @@ Instructions, skills and agents are shared across clients from the `ai` reposito
 - `docs/client-support.md`: what each client loads from the repository, and the client settings that wire it up
 - `docs/collections.md`: `local.yaml` collections, `links:` targets, and linking application-written config by directory
 - `docs/shell-integration.md`: the `init.*` shell functions
-- `docs/context-lens-setup.md`, and `platform/context-lens/README.md` in `ai-infrastructure`: inspecting a client's LLM traffic
+- `platform/context-lens/README.md` in `ai-infrastructure`: inspecting a client's LLM traffic
 - `permissions/README.md`: the permissions source of record and each client's format; change permissions with the `permissions-yaml` skill
 
 ## Connecting clients to the mcpx gateway
