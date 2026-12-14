@@ -20,7 +20,7 @@ Source the one for your shell from its profile:
 | `ccusage live` dashboard | — | — | yes |
 
 - **OpenCode build switcher.** `opencode --use list|<number>|<name>|reset` switches the `opencode` command between the npm release and a build from a local OpenCode worktree. The selection persists in `~/.opencode-local`. The OpenCode checkout location is a variable at the top of the switcher function.
-- **Routing through Context Lens.** When the Context Lens mitmproxy is listening on port 8080, `opencode` runs through it, with the CA certificate settings Bun needs. When the proxy is not running, `opencode` starts directly. See [Context Lens setup](context-lens-setup.md).
+- **Routing through Context Lens.** When the Context Lens mitmproxy is listening on port 8080, `opencode` runs through it, with the CA certificate settings Bun needs. When the proxy is not running, `opencode` starts directly. See the [Context Lens README](https://github.com/bobthearsonist/ai-infrastructure/blob/main/platform/context-lens/README.md).
 - **Machine-local agent instructions.** When `~/.config/agents-local/AGENTS.md` exists, `init.zsh` adds `~/.config/agents-local` to `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, so Copilot CLI loads the rules in that directory's `.github/instructions/`.
 - **`ccusage live [YYYYMMDD]`.** A refreshing token-usage dashboard on the alternate screen. Any other `ccusage` subcommand passes through to the ccusage CLI.
 
