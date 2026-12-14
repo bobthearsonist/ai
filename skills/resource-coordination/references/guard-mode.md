@@ -13,7 +13,7 @@ resource while you act; the coordinator starts and stops nothing. It uses only
 - Keys are exact matches with no hierarchy. When one resource contains others
   (the Docker VM contains every local stack; a NAS reboot stops every NAS
   container), claim the parent and its children in one atomic `claim`.
-- Start coarse. A key that is too broad costs a short wait; one that is too
+- Start coarse: a key that is too broad costs a short wait, one that is too
   narrow misses a conflict.
 
 ## Flow
@@ -22,7 +22,7 @@ resource while you act; the coordinator starts and stops nothing. It uses only
    one room.
 2. **Changing it:** `claim` the key with `mode: "exclusive"`. If it conflicts,
    `wait-claim` the same request with `timeoutMs`; on timeout, read `inspect`
-   (claim `owner` → session `purpose`) and tell the user who holds it.
+   (claim `owner` to session `purpose`) and tell the user who holds it.
 3. **Relying on it** for a long operation (an index run, a transfer, a test
    against it): hold a `mode: "shared"` claim for the whole window.
 4. `release` as soon as the change or operation ends, then `leave`. A session's
@@ -33,7 +33,7 @@ Release Guard claims before queueing a Turn: a session holding manual claims
 cannot `request` runtime access, and a session with a queued request cannot
 take a manual claim. Plain `claim` and `wait-claim` are not blocked by an
 in-flight Turn operation on unrelated resources, while a running target keeps
-its declared resources claimed until it stops so a Guard claim on the same key
+its declared resources claimed until it stops, so a Guard claim on the same key
 conflicts with it.
 
 ## Dependencies nobody claims
@@ -105,26 +105,22 @@ belong there, never in this skill. Check it with `scripts/guard.py validate`.
 | `include` | Globs of registry fragments to add; each glob's newest match is used |
 | `shadow` | `true`, or `{"compare": [command...]}`: evaluate and log, enforce nothing. `RESOURCE_GUARD_SHADOW=1` turns it on only when the registry has no `shadow` key |
 
-Every `*.json` in a `registry.d` folder beside the registry is added as a fragment
-too. A fragment holds `version`, `resources` and `ignore` only, so a plugin can
-ship its own rules and a machine opts in by listing the plugin's file under
-`include`. Each fragment is loaded on its own: its rule IDs are prefixed with
-its name (`<file or folder>/<id>`), its `ignore` patterns apply to its own rules
-only, and a fragment that fails to parse or validate is skipped and logged while
-the rest of the registry keeps working; a skipped fragment adds a notice to the
-next guarded call. Fragments must be regular files under 256 KB. `include` tries
-each glob's matches newest first (natural version order of the path) and uses
+Every `*.json` in a `registry.d` folder beside the registry is also a fragment. A
+fragment holds `version`, `resources` and `ignore` only, so a plugin can ship its
+own rules and a machine opts in by listing the plugin's file under `include`. Each
+fragment loads on its own: its rule IDs are prefixed with its name (`<file or
+folder>/<id>`) and its `ignore` patterns apply to its own rules only. A fragment
+that fails to parse or validate is skipped and logged while the rest of the
+registry keeps working, and the next guarded call carries a notice. `include`
+tries each glob's matches newest first (natural version order of the path) and uses
 the first valid one; a relative glob resolves against the registry's folder.
 
-Unknown keys anywhere in the registry are errors, and `version` must be the
-schema version this guard reads (1), so a typo or a newer feature never loads as
-a silently weaker rule. Patterns with a nested quantifier (`(a*)*`) are rejected,
-and matching for one call stops after 4 seconds where the platform allows it,
-failing open with a message.
-
-Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
-part. Patterns scan at most the first 8,000 characters of a part; write option
-lists so each token has a single parse, or a long command can backtrack.
+Unknown keys, a `version` other than 1 and nested-quantifier patterns (`(a*)*`)
+are errors, so a typo never loads as a silently weaker rule. Matching ignores case
+(use `(?-i:...)` for a case-sensitive part), scans at most the first 8,000
+characters of a part and stops after 4 seconds where the platform allows it, failing
+open with a message; write option lists with a single parse per token so a long
+command cannot backtrack.
 
 How a shell command is read:
 
@@ -174,10 +170,10 @@ A `registered` condition ties a rule to the ledger's targets:
 The `capture` group `name` (or `default`) is compared, ignoring case, with the
 values at `fields` in targets whose `config.provider` matches. A registered name
 applies the rule's mode; an unregistered one applies `otherwise` (`ask` by
-default, or `allow` or `deny`). A name the command does not spell literally (an `opaque`
-match, or one with `$`, `*` or similar) counts as registered whenever a target
-of that provider exists, or always with `opaque_always`. The rule is judged on
-every part of a chained command, and applies when any part names a registered
+default, or `allow` or `deny`). A name the command does not spell literally (an
+`opaque` match, or one with `$`, `*` or similar) counts as registered whenever a
+target of that provider exists, or always with `opaque_always`. The rule is judged
+on every part of a chained command, and applies when any part names a registered
 target.
 
 - `args_after`: take every positional word after this pattern, parsed like a
@@ -189,6 +185,8 @@ target.
   "k3d-cluster:", "template": "k3d-{value}-", "match": "prefix"}` strips a
   prefix from the value, builds the expected name from the template, and
   compares by prefix (for names derived from a registered one) or equality.
+
+Hook behavior:
 
 - `pre-tool` (PreToolUse): denies a matching call without the required access,
   once, listing every resource the command needs, the exact `join` (with
@@ -211,9 +209,10 @@ target.
   runtime and, after a reboot, the recovery commands; `report [--since H]`
   summarises the log, including shadow-mode agreement.
 - **Clients:** the guard reads Claude Code payloads and Copilot payloads
-  (camelCase, `toolArgs` as a JSON string) and answers in both shapes. A Copilot
+  (camelCase, `toolArgs` as a JSON string) and answers in both shapes. The
+  client is decided by the payload shape, never the environment. A Copilot
   subagent's runtime use is recorded under its own session ID, which never
-  matches (the client is decided by the payload shape, never the environment), so under Copilot `holder` and `route` rules allow one retry. Guard
+  matches, so under Copilot `holder` and `route` rules allow one retry. Guard
   claims stay strict: the printed `join` pins the session ID.
 - **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
   root) and does not run its hooks. Register them as a user-level Copilot hook

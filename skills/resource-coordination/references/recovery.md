@@ -1,54 +1,43 @@
 # Recovery and ownership
 
-## Contents
-
-- [First response](#first-response)
-- [Exact recovery requests](#exact-recovery-requests)
-- [Fault cases](#fault-cases)
-- [Limits and migration](#limits-and-migration)
-
 ## First response
 
-1. `inspect` the same absolute root. Preserve the fault, runtime claims, uses and
+A root is Faulted while `inspect` shows `recoveryRequired` or `bootMismatch`: start
+nothing new.
+
+1. `inspect` the same absolute root. Preserve the fault, runtime claims, uses and the
    current operation's `id`, `generation`, `owner`, `phase`, results and error.
-2. Resume **the recorded owning session ID**. Normal release, cancellation and
-   recovery never steal another session's ownership. If the session ID is lost,
-   recover it from inspection with an operator; do not invent a replacement.
-3. Have every runtime-use owner release its own use. Release/cancel are permitted
-   across a boot mismatch; new work is not. Membership never expires by age.
-4. Reconcile exact identities through the trusted adapter or operator. Do not
-   remove files, change timestamps, or bypass pins to create an apparently empty
-   slot.
-5. Submit an explicit versioned recovery request. Retry pending activation only
+2. Resume **the recorded owning session ID**; release, cancellation and recovery never
+   take over another session's ownership. If the ID is lost, recover it from inspection
+   and ask the user; never invent a replacement.
+3. Have every runtime-use owner release its own use. Release and cancel work across a
+   boot mismatch; new work does not. Membership never expires by age.
+4. Reconcile exact identities through the trusted adapter or the user. Never remove
+   files, change timestamps or bypass pins to fake an empty slot.
+5. Submit an explicit versioned recovery request; retry a pending activation only
    after recovery succeeds.
 
-If every session departed before a reboot, there is no recorded live owner to
-resume. Only when inspection shows no live sessions, claims, pending requests,
-operation, frozen barrier, runtime target, ownership, participants, uses or
-prepared turn, create a recovery-only session:
+If every session departed before a reboot there is no live owner to resume. Only when
+inspection shows no live sessions, claims, pending requests, operation, frozen barrier,
+runtime target, ownership, participants, uses or prepared turn, `join` without
+`sessionId`, `roomId` or `roomKey` to create a recovery-only session:
 
 ```json
 {"client":"copilot","purpose":"reconcile idle root after reboot","name":"boot recovery","recoverBoot":true}
 ```
 
-Pass this to `join` without `sessionId`, `roomId` or `roomKey`. The atomic gate
-refuses it if any owner or reservation remains. The returned `recoveryOnly:true`
-does **not** clear the boot mismatch or authorize work. Use that new session ID
-with `recover`, `confirm:"RECONCILE"`, `mode:"verify-stopped"` and the inspected
-`runtimeGeneration`. Recovery still inspects every registered target and fails
-if any is running or unknown. Do not equate an idle ledger with stopped native
-resources, or delete the root to bypass failed inventory.
+`recoveryOnly:true` does **not** clear the boot mismatch or authorize work. With that session ID, `recover`
+with `confirm:"RECONCILE"`, `mode:"verify-stopped"` and the inspected
+`runtimeGeneration`; it inspects every registered target and fails if any is running or
+unknown. An idle ledger is not proof that native resources are stopped, and deleting
+the root never bypasses a failed inventory.
 
-The OS releases the **file handle** if the controller dies, but the snapshot's
-operation and claims remain authoritative indefinitely. `inspect.recoveryRequired`
-is true while any operation is present, including an executing one; this is a
-conservative signal, not proof it crashed. `recover` also acquires the long-operation
-exclusive file handle, so it cannot run while the original controller is still
-executing. No heartbeat, PID absence or old timestamp grants permission.
+`recoveryRequired` is true while any operation exists, even an executing one. No
+heartbeat, absent PID or old timestamp grants permission to recover.
 
 ## Exact recovery requests
 
-For an existing operation, every mode requires:
+For an existing operation every mode requires:
 
 ```json
 {
@@ -60,136 +49,85 @@ For an existing operation, every mode requires:
 }
 ```
 
-Without an operation (for example, a boot mismatch), supply the current
-`runtimeGeneration` instead of the operation ID/generation. If a runtime target
-is recorded, use a nondeparted successful runtime participant session. Runtime
-reservations are target-owned; the original activator may already have left.
-An existing operation is different: **only its exact recorded owner** may recover.
-While a prepared turn exists, that owner must also own the turn; no other session
-can reconcile around its candidate reservation.
-Recovery associates the exact retained turn/barrier even when the prior activation
-completed and `operation` is null (including after reboot). Only that freeze and
-its suspended participant claims are exempted; recovery preserves their ownership
-and records the barrier association for any subsequent recovery attempt.
+Without an operation (for example a boot mismatch) supply the current
+`runtimeGeneration` instead, from a nondeparted successful runtime participant.
+**Only the exact recorded owner** may recover an existing operation, and while a
+prepared turn exists must also own that turn. Recovery associates the retained turn and
+barrier even when `operation` is null; only that freeze and its suspended claims are
+exempt.
 
-| Mode | Required proof / behavior |
+| Mode | Required proof or behavior |
 |---|---|
-| `verify-stopped` | Read-only Inspect of **every active** registered target and any unresolved replacement must return stopped; content blockers are acceptable quiescence proof, never Start permission |
-| `stop-owned` | Explicitly authorize scoped Stop only for established runtime/operation-owned targets with nonempty identity state; merely requested/inspected targets are never owned; all unowned/unknown other inventory blocks before any Stop; inspect all targets stopped afterwards |
-| `adopt` | Also pass `targetId`, `fingerprint`, `descriptorGeneration`; exactly that target must inspect running and ready without blockers, all others stopped; obtain its physical claims before recording adoption |
-| `release-unstarted-run` | Same boot and exact owner/operation token. Only a faulted `run` whose first `Inspect` failed before any result, with no runtime, launch attempt, or prepared reservation |
+| `verify-stopped` | Read-only Inspect of **every active** registered target and any unresolved replacement must return stopped; content blockers are acceptable proof, never permission to Start |
+| `stop-owned` | Explicitly authorizes scoped Stop only for established runtime- or operation-owned targets with nonempty identity state; merely requested or inspected targets are never owned; all unowned or unknown other inventory blocks before any Stop; every target must inspect stopped afterwards |
+| `adopt` | Also pass `targetId`, `fingerprint`, `descriptorGeneration`; exactly that target must inspect running and ready without blockers and all others stopped; its physical claims are obtained before adoption is recorded |
+| `release-unstarted-run` | Same boot and exact owner and operation token. Only a faulted `run` whose first `Inspect` failed before any result, with no runtime, launch attempt or prepared reservation. It only archives the fault and releases its operation claim: no adapter call, no pin repair, nothing proved stopped, so a pending activation still needs fresh inventory |
 
-`release-unstarted-run` only archives the fault and releases its operation claim.
-It does not invoke adapters, fix or replace their pins, or prove native resources
-are stopped. Pending activation still requires fresh inventory of all targets.
+`adopt` inspects the adopted target with `InspectAdopt` and every other target with
+`Inspect`. Its result becomes target state only when the recovery succeeds; a faulted
+recover, or the next recover of an operation whose process died, discards it. An adapter
+that rejects `InspectAdopt` as an unknown action faults the recovery, grants no
+ownership and leaves target state unchanged ([adapter-contract.md](adapter-contract.md)).
 
-For `adopt`, the adopted target is inspected with `InspectAdopt` and all other targets
-with `Inspect`. The adopt candidate state is held on the operation and written to the
-target only when recovery succeeds, then dropped. A faulted recover discards it, and so
-does the next recover of an operation whose process died first. An adapter that rejects
-`InspectAdopt` as an unknown action makes recovery fault, grant no ownership and leave
-target state unchanged.
+Recovery never invokes Start. Inventory modes persist every adapter result under a
+**new** operation token and generation: after a failed recovery, which keeps ownership,
+inspect again for the new ID and generation. `operation.ownedTargets` is authoritative
+for an unfinished operation; `previousTarget` and `requestedTarget` are diagnostic
+pointers, never permission to stop anything.
 
-Recovery never invokes Start. The inventory-based modes persist every adapter
-result and use a **new** operation token/generation for their own work. A failed recovery retains ownership;
-inspect again to obtain its new ID/generation for the next recovery attempt.
-Prior established ownership, reservations and barrier association survive repeated
-recovery attempts. `operation.ownedTargets` is authoritative for an unfinished
-operation; `previousTarget` and `requestedTarget` are diagnostic pointers, not
-permission to stop anything.
+`launchAttempts` records Start intent, not ownership. Ownership comes only from a valid
+Start result with owned runtime state, a completed activation or a **successful**
+adoption; inventory-only discovery and failed adoption never grant it, and every stopped
+inspection revokes it (`runtime.owned:false`). If the controller or adapter died before
+returning owned identities, reconcile the exact resources outside the helper and
+`verify-stopped`, or adopt a ready, verified target; never turn launch intent into a
+force-stop.
 
-`launchAttempts` records durable Start invocation intent and whether a result was
-returned. Intent alone is not established ownership. A valid returned Start result
-with owned runtime state can establish partial-attempt ownership; a completed
-activation or **successful** explicit adoption establishes runtime ownership.
-Inventory-only discovery and failed adoption never do. Every stopped inspection revokes that target's operation ownership and sets the
-corresponding `runtime.owned:false`, even with content blockers or a failed Stop
-result. The revocation persists across successful unrelated offline operations;
-a later manual restart cannot inherit stale shutdown or reuse authority.
+For a failed or interrupted generic `run` not eligible for `release-unstarted-run`, also
+supply `{"resourcesReconciled":true}`, only after the script's exact child processes and
+every declared physical effect have been checked and quiesced and the user has
+confirmed it; never because the PID is gone or time elapsed, and scoped to named
+resources, never "kill all" cleanup.
 
-If the controller/adapter dies before returning owned launch identities, later
-Inspect discovery does not retroactively grant shutdown permission. Reconcile exact
-resources outside the helper and use `verify-stopped`, or explicitly adopt a
-ready, fully verified target. Never turn a launch-intent record into a force-stop.
+For a prepared candidate, recovery keeps `runtime.turn`, the frozen barrier and the
+suspended claims. A failed Start can retry through that turn; a successful adoption
+consumes its one activation, so finish with `release-use`, `park`, `thaw`,
+`release-turn`. A failed `prepare` keeps its operation claims and pending request, not a
+turn: recover, then retry or cancel it. A failed supersession or expansion keeps
+`operation.pendingDescriptor` and any union claim, and must prove stopped before
+anything completes.
 
-For a failed/interrupted generic `run` not eligible for `release-unstarted-run`,
-additionally supply:
-
-```json
-{"resourcesReconciled":true}
-```
-
-This is the operator's explicit assertion that the script's exact child processes
-and all declared physical effects have been checked/quiesced. Do not set it merely
-because the controller PID is gone or time elapsed. The engine cannot discover
-arbitrary script descendants; registered runtime inspection still must prove the
-required stopped/adopted inventory. Scope this assurance to named resources, not
-"kill all" cleanup.
-
-For a prepared candidate, recovery keeps the exact `runtime.turn`, its claim,
-frozen barrier and suspended participant claims. Failed Start can retry through
-that same turn after reconciliation. Successful explicit adoption consumes its one
-activation; release/park/thaw/release-turn rather than starting again. A failed
-`prepare` retains its operation claims and pending FIFO request, not a fabricated
-turn; recover first, then retry/cancel the request. A failed supersession preserves
-`operation.pendingDescriptor` across repeated recovery attempts: its inspection
-must independently prove stopped before any recovery mutation or completion. A failed
-confirmed scope expansion likewise keeps the whole union claim and its pending
-inventory until that proof succeeds.
-
-Successful recovery:
-
-- preserves sessions, room membership, immutable records/messages, manual claims,
-  prepared turns, barriers (including suspended claims) and pending requests;
-- removes only runtime/operation reservations covered by the reconciliation;
-- advances runtime generation and reconciles boot identity;
-- grants **no** runtime use automatically;
-- retains the old operation and recovery events in history.
-
-Owners then cancel/retry their pending requests/turns or thaw the recovered barrier
-with its current turn token where applicable. Park an adopted prepared runtime
-before thaw so participant writes cannot resume against loaded outputs.
-Adoption does not erase the queue. It does not permit jumping a waiting target.
+Successful recovery preserves sessions, claims, turns, barriers, records and pending
+requests; removes only the reservations it reconciled; advances the runtime generation;
+reconciles boot identity; and grants **no** use. Owners then cancel or retry their
+requests and turns, or thaw the recovered barrier with its turn token, parking an
+adopted prepared runtime first. Adoption never lets a target jump the queue.
 
 ## Fault cases
 
 | Symptom | Safe next action |
 |---|---|
-| Failed/partial Stop | Keep slot occupied/faulted; repair exact owned shutdown, then `stop-owned` or `verify-stopped`; never start B |
-| Partial Start | Inspect persisted attempt identities; reconcile only that attempt; retain data; no automatic rollback to the previous target |
-| Unknown/unexpected running target | Explicit adoption with matching descriptor, or operator-scoped shutdown followed by stopped proof |
-| Adapter changed on disk | Restore the exact trusted pinned script to reconcile its runtime; new code requires a new registered name/path after safe parking. Several unusable pins migrate atomically through one `rebind-adapter` with `oldAdapters` |
-| Controller died while run/transition active | Resume owner session and token; inspect exact resources; recover, never remove lock files |
-| Long-held use/manual claim | Ask/resume that owner to release; no timeout, force release, or session GC |
-| Changed descriptor/config/composition | Park/reconcile; `supersede-target` the unreferenced stopped generation with complete equal physical resources; retain old descriptor in history. For an incomplete stopped legacy generation, `supersede-target` with `confirm: "EXPAND_STOPPED"` may only add tuples |
-| Known owned runtime not ready/content drift | Reject reuse/Start; authorized park can Stop established identities without readiness; stopped content blockers do not prevent cleanup |
-| Prepared turn holder disappeared | Resume its exact owner; inspect/recover any operation, park if needed, thaw, release-turn; never expire the turn |
-| Reboot | Resume live owners to release/reconcile; if every owner departed and the root is completely idle, use the explicit recovery-only join above, then inventory and reconcile before new work |
-| Malformed/missing snapshot, wrong root/host, unsupported schema | Stop. Preserve evidence and recover the original root/valid known snapshot through operator-led review; no automatic reset/migration |
-| Orphan `.pending` snapshot | Treat it as nonauthoritative; do not promote it over committed state merely because it is newer |
-| Busy state lock | Retry normally; if an operation is hung, inspect exact controller/resources rather than deleting the lock |
+| Failed or partial Stop | Keep the slot occupied and Faulted; repair the exact owned shutdown, then `stop-owned` or `verify-stopped`; never start another target |
+| Partial Start | Reconcile only that attempt's persisted identities; retain data; no automatic rollback to the previous target |
+| Unknown or unexpected running target | Explicit adoption with a matching descriptor, or ask the user to stop it from their own terminal, then stopped proof |
+| Adapter changed on disk | Restore the exact pinned script to reconcile its runtime; new code needs a new registered name and path after safe parking (`rebind-adapter` with `oldAdapters` for several unusable pins) |
+| Long-held use or manual claim | Ask or resume that owner to release; no timeout, force release or session GC |
+| Changed descriptor, config or composition | Park and reconcile, then `supersede-target` the stopped generation; `confirm: "EXPAND_STOPPED"` may only add tuples |
+| Owned runtime not ready, or content drift | Reject reuse and Start; an authorized park can still Stop established identities |
+| Prepared turn holder gone | Resume its exact owner; recover any operation, park if needed, thaw, `release-turn`; never expire the turn |
+| Malformed or missing snapshot, wrong root or host, incompatible schema | Blocked: preserve the evidence and ask the user; restoring the root needs a reviewed procedure run by the user, never JSON editing by agents |
+| Busy state lock | Retry; if an operation is hung, inspect its controller and resources and never delete the lock |
 
-There is deliberately no `force`, `expire`, `clear-all`, live registry replacement
-or delete-owner action. Only explicit stopped supersession replaces a generation.
-Recovery cannot repair arbitrary schema corruption because
-it cannot safely establish ownership from malformed data. A separate reviewed
-operator procedure is required, not speculative JSON editing by agents.
+There is deliberately no `force`, `expire`, `clear-all`, live registry replacement or
+delete-owner action; only stopped `supersede-target` replaces a generation.
 
-## Limits and migration
+## Limits
 
-Only cooperating clients using the same root are covered. Registration is not
-discovery of every process on the host. Adapters must detect unknown live resources.
-The helper cannot establish identity from a PID alone or enforce omitted effects.
-Sessions/claims/turns and the append-only snapshot history have no automatic garbage
-collection. Captaincy may change only through a generation-checked `cohort` at an
-idle candidate boundary, with no existing barrier or same-room prepared turn.
-This does not transfer an existing candidate, runtime use or unfinished operation,
-and does not introduce a general job scheduler.
+Only cooperating clients on the same root are covered; registration does not discover
+every process on the host, and a PID alone never establishes identity.
 
-Schema 2 adds prepared turns, target-owned participant authority and durable
-runtime ownership revocation; schema-1 roots fail closed, with no implicit upgrade.
-Do not automatically migrate a live legacy room. Quiesce all legacy participants
-and their runtime resources, obtain explicit operator approval, select the shared
-root, register/inspect complete descriptors, and start new memberships. Keep old
-state as evidence until the operator approves a separate cleanup. Never mix
-legacy writers and coordinator writers while claiming exclusivity.
+Never migrate a live legacy room automatically. Quiesce all legacy participants and
+their runtime resources, get the user's explicit approval, select the shared root,
+register and inspect complete descriptors, and start new memberships. Keep the old state
+as evidence until the user approves cleanup, and never mix legacy and coordinator
+writers while claiming exclusivity.

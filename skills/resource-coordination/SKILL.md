@@ -5,26 +5,39 @@ description: Coordinate concurrent host-local sessions, shared checkouts, physic
 
 # Resource coordination
 
-Use the standard-library Python CLI at `scripts/resource_room.py` (Python 3.9+).
-Pass every action as a JSON request; do not improvise filesystem locking or edit
-coordinator state yourself. Adapters use the same Python/JSON subprocess contract.
-The coordinator does not require PowerShell. Adapters define their own platform
-and dependency requirements.
+Use `scripts/resource_room.py` (standard library, Python 3.9+, no PowerShell) with
+JSON requests; never improvise filesystem locking or edit coordinator state. Adapters
+use the same Python/JSON subprocess contract and define their own platform needs.
 
-**Choose by the resource first.**
+## Terms
 
-- A **registered target** (one instance at a time; the coordinator starts and
-  stops it) uses **Turn** mode for everything: a runtime use to test or
-  reproduce against it, a prepared turn to rebuild or deploy it (steps 4-6).
+- **Blocked**: stop, tell the user what and why, and wait. Never do it another way.
+  Covers any missing, unregistered, undeclared or ambiguous capability, adapter,
+  effect or owner, and any uncertainty.
+- **Faulted**: `inspect` shows `recoveryRequired` or `bootMismatch`. Start nothing new;
+  follow [recovery.md](references/recovery.md).
+- **Unknown**: an adapter cannot prove what is running. Blocked until the user adopts
+  or reconciles it.
+- **The user** is the human. Never assert what only the user can, such as
+  `resourcesReconciled`. To stop a process the coordinator does not own, ask the user
+  to stop it from their own terminal.
+
+## Choose by the resource first
+
+- A **registered target** (one instance at a time; the coordinator starts and stops
+  it) uses **Turn** mode: a runtime use to test or reproduce against it, a prepared
+  turn to rebuild or deploy it (steps 4-6).
 - An **always-on service** the coordinator never starts (a gateway container, a
-  browser bridge, a NAS or network service) uses **Guard** mode: an exclusive
-  `key` claim around a change, a shared one while you rely on it. Guard mode
-  uses steps 1-3, the release-before-`leave` rule in step 6, and step 7; read
+  browser bridge, a NAS or network service) uses **Guard** mode: an exclusive `key`
+  claim around a change, a shared one while you rely on it. It uses steps 1-3, the
+  release-before-`leave` rule in step 6, and step 7; read
   [guard-mode.md](references/guard-mode.md).
 - **Files in a shared checkout** take `path` edit claims (step 3).
 
 Never register an always-on service as a target: one root allows one active
 target, so the coordinator would stop one service to start another.
+
+## Plan-only requests
 
 For plan-only or answer-only requests, load this guidance without executing
 coordinator or lifecycle commands. Begin with a **Coordination safety** preface.
@@ -38,42 +51,38 @@ to "it" or descriptor-only shorthand.
   descriptor (`id`, `fingerprint`, generation). Keep the activated use throughout
   testing and release it afterwards.
 
+## Steps
+
 1. Resolve **one shared absolute root**, default `$HOME\.resource-rooms`. Pass it
    explicitly across tool calls and elevation; a different root does not coordinate
    with this one. Keep live state off repositories and synchronized/network storage.
-2. Inspect, then join. Preserve the returned session/room IDs across commands.
-   `join` records your harness session ID as `clientSession` from
-   `CLAUDE_CODE_SESSION_ID` or `COPILOT_AGENT_SESSION_ID`, so guards outside the
-   coordinator can recognize the access your session holds. Pass `clientSession`
-   explicitly only from a client that sets neither.
-   Use `join.roomKey` for atomic create-or-join of a canonical execution room;
-   display `name` alone deliberately creates distinct rooms.    A session does not end when the CLI process exits.
-3. Declare actual physical resources, not just room labels. Acquire edit claims
-   before edits and release only your own claims. Path claims include their subtree.
+2. `inspect`, then `join`; keep the returned session and room IDs. `join` records your
+   harness session ID as `clientSession` so guards outside the coordinator recognize
+   your access. A canonical execution room uses `join.roomKey`; a display `name` alone
+   creates distinct rooms. A session does not end when the CLI process exits.
+3. Declare actual physical resources, not room labels. Acquire edit claims before
+   edits and release only your own claims. Path claims include their subtree.
    `wait-claim` is for manual claims (edit claims and Guard-mode key claims). It
    never substitutes for the runtime FIFO: do not use it to queue for a
    registered target's use, startup, or loaded-artifact rebuild/deploy. Use the
-   runtime FIFO in steps 4-6 for those operations.
-   If a manual claim is temporarily unavailable, use `wait-claim` with the same
-   resources instead of stopping and relying on someone to notify you; it atomically
-   acquires the claim when available. Bound the wait with `timeoutMs`, and after a
-   timeout preserve the task and retry when appropriate. It is not FIFO; coordinate
-   edit order explicitly when multiple waiting editors require a guaranteed order.
-   Store immutable workflow metadata with `record`; post participant/result notes
-   with `message`. Keep domain fields in their opaque payloads.
-4. For an offline candidate, define a versioned cohort, gather readiness, freeze,
-   run, then thaw. At a quiescent candidate boundary, any current member may
-   atomically acquire captaincy by defining `cohort` with the current room
-   generation. An existing candidate/turn or unfinished operation cannot be
-   transferred. If runtime resources overlap, **first** queue a candidate-bound
-   `request` and acquire its FIFO `prepare` turn without starting artifacts.
-   Then ready/freeze, build/deploy, optionally `supersede-target` the stopped
-   descriptor, activate that turn, and verify under its use. Release the use,
-   park, thaw, then `release-turn`. Keep the freeze through verification.
-   Readiness promises an edit pause; freeze suspends retained participant claims.
-   Late joiners wait for the next cohort; new edits invalidate readiness.
-5. For runtime use, register trusted pinned adapters and resolved descriptors,
-   `request`, then `activate` when first in FIFO. If the target is already
+   runtime FIFO in steps 4-6 for those operations. If a manual claim is
+   unavailable, `wait-claim` the same resources (bound it with `timeoutMs`; after a
+   timeout keep the task and retry) instead of stopping and relying on someone to
+   notify you. It is not FIFO: coordinate edit order explicitly when waiting editors
+   need a guaranteed order. Store immutable workflow metadata with `record`, notes
+   with `message`.
+4. Offline candidate: cohort, `ready`, `freeze`, `run`, `thaw`. If runtime resources
+   overlap, **first** queue a candidate-bound `request` and acquire its FIFO `prepare`
+   turn without starting artifacts. Then ready/freeze, build/deploy, `supersede-target`
+   the stopped descriptor if it changed, activate that turn, and verify under its use.
+   Release the use, park, thaw, then `release-turn`. Keep the freeze through
+   verification. Details: [candidate-turns.md](references/candidate-turns.md).
+5. For runtime use, register trusted pinned adapters and resolved descriptors
+   ([adapter-contract.md](references/adapter-contract.md)), `request`, then
+   `activate` when first in FIFO. Request only when ready to run and actively
+   polling; otherwise do not queue, or `cancel`: an idle request at the head of the
+   FIFO blocks every session behind it. On Queue or Busy, retry the same request or
+   `cancel` it; never invoke an adapter to bypass the queue. If the target is already
    running, use its exact descriptor (`id`, `fingerprint`, and generation);
    do not register a duplicate to bypass the queue. Never stop or displace
    another session's runtime to make room; request access, wait, or coordinate
@@ -84,40 +93,29 @@ to "it" or descriptor-only shorthand.
 6. Use `run` for heavy mutations with an explicit local script, SHA256, and complete
    atomic resource declaration. Runtime mutations require zero shared users.
    Release your uses/claims/turns and cancel your pending request before `leave`.
-   Runtime reservations belong to the target; any successful current participant
-   can park after users drain. The last participant's departure parks automatically.
    Retire rebuilt descriptors only through verified stopped `supersede-target`.
-   An incomplete stopped legacy descriptor may be widened only with
-   `confirm: "EXPAND_STOPPED"`, which is additive-only and same-ID.
-   A single `activate` or `park` makes every adapter call it needs (inventory of all
-   targets, Stop of the previous runtime, Start, re-inventory), and the core sets no
-   timeout, so it can last as long as those calls together. If your client
-   time-limits foreground commands, run these
-   calls in the background, keep the session until they return, and treat an
-   interrupted call as an unknown state to recover; never retry blindly.
-7. On uncertainty, stop. Read ownership and follow explicit recovery; never steal
-   by age, delete locks/state, kill by process name, or start another target after
-   an incomplete stop/start.
+   A single `activate` or `park` makes every adapter call it needs (inventory, Stop,
+   Start, re-inventory) with no core timeout. If your client time-limits foreground
+   commands, run these calls in the background, keep the session until they return,
+   and treat an interrupted call as Unknown to recover; never retry blindly.
+7. On uncertainty you are Blocked. Read ownership and follow explicit recovery; never
+   steal by age, delete locks/state, kill by process name, or start another target
+   after an incomplete stop/start.
 
-Read [room-protocol.md](references/room-protocol.md) for exact action schemas,
-examples, fairness and execution restrictions.
-Read [adapter-contract.md](references/adapter-contract.md) before integrating a
-domain adapter.
-Read [guard-mode.md](references/guard-mode.md) for Guard-mode keys, the
-per-machine registry and the `scripts/guard.py` hooks, which check both Guard
-claims and Turn uses before a matching command runs.
-Read [recovery.md](references/recovery.md) when ownership, inventory, boot identity,
-adapter pins, or state validation fails.
+References:
+[room-protocol.md](references/room-protocol.md) (action schemas, claims, FIFO
+scheduling, `run`), [candidate-turns.md](references/candidate-turns.md) (barriers,
+prepared turns), [adapter-contract.md](references/adapter-contract.md) (adapters,
+descriptor supersession and rebind), [guard-mode.md](references/guard-mode.md)
+(Guard keys, the per-machine registry, the `scripts/guard.py` hooks that check Guard
+claims and Turn uses), [recovery.md](references/recovery.md) (ownership, inventory,
+boot identity, adapter pins or state failures).
 
 ## Domain composition
 
-Load the domain skill appropriate to the task separately. Domain skills own
-resource policy, target descriptors, and their lifecycle adapters. Register an
-adapter from a trusted absolute path using the adapter contract; it does not
-need to live inside this skill. Verify capabilities against the installed tool;
-an in-flight source change is not an installed capability.
-
-The engine knows no product lifecycle commands or workflow policy. Profiles and
-consumers own descriptor resolution, candidate identity, declared effects and
-domain-specific evidence. This is cooperative coordination, **not** an OS security boundary,
-distributed scheduler, daemon, or automatic legacy-room migration.
+Load the domain skill separately: it owns resource policy, target descriptors and
+lifecycle adapters, and an adapter may live outside this skill. Verify capabilities
+against the installed tool: a missing one is Blocked, and an in-flight source change
+is not installed. The engine knows no product lifecycle commands or workflow policy.
+This is cooperative coordination, **not** an OS security boundary, distributed
+scheduler, daemon, or automatic legacy-room migration.
