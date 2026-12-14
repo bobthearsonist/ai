@@ -96,8 +96,10 @@ to "it" or descriptor-only shorthand.
    Retire rebuilt descriptors only through verified stopped `supersede-target`.
    A single `activate` or `park` makes every adapter call it needs (inventory, Stop,
    Start, re-inventory) with no core timeout. If your client time-limits foreground
-   commands, run these calls in the background, keep the session until they return,
-   and treat an interrupted call as Unknown to recover; never retry blindly.
+   commands, run these calls in the background and keep the session until they
+   return. An interrupted call leaves an operation, so the root is Faulted: the
+   owner session recovers it through [recovery.md](references/recovery.md); never
+   retry blindly.
 7. On uncertainty you are Blocked. Read ownership and follow explicit recovery; never
    steal by age, delete locks/state, kill by process name, or start another target
    after an incomplete stop/start.
@@ -116,6 +118,7 @@ boot identity, adapter pins or state failures).
 Load the domain skill separately: it owns resource policy, target descriptors and
 lifecycle adapters, and an adapter may live outside this skill. Verify capabilities
 against the installed tool: a missing one is Blocked, and an in-flight source change
-is not installed. The engine knows no product lifecycle commands or workflow policy.
-This is cooperative coordination, **not** an OS security boundary, distributed
-scheduler, daemon, or automatic legacy-room migration.
+is not installed. The engine knows no product lifecycle commands or workflow policy:
+profiles and consumers own descriptor resolution, candidate identity, declared effects
+and domain-specific evidence. This is cooperative coordination, **not** an OS
+security boundary, distributed scheduler, daemon, or automatic legacy-room migration.

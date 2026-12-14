@@ -13,9 +13,11 @@ Names cannot be overwritten, even by their registrant. The pin is checked on
 registration, descriptor registration and **every invocation**; a changed pin blocks
 and never silently replaces code. Deliver a changed adapter under a new name and path
 after the prior runtime is safely parked. The registry selects the path: no target or
-record can supply another command. A non-Python registration from an older release
-stays readable evidence but blocks lifecycle work; never rewrite its pins, descriptors
-or state, and reconcile its inventory explicitly.
+record can supply another command. Before an upgrade that changes adapter language or
+fingerprints, park every runtime with the old release and move all participating
+clients together. A non-Python registration from an older release stays readable
+evidence but blocks lifecycle work; never rewrite its pins, descriptors or state, and
+reconcile its inventory explicitly before using a new root.
 
 ## Invocation
 
@@ -89,8 +91,9 @@ coordinator appends it, truncated, to the fault message.
 - **Stop** identity-checks and stops only resources attributable to this target and
   attempt. Preserve persistent data, volumes, repositories and shared infrastructure.
   Never kill by name or use blanket cleanup.
-- State keeps identities that still need reconciliation, including when readiness or
-  content drifts, so established cleanup stays possible.
+- State keeps identities that still need reconciliation: a later Inspect must not
+  discard live partial-start identities, even when readiness or content drifts, so
+  established cleanup stays possible.
 - Unknown live ownership is not permission to stop it: report it in `blockers` until the
   user explicitly adopts or reconciles it.
 - Check capabilities read-only. An absent tool or capability is Blocked: never install,
