@@ -354,8 +354,9 @@ def root_path(registry: dict) -> Path:
 #   POSIX       $(...), `...`, <(...) and >(...) run unquoted, inside "..." and in a heredoc
 #               whose delimiter is unquoted; not inside '...' or $'...', after a backslash, or
 #               in a heredoc with a quoted delimiter (<<'EOF', <<"EOF", <<\EOF).
-#   PowerShell  $(...) and @(...) run unquoted, inside "..." and in @"..."@ here-strings; not
-#               inside '...' or @'...'@. A backtick is its escape character, never a substitution.
+#   PowerShell  $(...) runs unquoted, inside "..." and in @"..."@ here-strings; not inside '...'
+#               or @'...'@. @(...) runs unquoted only. A backtick is its escape character, never
+#               a substitution.
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh"})
 POWERSHELLS = frozenset({"pwsh", "powershell"})
 HEREDOC = re.compile(r"""<<-?[ \t]*(?:(?P<q>['"])(?P<quoted>[A-Za-z_][\w-]*)(?P=q)"""

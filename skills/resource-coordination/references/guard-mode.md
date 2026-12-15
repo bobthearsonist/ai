@@ -124,25 +124,33 @@ failing open with a message.
 
 Matching ignores case; use `(?-i:...)` inside a pattern for a case-sensitive
 part. Patterns scan a part in overlapping 8,000-character windows, so one match
-must fit in 4,000 characters (windows past a part's first stop after 2 seconds
-per call); write option lists so each token has a single parse, or a long
-command can backtrack.
+must fit in 4,000 characters (windows past a part's first stop 2 seconds after
+the call starts reading the command, so parse time counts); write option lists
+so each token has a single parse, or a long command can backtrack.
 
 How a shell command is read:
 
 - It is split on unquoted `;`, `&`, `|` and newlines (not inside `2>&1` or
   `&>`), and each part is judged alone, so `git commit ... && docker restart x`
   still triggers.
-- Line continuations are joined, `#` comments dropped, and leading `(`, `{` and
-  `!` removed. The contents of `$(...)` and backticks are judged as parts too,
+- Line continuations are joined and leading `(`, `{` and `!` removed. An
+  unquoted `#` at the start of a part or after a whitespace character skips the
+  rest of its line, so only `scope: command` rules see that text. The contents
+  of `$(...)` and backticks are judged as parts too,
   except where the shell would not run them: in single quotes, after a
   backslash, or in a heredoc with a quoted delimiter (`<<'EOF'`). A `PowerShell`
-  command follows PowerShell's rules: a backtick escapes, and `$(...)` and
-  `@(...)` run except in single-quoted strings and `@'...'@`.
+  command follows PowerShell's rules: a backtick escapes, `$(...)` runs except
+  in single-quoted strings and `@'...'@`, and `@(...)` runs only outside quotes.
+  A substitution nested more than 32 deep is read to its closing `)` without
+  further nesting and judged quote-blind: whole, as fragments split at `;`,
+  `&`, `|` and newlines, and through its innermost substitutions.
 - A heredoc body is folded into the line that opened it as one quoted argument,
-  so `ssh host <<EOF ... EOF` reads as `ssh host '<body>'`. Fed to a shell
-  (`bash <<EOF`, `cat <<EOF | sh`, `pwsh -Command - <<EOF`), its commands are
-  judged as parts instead.
+  so `ssh host <<EOF ... EOF` reads as `ssh host '<body>'`. Fed to a shell that
+  reads its script from stdin (`sh`, `bash`, `zsh`, `dash`, `ksh`, `ash`, `mksh`,
+  `pwsh` or `powershell`, also after `sudo`, `doas`, `env`, `exec`, `nice`,
+  `nohup`, `time` or `command`: `bash <<EOF`, `cat <<EOF | sh`,
+  `pwsh -Command - <<EOF`), its commands are judged as parts instead; any other
+  program's heredoc body stays data.
 - `cd` and `pushd` parts set the working directory for later parts (relative
   paths are resolved; a path with a variable makes it unknown), starting from
   the payload's working directory. `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME` and
