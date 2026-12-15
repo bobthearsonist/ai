@@ -156,8 +156,7 @@ with a pending runtime request cannot acquire claims.
 - Add `barrierGeneration` and `candidate` for your own frozen room, and `turnId`,
   `turnGeneration` for a prepared turn ([candidate-turns.md](candidate-turns.md)).
 
-Scripts run synchronously, wait for children, exit nonzero on failure, and never detach
-work, return credentials or launch a second runtime. A failed or interrupted script is
+The script rules in [SKILL.md](../SKILL.md) step 6 apply. A failed or interrupted script is
 not retried and keeps the operation and claims for explicit reconciliation: the engine
 cannot prove script effects quiescent, so recovery needs the user's
 `resourcesReconciled` attestation plus adapter inspection ([recovery.md](recovery.md)).
