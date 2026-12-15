@@ -19,8 +19,7 @@ use the same Python/JSON subprocess contract and define their own platform needs
 - **Unknown**: an adapter cannot prove what is running. Blocked until the user adopts
   or reconciles it.
 - **The user** is the human. Never assert what only the user can, such as
-  `resourcesReconciled`. To stop a process the coordinator does not own, ask the user
-  to stop it from their own terminal.
+  `resourcesReconciled`.
 
 ## Choose by the resource first
 
@@ -92,7 +91,9 @@ to "it" or descriptor-only shorthand.
    queueing runtime access. A prepared turn is the explicit versioned exception
    **after** FIFO acquisition, never permission to queue while frozen.
 6. Use `run` for heavy mutations with an explicit local script, SHA256, and complete
-   atomic resource declaration. Runtime mutations require zero shared users.
+   atomic resource declaration. Runtime mutations require zero shared users. The
+   script runs synchronously, waits for its children, exits nonzero on failure, and
+   never detaches work, returns credentials or launches a second runtime.
    Release your uses/claims/turns and cancel your pending request before `leave`.
    Retire rebuilt descriptors only through verified stopped `supersede-target`.
    A single `activate` or `park` makes every adapter call it needs (inventory, Stop,
