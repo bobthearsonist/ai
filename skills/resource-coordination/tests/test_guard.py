@@ -742,26 +742,48 @@ class GuardTest(unittest.TestCase):
 
     def test_redirections_are_not_target_names(self):
         guard = self.guard_module()
-        for text, names in [("stop-cluster my-cluster *> .stop.log", ["my-cluster"]),
-                            ("stop-cluster my-cluster *>> .stop.log", ["my-cluster"]),
-                            ("stop-cluster my-cluster *>&1", ["my-cluster"]),
-                            ("stop-cluster my-cluster 2>&1", ["my-cluster"]),
+        for text, names in [("stop-cluster my-cluster 2>&1", ["my-cluster"]),
                             ("stop-cluster my-cluster 3>> err.log", ["my-cluster"]),
                             ("stop-cluster my-cluster &> all.log", ["my-cluster"]),
                             ("stop-cluster my-cluster > out.log < in.txt", ["my-cluster"]),
                             ("stop-cluster my-cluster>/dev/null", ["my-cluster"]),
                             ("stop-cluster 2 > out.log", ["2"]), ("stop-cluster *", ["*"])]:
             self.assertEqual(guard.positional_names(r"\bstop-cluster\b", text), names, text)
+        for text in ("stop-cluster my-cluster *> .stop.log", "stop-cluster my-cluster *>> .stop.log",
+                     "stop-cluster my-cluster *>&1", "stop-cluster my-cluster *>log"):
+            self.assertEqual(guard.positional_names(r"\bstop-cluster\b", text, True), ["my-cluster"], text)
+            self.assertEqual(guard.positional_names(r"\bstop-cluster\b", text), ["my-cluster", "*"],
+                             f"{text}: a POSIX shell reads * as a glob")
         self.register_k3d_target()
         self.add_resource({"key": "k3d:args", "rules": [
             {"id": "k3d-stop-args", "mode": "deny", "all": [r"\bk3dx\s+cluster\s+stop\b"],
              "registered": {"provider": "k3d", "fields": ["config.k3d.name"], "args_after": r"\bstop\b",
                             "default": "spine", "otherwise": "allow"}}]})
         self.assertIsNone(self.hook("k3dx cluster stop scratch *> .stop.log", tool="PowerShell"))
+        self.assertIsNone(self.hook("k3dx cluster stop scratch *> log", tool="powershell"))
         self.assertIsNone(self.hook("k3dx cluster stop scratch 2>&1"))
         self.assertIn("do not run this yourself", self.denied("k3dx cluster stop 2>&1"), "no name: the default")
         self.assertIn("do not run this yourself",
                       self.denied("k3dx cluster stop spine *> .stop.log", tool="PowerShell"))
+        for command in ("k3dx cluster stop scratch *>log", "k3dx cluster stop scratch *> log"):
+            self.assertIn("do not run this yourself", self.denied(command), f"{command}: Bash globs the *")
+
+    def test_deep_substitutions_do_not_hide_later_commands(self):
+        self.add_deploy_rule()
+        gateway = "docker restart gateway"
+        # A quoted paren at the deepest level must not end that level early.
+        for case, (levels, inner) in enumerate([(32, "x"), (33, "x"), (33, '")"'), (33, "'('")]):
+            deep = "$(echo " * levels + inner + ")" * levels
+            for tool in ("Bash", "PowerShell"):
+                for index, command in enumerate([f"echo {deep} ; deploy-app",
+                                                 f'git commit -m "{deep}" ; {gateway}',
+                                                 f'ssh h "{deep}" ; {gateway}',
+                                                 f"echo {deep}\ndeploy-app"]):
+                    self.assertIsNotNone(self.denied(command, tool=tool, session=f"{tool}-{case}-{index}"),
+                                         f"{tool}, {levels} levels around {inner}: {command}")
+        guard = self.guard_module()
+        parts = guard.split_command("echo " + "$(echo " * 40 + "x; deploy-app" + ")" * 40)
+        self.assertIn("deploy-app", parts, "past the limit, still split into fragments")
 
 
 if __name__ == "__main__":

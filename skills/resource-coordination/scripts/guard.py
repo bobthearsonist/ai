@@ -389,7 +389,13 @@ class CommandReader:
         substitutions it contains, and the index after the closer."""
         text, n = self.text, len(self.text)
         if self.level > MAX_NESTING:
-            return [text[i:], *self.blind(text[i:])], n
+            # Too deep to read exactly: end at the closer without recursing, so the enclosing
+            # levels resume in step, and judge that stretch quote-blind as one part plus its
+            # fragments and its innermost substitutions.
+            j = self.closing_paren(i) if closer else n
+            chunk = text[i:j]
+            parts = [chunk, *re.split(r"[;&|\n]", chunk), *self.blind(chunk)]
+            return parts, (j + 1 if closer and j < n else j)
         out, line, heredocs, current, inner, depth = [], [], [], [], [], 0
 
         def flush():
@@ -508,6 +514,55 @@ class CommandReader:
             j += 2 if text[j] == "\\" else 1
         return self.nested(UNESCAPE.sub(r"\1", text[i + 1:j])).parts(), min(j + 1, len(text))
 
+    def closing_paren(self, i: int) -> int:
+        """The index of the `)` that ends the substitution whose text starts at i, or the end of
+        the text when nothing does. Quotes, escapes, backticks, comments and nested substitutions
+        are followed with an explicit stack instead of recursion, so any depth is safe; heredoc
+        bodies are not recognised."""
+        text, n = self.text, len(self.text)
+        stack: list[int | None] = [0]  # per open substitution its bare-paren depth; None is "..."
+        while i < n:
+            char, after = text[i], text[i + 1:i + 2]
+            if char == self.escape:
+                i += 1
+            elif char == "`" and not self.powershell:
+                i += 1
+                while i < n and text[i] != "`":
+                    i += 2 if text[i] == "\\" else 1
+            elif stack[-1] is None:  # inside "...": only its end or a $( counts
+                if char == '"':
+                    stack.pop()
+                elif char == "$" and after == "(":
+                    stack.append(0)
+                    i += 1
+            elif char in self.openers and after == "(":
+                stack.append(0)
+                i += 1
+            elif char == '"':
+                stack.append(None)
+            elif char == "'":
+                if not self.powershell and text[i - 1:i] == "$":  # $'...' takes escapes
+                    i += 1
+                    while i < n and text[i] != "'":
+                        i += 2 if text[i] == "\\" else 1
+                else:
+                    close = text.find("'", i + 1)
+                    i = n if close < 0 else close
+            elif char == "#" and text[i - 1:i] in ("", "(", ";", "&", "|", " ", "\t", "\n"):
+                close = text.find("\n", i)
+                i = n if close < 0 else close
+            elif char == "(":
+                stack[-1] += 1
+            elif char == ")":
+                if stack[-1]:
+                    stack[-1] -= 1
+                else:
+                    stack.pop()
+                    if not stack:
+                        return i
+            i += 1
+        return n
+
     def blind(self, text: str) -> list[str]:
         found = []
         for match in SUBSTITUTION.finditer(text):
@@ -577,10 +632,10 @@ PWSH_VALUED = ("executionpolicy", "windowstyle", "inputformat", "outputformat", 
                "configurationname", "settingsfile", "custompipename", "version")
 
 
-def shell_words(text: str) -> list[str] | None:
+def shell_words(text: str, powershell: bool = False) -> list[str] | None:
     """The words of one command part with quotes removed. Redirections and their targets are
-    dropped, so `>`, `>>`, `<`, `&>`, `2>&1`, `3>>` and PowerShell's `*>` never read as
-    arguments. None when a quote never closes."""
+    dropped, so `>`, `>>`, `<`, `&>`, `2>&1`, `3>>` and, in PowerShell, `*>` never read as
+    arguments; in a POSIX shell the `*` of `*>` is a glob word. None when a quote never closes."""
     words, word, start, skip, i, n = [], [], None, False, 0, len(text)
 
     def end_word():
@@ -602,7 +657,7 @@ def shell_words(text: str) -> list[str] | None:
             continue
         if redirection:
             prefix = text[start:i] if start is not None else ""
-            if prefix.isdigit() or prefix == "*":  # the stream it redirects: 2> or *>
+            if prefix.isdigit() or (powershell and prefix == "*"):  # the stream it redirects: 2> or *>
                 word.clear()
                 start = None
             else:
@@ -1125,10 +1180,11 @@ def field_values(target: dict, path: str) -> set[str]:
     return {str(v).casefold() for v in values if isinstance(v, (str, int))}
 
 
-def registered_status(rule: Rule, text: str, state: dict) -> str | None:
+def registered_status(rule: Rule, text: str, state: dict, powershell: bool = False) -> str | None:
     """`registered` when the command names a target the ledger registers, `unregistered` when it
     names one it does not, None when the rule has no such condition. A name the command does not
-    spell literally counts as registered whenever a target of that kind exists."""
+    spell literally counts as registered whenever a target of that kind exists. `powershell`
+    reads `args_after` words with PowerShell's redirections, where `*>` redirects every stream."""
     condition = rule.registered
     if not condition:
         return None
@@ -1140,7 +1196,7 @@ def registered_status(rule: Rule, text: str, state: dict) -> str | None:
     if condition.get("opaque") and search(condition["opaque"], text):
         return "registered" if targets or condition.get("opaque_always") else "unregistered"
     if condition.get("args_after"):
-        names = positional_names(condition["args_after"], text)
+        names = positional_names(condition["args_after"], text, powershell)
         if names is None:  # could not parse: treat as a name the command hides
             return "registered" if targets or condition.get("opaque_always") else "unregistered"
         names = names or ([condition["default"]] if condition.get("default") else [])
@@ -1170,13 +1226,13 @@ def unquote(word: str) -> str:
     return parts[0] if len(parts) == 1 else word
 
 
-def positional_names(after: str, text: str) -> list[str] | None:
+def positional_names(after: str, text: str, powershell: bool = False) -> list[str] | None:
     """Every positional word after the `after` match, parsed like a shell: quotes removed,
     flags and redirections (with their targets) skipped. None when the text does not parse."""
     match = re.search(after, text, FLAGS)
     if not match:
         return []
-    words = shell_words(text[match.end():])
+    words = shell_words(text[match.end():], powershell)
     return None if words is None else [word for word in words if not word.startswith("-")]
 
 
@@ -1253,11 +1309,12 @@ def evaluate(registry: dict, payload: dict, shadow: bool = False) -> tuple[dict 
     for rule, text in matches:
         grouped.setdefault(rule.id, [rule, []])[1].append(text)
     unmet, asks = [], []
+    powershell = event["tool_name"].casefold() in POWERSHELLS
     for rule, texts in grouped.values():
         if rule.requires_ledger and flags.get("missing"):
             continue
         # A rule tied to registered targets applies when any part names one.
-        statuses = {registered_status(rule, text, state) for text in texts}
+        statuses = {registered_status(rule, text, state, powershell) for text in texts}
         status = "registered" if "registered" in statuses else statuses.pop() if len(statuses) == 1 else None
         if status == "unregistered":
             otherwise = rule.registered.get("otherwise", "ask")
