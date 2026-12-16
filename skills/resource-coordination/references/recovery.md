@@ -127,9 +127,3 @@ delete-owner action; only stopped `supersede-target` replaces a generation.
 
 Only cooperating clients on the same root are covered; registration does not discover
 every process on the host, and a PID alone never establishes identity.
-
-Never migrate a live legacy room automatically. Quiesce all legacy participants and
-their runtime resources, get the user's explicit approval, select the shared root,
-register and inspect complete descriptors, and start new memberships. Keep the old state
-as evidence until the user approves cleanup, and never mix legacy and coordinator
-writers while claiming exclusivity.
