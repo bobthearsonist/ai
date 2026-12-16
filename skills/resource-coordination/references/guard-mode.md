@@ -213,26 +213,12 @@ Hook behavior:
   client is decided by the payload shape, never the environment. A Copilot
   subagent's runtime use is recorded under its own session ID, which never
   matches, so under Copilot `holder` and `route` rules allow one retry. Guard
-  claims stay strict: the printed `join` pins the session ID.
-- **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
-  root) and does not run its hooks. Register them as a user-level Copilot hook
-  instead, `~/.copilot/hooks/resource-coordination.json`, with the same
-  `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
-  `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
-  Use plain tool names in the matcher (`Bash|PowerShell|Edit|Write|...`): Copilot
-  compares those with its own and the Claude names, but treats any other matcher
-  as a case-sensitive regex against its own lowercase names. Copilot sends
-  Claude-style payloads to these hooks, so the log records the client as `other`.
+  claims stay strict: the printed `join` pins the session ID. A Copilot hook
+  registered at user level sends Claude-style payloads, which the log records as
+  client `other`.
 
-The `resource-coordination` plugin is rooted at this skill's folder
-(`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`). A
-plugin with `SKILL.md` at its root also loads that skill, so the plugin
-delivers the skill, the hooks and the script together, at one version. A machine
-that also syncs the skill folder should mark it as plugin-delivered (for this
-toolkit, `plugins.resource-coordination.delivers: resource-coordination` in
-`local.yaml`), or the skill is listed twice. The manifest has no `version`, so
-each commit is a new version and `plugin update` picks it up. The launcher runs
-under `sh`; on Windows that needs Git Bash, as Claude Code itself does.
+Plugin delivery and Copilot CLI hook registration are in
+[Plugins](../../../docs/plugins.md#resource-coordination-guard-hooks).
 
 Without a registry the hooks do nothing. Decisions are logged as JSON lines to
 `~/.local/state/resource-coordination/guard.log` (registry `log` overrides it),
