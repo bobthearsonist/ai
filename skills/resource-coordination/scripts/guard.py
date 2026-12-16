@@ -717,8 +717,9 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
                          "then claim everything above in one call.")
         if any(r.resource.get("ambient") for r in claim_rules):
             lines.append("Every session depends on this without holding a claim: before the change, send the "
-                         "other sessions a heads-up through your client's session messaging (in Claude Code, "
-                         "ListAgents then SendMessage) and wait for 'ready' or 'hold'; send an all-clear after.")
+                         "other sessions a heads-up through your client's session messaging and wait for "
+                         "'ready' or 'hold'; send an all-clear after. Where the client has no session "
+                         "messaging, tell the user instead.")
     for rule in turn_rules:
         if rule.rule.get("reason"):
             lines += ["", f"`{rule.id}`: {rule.rule['reason']}"]

@@ -42,10 +42,10 @@ Every session depends on some resources (an MCP gateway, the container VM, the
 network) without holding a shared claim, so the ledger cannot show who relies on
 them. The registry marks these `ambient`. Before changing one, take the
 exclusive claim, then send the other sessions a heads-up through your client's
-session messaging (in Claude Code, `ListAgents` then `SendMessage`) and wait for
-"ready" or "hold". Send an all-clear afterwards. Where the client has no session
-messaging, tell the user instead. Get the user's OK when the blast radius
-reaches people (household network, remote users, home automation).
+session messaging and wait for "ready" or "hold". Send an all-clear afterwards.
+Where the client has no session messaging, tell the user instead. Get the user's
+OK when the blast radius reaches people (household network, remote users, home
+automation).
 
 ## Registry
 
