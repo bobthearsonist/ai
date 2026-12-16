@@ -252,28 +252,9 @@ and status needs no rule.
 ## Combining with another guard
 
 Two guards on the same command give two sets of instructions, so each machine
-has one enforcing guard per resource. To replace a domain plugin's own guard
-with this one:
-
-1. Express the plugin's rules as a registry fragment that the plugin ships, and
-   list it under `include` in the machine's registry.
-2. Replay a corpus of real commands through both guards offline (registered,
-   unregistered, opaque, chained, Copilot and unreadable cases) and fix the
-   fragment until they agree; keep the corpus as a test in the plugin's repo.
-3. Run this guard in shadow mode next to the old one, comparing decisions:
-   `"shadow": {"compare": ["node", "<path to the old guard>"]}`. The old guard
-   keeps enforcing; this one logs both decisions, the cwd, tool, client and both
-   reasons. The reference runs alongside the evaluation with a 5 second budget,
-   and a crash, bad output or a non-zero exit is logged as an error, never as an
-   allow; exit code 2 and `"decision": "block"` count as denies. A reference that
-   runs too long is killed with its whole process group.
-4. Read `guard.py report` and switch over only when every rule has enough
-   samples (`--min-samples`, default 20), no disagreement is unexplained over a
-   week, both clients you use appear, and the `ask` and unreadable paths have
-   been exercised.
-5. Switch over in order: install this plugin and confirm it runs, turn shadow
-   mode off, then remove the old guard's hook in its own plugin release. To roll
-   back, turn shadow mode back on and restore the old hook.
+has one enforcing guard per resource. To replace another guard with this one,
+run this guard in `shadow` mode beside it first; the cutover steps are in
+[work-machine-cutover.md](../../../plans/work-machine-cutover.md).
 
 ## After a reboot or a crash
 
