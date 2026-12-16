@@ -88,7 +88,7 @@ if [ -z "$SRC_BIN" ]; then
         cat "$T/install.log"
     fi
     _missing=""
-    for _f in graphify-hook-lib.sh graphify-workspace-hook.sh graphify-post-merge-hook.sh               graphify-post-rewrite-hook.sh graphify-worktree-list.py graphify-workspace-rebuild.py; do
+    for _f in graphify-hook-lib.sh graphify-workspace-hook.sh graphify-post-merge-hook.sh               graphify-post-rewrite-hook.sh graphify-worktree-list.py graphify-workspace-rebuild.py graphify-job.py; do
         cmp -s "$HERE/../bin/$_f" "$SRC_BIN/$_f" || _missing="$_missing $_f"
     done
     for _e in graphify-hook-dispatch.source post-checkout post-commit post-merge post-rewrite pre-commit; do
@@ -464,6 +464,8 @@ def _rebuild_code(watch_path, *, changed_paths=None, incremental=False,
     fail = os.environ.get("GRAPHIFY_TEST_FAIL", "")
     if fail == "raise":
         raise RuntimeError("stub rebuild failed")
+    if fail == "memory":
+        bytearray(512 * 1024 * 1024)
     return fail != "false"
 EOF
     # A python that imports the stub graphify and notes when the list
@@ -607,13 +609,54 @@ REBUILD full" ""
         unset GRAPHIFY_REBUILD_MODE
         expect "GRAPHIFY_REBUILD_MODE=full runs a full rebuild through the same path$2" "REGEN rc=0
 REBUILD full"
+
+        export GRAPHIFY_PAUSE_FILE="$T/paused"
+        : > "$GRAPHIFY_PAUSE_FILE"
+        rm -f "$WS/graphify-out/.pending_changes"
+        (. "$GRAPHIFY_HOOK_LIB" && graphify_launch_rebuild "beta/src/P.cs" "$(graphify_resolve_scan_root)")
+        sleep 2
+        expect "a pause file stops the launch$2" ""
+        if grep -q "P.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null; then
+            ok "a paused launch queues its change set$2"
+        else
+            bad "a paused launch queues its change set$2"
+        fi
+        rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
+
+        # Only a Job Object can make the stub fail at the cap.
+        case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            export GRAPHIFY_JOB_MEMORY_MB=128 GRAPHIFY_TEST_FAIL=memory
+            launch_and_wait "REGEN rc=0
+REBUILD paths beta/src/Q.cs" "beta/src/Q.cs"
+            unset GRAPHIFY_JOB_MEMORY_MB GRAPHIFY_TEST_FAIL
+            take_record > /dev/null
+            if [ -f "$GRAPHIFY_PAUSE_FILE" ]; then
+                ok "a rebuild that fails at the memory cap pauses rebuilds$2"
+            else
+                bad "a rebuild that fails at the memory cap pauses rebuilds$2"
+            fi
+            rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes" \
+                "$WS/graphify-out/.pending_incremental" "$MARKER"
+            ;;
+        esac
+        unset GRAPHIFY_PAUSE_FILE
     }
+
+    # The hard CPU cap plus below-normal priority can starve these timed waits
+    # on a busy machine; test_graphify_job.py covers the caps themselves.
+    export GRAPHIFY_JOB_CPU_PERCENT=0
 
     part2 "$T/ws2" ""
     if grep -q "graphify-workspace" "$HOME/.cache/graphify-workspace-rebuild.log" 2>/dev/null; then
         ok "rebuild output went to the scratch log"
     else
         bad "rebuild output went to the scratch log"
+    fi
+    if grep -q "\[graphify-job\]" "$HOME/.cache/graphify-workspace-rebuild.log" 2>/dev/null; then
+        ok "rebuilds ran through graphify-job.py"
+    else
+        bad "rebuilds ran through graphify-job.py"
     fi
 
     # Some callers (agent shells among them) switch off MSYS's own conversion
