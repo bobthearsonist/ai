@@ -132,7 +132,8 @@ class GuardTest(unittest.TestCase):
     def test_unclaimed_change_is_denied_and_retry_is_per_command(self):
         reason = self.denied("docker restart gateway")
         self.assertIn("docker:gateway", reason)
-        self.assertIn("SendMessage", reason)
+        self.assertIn("session messaging", reason)
+        self.assertNotIn("SendMessage", reason)
         self.assertIn('"clientSession": "s-1"', reason)
         self.assertIsNone(self.denied("docker restart gateway"), "an identical retry passes once")
         self.assertIsNotNone(self.denied("docker restart gateway"), "the retry is used up")
