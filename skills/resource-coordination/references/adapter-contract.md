@@ -15,9 +15,9 @@ and never silently replaces code. Deliver a changed adapter under a new name and
 after the prior runtime is safely parked. The registry selects the path: no target or
 record can supply another command. Before an upgrade that changes adapter language or
 fingerprints, park every runtime with the old release and move all participating
-clients together. A non-Python registration from an older release stays readable
-evidence but blocks lifecycle work; never rewrite its pins, descriptors or state, and
-reconcile its inventory explicitly before using a new root.
+clients together. A non-Python registration stays readable evidence but blocks
+lifecycle work; never rewrite its pins, descriptors or state, and reconcile its
+inventory explicitly before using a new root.
 
 ## Invocation
 
@@ -60,9 +60,8 @@ drops it when that recover completes, faults or is later reconciled; a stopped r
 recorded like Inspect. Once adopted, later Inspect and Stop calls receive that state, so
 Inspect must recognise the scope from it and Stop must act on exactly that scope. An
 adapter that rejects InspectAdopt as an unimplemented action faults the recover and
-grants no ownership, with no fallback to plain Inspect; an older adapter that answers
-every action as Inspect keeps the previous behaviour, adoption trusting its plain
-Inspect result.
+grants no ownership, with no fallback to plain Inspect. An adapter that answers every
+action as Inspect has its plain Inspect result trusted for adoption.
 
 The result is one JSON object, with nothing else on standard output:
 
