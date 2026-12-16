@@ -638,6 +638,20 @@ REBUILD paths beta/src/Q.cs" "beta/src/Q.cs"
             fi
             rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes" \
                 "$WS/graphify-out/.pending_incremental" "$MARKER"
+
+            if command -v yq >/dev/null 2>&1; then
+                mkdir -p "$HOME/ai"
+                printf 'graphify:\n  job_memory_mb: 4321\n' > "$HOME/ai/local.yaml"
+                launch_and_wait "REGEN rc=0
+REBUILD paths beta/src/R.cs" "beta/src/R.cs"
+                take_record > /dev/null
+                if grep -q "caps: memory 4321 MB" "$HOME/.cache/graphify-workspace-rebuild.log"; then
+                    ok "the memory cap falls back to graphify.job_memory_mb in local.yaml$2"
+                else
+                    bad "the memory cap falls back to graphify.job_memory_mb in local.yaml$2"
+                fi
+                rm -f "$HOME/ai/local.yaml"
+            fi
             ;;
         esac
         unset GRAPHIFY_PAUSE_FILE
