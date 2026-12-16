@@ -392,6 +392,43 @@ Large change lists are appended to `.pending_changes` and requested as an
 incremental pass when they exceed `GRAPHIFY_CHANGED_MAX_BYTES` (256 KiB). This
 avoids passing an environment block too large for a detached process.
 
+## Resource limits and pausing
+
+A hook rebuild runs inside `graphify-job.py`, a Windows Job Object that holds
+every process of the rebuild:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `GRAPHIFY_JOB_MEMORY_MB` | `12288` | Cap on the job's committed memory. An allocation past it fails, so the rebuild exits with `MemoryError` instead of paging the machine; `0` removes the cap. |
+| `GRAPHIFY_JOB_CPU_PERCENT` | `25` | Hard cap on the job's share of all logical processors; `0` removes it. |
+| `GRAPHIFY_MAX_WORKERS` | `2` | Parallel extraction processes (Graphify's own default is one per CPU). |
+
+The job also runs at below-normal priority and is killed with the wrapper, so
+ending the `graphify-job.py` process ends the rebuild. The log records the caps
+and the job's peak memory for each run. The peak can read above the memory cap
+when an allocation was refused; `(hit the cap)` marks those runs. Graphify's
+own `GRAPHIFY_REBUILD_MEMORY_LIMIT_MB` uses POSIX rlimits and has no effect on
+Windows. Outside Windows the wrapper runs the rebuild without caps.
+
+The hooks inherit their environment from whatever runs git, so set these as
+user environment variables (for example `setx GRAPHIFY_JOB_MEMORY_MB 16384`)
+for them to apply everywhere.
+
+To stop rebuilds without losing changes, create the pause file:
+
+```bash
+touch ~/.cache/graphify-paused     # or the path in GRAPHIFY_PAUSE_FILE
+```
+
+While it exists, each launch only appends its changed paths to
+`.pending_changes`. Remove it and the next locked rebuild drains the queue; to
+catch up at once, run the manual incremental rebuild above.
+
+A rebuild that fails at the memory cap creates the pause file itself
+(`graphify-job.py` exits 75 for that case): every retry would grow to the cap
+and fail again. The file says so; raise `GRAPHIFY_JOB_MEMORY_MB`, then delete
+it.
+
 ## Worktree selection
 
 Canonical repositories remain on their default branches while active branch
