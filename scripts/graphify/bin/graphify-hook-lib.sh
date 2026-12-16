@@ -74,6 +74,16 @@ graphify_resolve_scan_root() {
     graphify_bash_path "$_sr"
 }
 
+# graphify_local_setting <key>
+#   Echoes .graphify.<key> from ~/ai/local.yaml; fails when yq, the file or
+#   the key is missing.
+graphify_local_setting() {
+    command -v yq >/dev/null 2>&1 && [ -f "$HOME/ai/local.yaml" ] || return 1
+    _gls=$(yq ".graphify.$1" "$HOME/ai/local.yaml" 2>/dev/null | tr -d '\r') || return 1
+    [ -n "$_gls" ] && [ "$_gls" != "null" ] || return 1
+    echo "$_gls"
+}
+
 # --- which workspace directory does this checkout feed? ---------------------
 # graphify_reincluded <ignore-file> <name>
 #   True when the ignore file holds the top-level re-include "!<name>/"
@@ -765,6 +775,10 @@ graphify_queue_pending() {
 #      GRAPHIFY_MAX_WORKERS   (default 2) parallel extraction processes.
 #      GRAPHIFY_JOB_MEMORY_MB, GRAPHIFY_JOB_CPU_PERCENT  caps for the rebuild,
 #                             applied by graphify-job.py (see that file).
+#      When unset, these three fall back to graphify.max_workers,
+#      graphify.job_memory_mb and graphify.job_cpu_percent in ~/ai/local.yaml:
+#      hooks inherit their environment from whatever runs git, so a value
+#      meant for every hook belongs in the file.
 graphify_launch_rebuild() {
     _changed="$1"
     _ws="$2"
@@ -837,6 +851,9 @@ graphify_launch_rebuild() {
     # GRAPHIFY_REBUILD_MEMORY_LIMIT_MB relies on rlimits, which Windows lacks.
     _jobpy="$_bin/graphify-job.py"
     if [ -r "$_jobpy" ]; then _jobpy=$(graphify_native_path "$_jobpy"); else _jobpy=""; fi
+    _jmem="${GRAPHIFY_JOB_MEMORY_MB:-$(graphify_local_setting job_memory_mb)}"
+    _jcpu="${GRAPHIFY_JOB_CPU_PERCENT:-$(graphify_local_setting job_cpu_percent)}"
+    _jwrk="${GRAPHIFY_MAX_WORKERS:-$(graphify_local_setting max_workers)}"
 
     # The workspace and both scripts reach the Windows Python as arguments or
     # environment values, so they are passed in native form. The shell side
@@ -854,7 +871,9 @@ graphify_launch_rebuild() {
     GRAPHIFY_REBUILD_PY="$(graphify_native_path "$_bin/graphify-workspace-rebuild.py")" \
     GRAPHIFY_JOB_PY="$_jobpy" \
     GRAPHIFY_PAUSE_PATH="$_pause" \
-    GRAPHIFY_MAX_WORKERS="${GRAPHIFY_MAX_WORKERS:-2}" \
+    GRAPHIFY_JOB_MEMORY_MB="$_jmem" \
+    GRAPHIFY_JOB_CPU_PERCENT="$_jcpu" \
+    GRAPHIFY_MAX_WORKERS="${_jwrk:-2}" \
     nohup sh -c '
         # Regenerate the managed worktree list before every rebuild. git has
         # no hook for `git worktree remove`, so this is also where deleted

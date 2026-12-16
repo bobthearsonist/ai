@@ -410,9 +410,17 @@ when an allocation was refused; `(hit the cap)` marks those runs. Graphify's
 own `GRAPHIFY_REBUILD_MEMORY_LIMIT_MB` uses POSIX rlimits and has no effect on
 Windows. Outside Windows the wrapper runs the rebuild without caps.
 
-The hooks inherit their environment from whatever runs git, so set these as
-user environment variables (for example `setx GRAPHIFY_JOB_MEMORY_MB 16384`)
-for them to apply everywhere.
+The hooks inherit their environment from whatever runs git, so a value set in
+one shell reaches only the hooks that shell starts. For a machine-wide value,
+put it in `~/ai/local.yaml`, which the launcher reads (through `yq`) whenever
+the variable is unset:
+
+```yaml
+graphify:
+  job_memory_mb: 24576
+  job_cpu_percent: 25
+  max_workers: 2
+```
 
 To stop rebuilds without losing changes, create the pause file:
 
