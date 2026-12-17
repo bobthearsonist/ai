@@ -431,6 +431,41 @@ python ~/.local/bin/graphify-worktree-list.py --explain
 rules in your local template and pass that template to the installer; do not
 hand-edit the managed entries.
 
+### Worktree scope
+
+By default each listed worktree is re-included whole, so a worktree of a large
+repository duplicates nearly all of its canonical. Set
+`graphify.worktree_scope: changed` in `~/ai/local.yaml`, or pass
+`--scope changed`, to re-include only what the worktree's branch changed:
+
+- the changed files run from the merge-base with `origin/HEAD` (else the
+  canonical clone's HEAD) to the working tree, plus untracked files;
+- each maps to the nearest folder below the worktree root that holds a
+  `*.csproj`, `*.sln`, `package.json`, `pyproject.toml` or `go.mod`, else to
+  its top-level folder, or to itself when it sits at the root;
+- files that the hand-written `**/name` rules exclude anyway are left out;
+- the whole worktree is used instead when nothing indexable changed, when a
+  root project file or `Directory.Build.props`/`.targets` changed, when more
+  than 50 entries remain, or when git cannot produce the diff.
+
+graphify, like git, cannot re-include a path below an excluded folder, so a
+bare `!repo-feature/src/app/` brings nothing back. The block keeps the
+worktree's own re-include and opens each level in turn:
+
+```gitignore
+!repo-feature/
+/repo-feature/*
+!/repo-feature/src/
+/repo-feature/src/*
+!/repo-feature/src/app/
+```
+
+Keeping `!repo-feature/` also keeps the hooks treating the worktree as indexed.
+A scope change rewrites the block, so it triggers the same incremental pass as
+a list change: newly included folders are extracted and dropped ones evicted.
+Everything outside the scope resolves to the canonical clone's copy, which is
+only as current as that clone's last pull.
+
 ## After a Graphify upgrade
 
 Graphify has no public rebuild API. The rebuild driver calls
