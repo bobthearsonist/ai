@@ -900,6 +900,16 @@ graphify_launch_rebuild() {
         # memory cap; every retry would grow to the cap and fail again, so
         # rebuilds pause until someone raises the cap.
         _run_python() {
+            # A pause can start while this launch waits for the lock, for
+            # example when the holder fails at the memory cap. Queue the
+            # change set instead of growing to the cap again.
+            if [ -n "$GRAPHIFY_PAUSE_PATH" ] && [ -e "$GRAPHIFY_PAUSE_PATH" ]; then
+                if [ -n "$GRAPHIFY_CHANGED" ]; then
+                    graphify_queue_pending "$GRAPHIFY_WORKSPACE_PATH" "$GRAPHIFY_CHANGED" > /dev/null
+                fi
+                echo "[graphify-workspace] paused while waiting for the lock; queued the change set"
+                return 0
+            fi
             if [ -z "$GRAPHIFY_JOB_PY" ]; then
                 "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_REBUILD_PY"
                 return

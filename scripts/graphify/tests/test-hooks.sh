@@ -290,6 +290,20 @@ echo more >> "$LEGACY_REPO/README.md"
 g -C "$LEGACY_REPO" commit -q -am "touch"
 expect "the dispatcher skips an old copied graphify workspace hook" ""
 
+# A hook that also runs the user's own commands keeps running.
+cat > "$LEGACY_REPO/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+echo USER_PRE_COMMIT >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-start
+echo OLD_GRAPHIFY_HOOK >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-end
+EOF
+: > "$REC"
+echo again >> "$LEGACY_REPO/README.md"
+g -C "$LEGACY_REPO" commit -q -am "touch again"
+expect "the dispatcher still runs a hook that mixes in the user's own commands" "USER_PRE_COMMIT
+OLD_GRAPHIFY_HOOK"
+
 WS=$T/ws1
 export GRAPHIFY_SCAN_ROOT_OVERRIDE="$WS"
 mkdir -p "$WS/graphify-out"
@@ -487,7 +501,11 @@ EOF
 #!/bin/sh
 PYTHONPATH="$T/fakepy" $REAL_PY "\$@"
 rc=\$?
-case "\$*" in *graphify-worktree-list.py*) echo "REGEN rc=\$rc" >> "\$GRAPHIFY_TEST_RECORD" ;; esac
+case "\$*" in *graphify-worktree-list.py*)
+    echo "REGEN rc=\$rc" >> "\$GRAPHIFY_TEST_RECORD"
+    # Lets a test start a pause after the launch check, before the lock.
+    [ -z "\${GRAPHIFY_TEST_PAUSE_AT_REGEN:-}" ] || : > "\$GRAPHIFY_TEST_PAUSE_AT_REGEN" ;;
+esac
 exit \$rc
 EOF
     chmod +x "$T/fakepython"
@@ -633,6 +651,25 @@ REBUILD full"
             ok "a paused launch queues its change set$2"
         else
             bad "a paused launch queues its change set$2"
+        fi
+        rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
+
+        # A pause that starts after the launch check (here, during the list
+        # refresh) still stops the rebuild once the lock is held.
+        export GRAPHIFY_TEST_PAUSE_AT_REGEN="$GRAPHIFY_PAUSE_FILE"
+        launch_and_wait "REGEN rc=0" "beta/src/W.cs"
+        unset GRAPHIFY_TEST_PAUSE_AT_REGEN
+        expect "a pause that starts while a launch waits stops its rebuild$2" "REGEN rc=0"
+        # The record matches as soon as the list refresh is done, which can be
+        # before the detached shell takes the lock and queues the paths.
+        _i=0
+        while ! grep -q "W.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null && [ "$_i" -lt 60 ]; do
+            sleep 0.5; _i=$((_i + 1))
+        done
+        if grep -q "W.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null; then
+            ok "that launch queues its change set instead$2"
+        else
+            bad "that launch queues its change set instead$2"
         fi
         rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
 

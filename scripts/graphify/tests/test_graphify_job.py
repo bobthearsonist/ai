@@ -16,6 +16,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "graphify-job.py"
 CAP_EXIT = 75
+TIMEOUT_EXIT = 124
 
 
 def run(*args: str) -> subprocess.CompletedProcess:
@@ -65,6 +66,18 @@ class JobObjectTests(unittest.TestCase):
         self.assertEqual(result.returncode, CAP_EXIT, result.stdout + result.stderr)
         self.assertIn("MemoryError", result.stderr)
         self.assertIn("hit the cap", result.stdout)
+
+    def test_a_failure_below_the_cap_keeps_its_own_status(self):
+        result = run("--memory-mb", "200", "--cpu-percent", "0", "--",
+                     sys.executable, "-c", "raise SystemExit(3)")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertNotIn("hit the cap", result.stdout)
+
+    def test_the_time_limit_ends_the_job(self):
+        result = run("--cpu-percent", "0", "--timeout-minutes", "0.05", "--",
+                     sys.executable, "-c", "import time; time.sleep(120)")
+        self.assertEqual(result.returncode, TIMEOUT_EXIT, result.stdout + result.stderr)
+        self.assertIn("ending the job", result.stdout)
 
     def test_an_in_process_script_that_fails_at_the_cap_exits_75(self):
         path = script_file("b = bytearray(400 * 1024 * 1024)\n")
