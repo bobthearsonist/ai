@@ -401,12 +401,14 @@ every process of the rebuild:
 | --- | --- | --- |
 | `GRAPHIFY_JOB_MEMORY_MB` | `12288` | Cap on the job's committed memory. An allocation past it fails, so the rebuild exits with `MemoryError` instead of paging the machine; `0` removes the cap. |
 | `GRAPHIFY_JOB_CPU_PERCENT` | `25` | Hard cap on the job's share of all logical processors; `0` removes it. |
+| `GRAPHIFY_JOB_TIMEOUT_MINUTES` | `600` | Wall-clock limit; at it the whole job is ended with exit 124. Below-normal priority on a saturated machine can stall a run, and the lock heartbeat would keep a stalled holder looking alive. `0` removes it. |
 | `GRAPHIFY_MAX_WORKERS` | `2` | Parallel extraction processes (Graphify's own default is one per CPU). |
 
 The job also runs at below-normal priority and is killed with the wrapper, so
 ending the `graphify-job.py` process ends the rebuild. The log records the caps
-and the job's peak memory for each run. The peak can read above the memory cap
-when an allocation was refused; `(hit the cap)` marks those runs. Graphify's
+and the job's peak memory for each run; `(hit the cap)` marks a run in which
+Windows reported that the cap refused an allocation (the peak can then read
+above the cap). Graphify's
 own `GRAPHIFY_REBUILD_MEMORY_LIMIT_MB` uses POSIX rlimits and has no effect on
 Windows. Outside Windows the wrapper runs the rebuild without caps.
 
