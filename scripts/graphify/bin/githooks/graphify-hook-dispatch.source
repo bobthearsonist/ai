@@ -92,9 +92,13 @@ if [ -n "$_COMMON" ] && [ -x "$_COMMON/hooks/$EVENT" ]; then
     _LEGACY="$_COMMON/hooks/$EVENT"
     # If core.hooksPath is .git/hooks, the "legacy" hook is this dispatcher.
     # The marker also catches older dispatcher copies whose bytes have changed.
+    # A copied graphify workspace hook from before the dispatcher is skipped:
+    # step 1 already ran the installed one, and the old copy loads the library
+    # beside it, which predates the pause file and the resource caps.
     if ! cmp -s "$_LEGACY" "$0" &&
        ! cmp -s "$_LEGACY" "$GRAPHIFY_HOOK_BIN/githooks/graphify-hook-dispatch.source" &&
-       ! grep -q '^# graphify shared git-hook dispatcher\.' "$_LEGACY" 2>/dev/null; then
+       ! grep -q '^# graphify shared git-hook dispatcher\.' "$_LEGACY" 2>/dev/null &&
+       ! grep -q '^# graphify-workspace-hook-start' "$_LEGACY" 2>/dev/null; then
         run_delegate "$_LEGACY" "$@"
         note_rc $?
     fi
