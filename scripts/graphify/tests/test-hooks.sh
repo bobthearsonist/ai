@@ -277,6 +277,19 @@ chmod +x "$LEGACY_REPO/.git/hooks/pre-commit"
 commit_file "$LEGACY_REPO" README.md
 expect "the dispatcher runs an existing .git/hooks/pre-commit" "LEGACY_PRE_COMMIT"
 
+# ...but not an old copied graphify workspace hook, which would launch a
+# second, uncapped rebuild with the library beside it.
+cat > "$LEGACY_REPO/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+# graphify-workspace-hook-start
+echo OLD_GRAPHIFY_HOOK >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-end
+EOF
+: > "$REC"
+echo more >> "$LEGACY_REPO/README.md"
+g -C "$LEGACY_REPO" commit -q -am "touch"
+expect "the dispatcher skips an old copied graphify workspace hook" ""
+
 WS=$T/ws1
 export GRAPHIFY_SCAN_ROOT_OVERRIDE="$WS"
 mkdir -p "$WS/graphify-out"
