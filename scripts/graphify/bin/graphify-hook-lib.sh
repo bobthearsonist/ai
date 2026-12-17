@@ -74,6 +74,16 @@ graphify_resolve_scan_root() {
     graphify_bash_path "$_sr"
 }
 
+# graphify_local_setting <key>
+#   Echoes .graphify.<key> from ~/ai/local.yaml; fails when yq, the file or
+#   the key is missing.
+graphify_local_setting() {
+    command -v yq >/dev/null 2>&1 && [ -f "$HOME/ai/local.yaml" ] || return 1
+    _gls=$(yq ".graphify.$1" "$HOME/ai/local.yaml" 2>/dev/null | tr -d '\r') || return 1
+    [ -n "$_gls" ] && [ "$_gls" != "null" ] || return 1
+    echo "$_gls"
+}
+
 # --- which workspace directory does this checkout feed? ---------------------
 # graphify_reincluded <ignore-file> <name>
 #   True when the ignore file holds the top-level re-include "!<name>/"
@@ -760,6 +770,15 @@ graphify_queue_pending() {
 #                             manual rebuild through this same locked path.
 #      GRAPHIFY_CHANGED_MAX_BYTES (default 262144) a larger change set is
 #                             queued and turned into an incremental pass.
+#      GRAPHIFY_PAUSE_FILE    (default ~/.cache/graphify-paused) while it
+#                             exists, launches only queue their change set.
+#      GRAPHIFY_MAX_WORKERS   (default 2) parallel extraction processes.
+#      GRAPHIFY_JOB_MEMORY_MB, GRAPHIFY_JOB_CPU_PERCENT  caps for the rebuild,
+#                             applied by graphify-job.py (see that file).
+#      When unset, these three fall back to graphify.max_workers,
+#      graphify.job_memory_mb and graphify.job_cpu_percent in ~/ai/local.yaml:
+#      hooks inherit their environment from whatever runs git, so a value
+#      meant for every hook belongs in the file.
 graphify_launch_rebuild() {
     _changed="$1"
     _ws="$2"
@@ -768,6 +787,17 @@ graphify_launch_rebuild() {
     # Every other filesystem call in this function is silenced; without this one
     # a failure here prints raw mkdir noise into the user's git output.
     mkdir -p "$(dirname "$_log")" 2>/dev/null || true
+
+    # Pausing must not lose work: the change set is queued, and the first
+    # locked rebuild after the file is removed drains it.
+    _pause="${GRAPHIFY_PAUSE_FILE:-${HOME}/.cache/graphify-paused}"
+    if [ -e "$_pause" ]; then
+        if [ -n "$_changed" ]; then
+            _glr_n=$(graphify_queue_pending "$_ws" "$_changed") || _glr_n=0
+            echo "[graphify-workspace] paused by $_pause; queued $_glr_n changed paths" >> "$_log" 2>/dev/null || true
+        fi
+        return 0
+    fi
 
     # The change set reaches the detached shell and Python through the
     # environment, and a process whose environment is too large does not
@@ -816,6 +846,14 @@ graphify_launch_rebuild() {
     # runs, with the list as it stands.
     _regen="$_bin/graphify-worktree-list.py"
     [ -r "$_regen" ] || _regen=""
+    # The rebuild runs inside graphify-job.py when it is installed: a Windows
+    # Job Object that caps memory and CPU and lowers priority. graphify's own
+    # GRAPHIFY_REBUILD_MEMORY_LIMIT_MB relies on rlimits, which Windows lacks.
+    _jobpy="$_bin/graphify-job.py"
+    if [ -r "$_jobpy" ]; then _jobpy=$(graphify_native_path "$_jobpy"); else _jobpy=""; fi
+    _jmem="${GRAPHIFY_JOB_MEMORY_MB:-$(graphify_local_setting job_memory_mb)}"
+    _jcpu="${GRAPHIFY_JOB_CPU_PERCENT:-$(graphify_local_setting job_cpu_percent)}"
+    _jwrk="${GRAPHIFY_MAX_WORKERS:-$(graphify_local_setting max_workers)}"
 
     # The workspace and both scripts reach the Windows Python as arguments or
     # environment values, so they are passed in native form. The shell side
@@ -831,6 +869,11 @@ graphify_launch_rebuild() {
     GRAPHIFY_LIB="$_lib" \
     GRAPHIFY_REGEN="$_regen" \
     GRAPHIFY_REBUILD_PY="$(graphify_native_path "$_bin/graphify-workspace-rebuild.py")" \
+    GRAPHIFY_JOB_PY="$_jobpy" \
+    GRAPHIFY_PAUSE_PATH="$_pause" \
+    GRAPHIFY_JOB_MEMORY_MB="$_jmem" \
+    GRAPHIFY_JOB_CPU_PERCENT="$_jcpu" \
+    GRAPHIFY_MAX_WORKERS="${_jwrk:-2}" \
     nohup sh -c '
         # Regenerate the managed worktree list before every rebuild. git has
         # no hook for `git worktree remove`, so this is also where deleted
@@ -852,8 +895,34 @@ graphify_launch_rebuild() {
         # No -I here, unlike the stdlib-only list regenerator above: graphify
         # must import exactly as it did when graphify_detect_python chose
         # this interpreter, PYTHONPATH and user site included.
+        # With the job wrapper the rebuild runs inside the wrapper process,
+        # so it also gets no -I. Exit 75 means the rebuild failed at the
+        # memory cap; every retry would grow to the cap and fail again, so
+        # rebuilds pause until someone raises the cap.
         _run_python() {
-            "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_REBUILD_PY"
+            # A pause can start while this launch waits for the lock, for
+            # example when the holder fails at the memory cap. Queue the
+            # change set instead of growing to the cap again.
+            if [ -n "$GRAPHIFY_PAUSE_PATH" ] && [ -e "$GRAPHIFY_PAUSE_PATH" ]; then
+                if [ -n "$GRAPHIFY_CHANGED" ]; then
+                    graphify_queue_pending "$GRAPHIFY_WORKSPACE_PATH" "$GRAPHIFY_CHANGED" > /dev/null
+                fi
+                echo "[graphify-workspace] paused while waiting for the lock; queued the change set"
+                return 0
+            fi
+            if [ -z "$GRAPHIFY_JOB_PY" ]; then
+                "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_REBUILD_PY"
+                return
+            fi
+            "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_JOB_PY" --in-process -- "$GRAPHIFY_REBUILD_PY"
+            _rp_rc=$?
+            if [ "$_rp_rc" -eq 75 ] && [ -n "$GRAPHIFY_PAUSE_PATH" ]; then
+                mkdir -p "$(dirname "$GRAPHIFY_PAUSE_PATH")" 2>/dev/null
+                echo "rebuild failed at GRAPHIFY_JOB_MEMORY_MB; raise it, then delete this file" \
+                    > "$GRAPHIFY_PAUSE_PATH" 2>/dev/null
+                echo "[graphify-workspace] rebuild hit the memory cap; paused rebuilds ($GRAPHIFY_PAUSE_PATH)"
+            fi
+            return "$_rp_rc"
         }
         # The path was verified readable before launch, so reaching here means
         # it became unreadable in between, or sourcing failed part-way. Either

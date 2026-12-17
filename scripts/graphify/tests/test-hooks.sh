@@ -88,7 +88,7 @@ if [ -z "$SRC_BIN" ]; then
         cat "$T/install.log"
     fi
     _missing=""
-    for _f in graphify-hook-lib.sh graphify-workspace-hook.sh graphify-post-merge-hook.sh               graphify-post-rewrite-hook.sh graphify-worktree-list.py graphify-workspace-rebuild.py; do
+    for _f in graphify-hook-lib.sh graphify-workspace-hook.sh graphify-post-merge-hook.sh               graphify-post-rewrite-hook.sh graphify-worktree-list.py graphify-workspace-rebuild.py graphify-job.py; do
         cmp -s "$HERE/../bin/$_f" "$SRC_BIN/$_f" || _missing="$_missing $_f"
     done
     for _e in graphify-hook-dispatch.source post-checkout post-commit post-merge post-rewrite pre-commit; do
@@ -277,6 +277,33 @@ chmod +x "$LEGACY_REPO/.git/hooks/pre-commit"
 commit_file "$LEGACY_REPO" README.md
 expect "the dispatcher runs an existing .git/hooks/pre-commit" "LEGACY_PRE_COMMIT"
 
+# ...but not an old copied graphify workspace hook, which would launch a
+# second, uncapped rebuild with the library beside it.
+cat > "$LEGACY_REPO/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+# graphify-workspace-hook-start
+echo OLD_GRAPHIFY_HOOK >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-end
+EOF
+: > "$REC"
+echo more >> "$LEGACY_REPO/README.md"
+g -C "$LEGACY_REPO" commit -q -am "touch"
+expect "the dispatcher skips an old copied graphify workspace hook" ""
+
+# A hook that also runs the user's own commands keeps running.
+cat > "$LEGACY_REPO/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+echo USER_PRE_COMMIT >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-start
+echo OLD_GRAPHIFY_HOOK >> "$GRAPHIFY_TEST_RECORD"
+# graphify-workspace-hook-end
+EOF
+: > "$REC"
+echo again >> "$LEGACY_REPO/README.md"
+g -C "$LEGACY_REPO" commit -q -am "touch again"
+expect "the dispatcher still runs a hook that mixes in the user's own commands" "USER_PRE_COMMIT
+OLD_GRAPHIFY_HOOK"
+
 WS=$T/ws1
 export GRAPHIFY_SCAN_ROOT_OVERRIDE="$WS"
 mkdir -p "$WS/graphify-out"
@@ -464,6 +491,8 @@ def _rebuild_code(watch_path, *, changed_paths=None, incremental=False,
     fail = os.environ.get("GRAPHIFY_TEST_FAIL", "")
     if fail == "raise":
         raise RuntimeError("stub rebuild failed")
+    if fail == "memory":
+        bytearray(512 * 1024 * 1024)
     return fail != "false"
 EOF
     # A python that imports the stub graphify and notes when the list
@@ -472,7 +501,11 @@ EOF
 #!/bin/sh
 PYTHONPATH="$T/fakepy" $REAL_PY "\$@"
 rc=\$?
-case "\$*" in *graphify-worktree-list.py*) echo "REGEN rc=\$rc" >> "\$GRAPHIFY_TEST_RECORD" ;; esac
+case "\$*" in *graphify-worktree-list.py*)
+    echo "REGEN rc=\$rc" >> "\$GRAPHIFY_TEST_RECORD"
+    # Lets a test start a pause after the launch check, before the lock.
+    [ -z "\${GRAPHIFY_TEST_PAUSE_AT_REGEN:-}" ] || : > "\$GRAPHIFY_TEST_PAUSE_AT_REGEN" ;;
+esac
 exit \$rc
 EOF
     chmod +x "$T/fakepython"
@@ -607,13 +640,87 @@ REBUILD full" ""
         unset GRAPHIFY_REBUILD_MODE
         expect "GRAPHIFY_REBUILD_MODE=full runs a full rebuild through the same path$2" "REGEN rc=0
 REBUILD full"
+
+        export GRAPHIFY_PAUSE_FILE="$T/paused"
+        : > "$GRAPHIFY_PAUSE_FILE"
+        rm -f "$WS/graphify-out/.pending_changes"
+        (. "$GRAPHIFY_HOOK_LIB" && graphify_launch_rebuild "beta/src/P.cs" "$(graphify_resolve_scan_root)")
+        sleep 2
+        expect "a pause file stops the launch$2" ""
+        if grep -q "P.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null; then
+            ok "a paused launch queues its change set$2"
+        else
+            bad "a paused launch queues its change set$2"
+        fi
+        rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
+
+        # A pause that starts after the launch check (here, during the list
+        # refresh) still stops the rebuild once the lock is held.
+        export GRAPHIFY_TEST_PAUSE_AT_REGEN="$GRAPHIFY_PAUSE_FILE"
+        launch_and_wait "REGEN rc=0" "beta/src/W.cs"
+        unset GRAPHIFY_TEST_PAUSE_AT_REGEN
+        expect "a pause that starts while a launch waits stops its rebuild$2" "REGEN rc=0"
+        # The record matches as soon as the list refresh is done, which can be
+        # before the detached shell takes the lock and queues the paths.
+        _i=0
+        while ! grep -q "W.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null && [ "$_i" -lt 60 ]; do
+            sleep 0.5; _i=$((_i + 1))
+        done
+        if grep -q "W.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null; then
+            ok "that launch queues its change set instead$2"
+        else
+            bad "that launch queues its change set instead$2"
+        fi
+        rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
+
+        # Only a Job Object can make the stub fail at the cap.
+        case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            export GRAPHIFY_JOB_MEMORY_MB=128 GRAPHIFY_TEST_FAIL=memory
+            launch_and_wait "REGEN rc=0
+REBUILD paths beta/src/Q.cs" "beta/src/Q.cs"
+            unset GRAPHIFY_JOB_MEMORY_MB GRAPHIFY_TEST_FAIL
+            take_record > /dev/null
+            if [ -f "$GRAPHIFY_PAUSE_FILE" ]; then
+                ok "a rebuild that fails at the memory cap pauses rebuilds$2"
+            else
+                bad "a rebuild that fails at the memory cap pauses rebuilds$2"
+            fi
+            rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes" \
+                "$WS/graphify-out/.pending_incremental" "$MARKER"
+
+            if command -v yq >/dev/null 2>&1; then
+                mkdir -p "$HOME/ai"
+                printf 'graphify:\n  job_memory_mb: 4321\n' > "$HOME/ai/local.yaml"
+                launch_and_wait "REGEN rc=0
+REBUILD paths beta/src/R.cs" "beta/src/R.cs"
+                take_record > /dev/null
+                if grep -q "caps: memory 4321 MB" "$HOME/.cache/graphify-workspace-rebuild.log"; then
+                    ok "the memory cap falls back to graphify.job_memory_mb in local.yaml$2"
+                else
+                    bad "the memory cap falls back to graphify.job_memory_mb in local.yaml$2"
+                fi
+                rm -f "$HOME/ai/local.yaml"
+            fi
+            ;;
+        esac
+        unset GRAPHIFY_PAUSE_FILE
     }
+
+    # The hard CPU cap plus below-normal priority can starve these timed waits
+    # on a busy machine; test_graphify_job.py covers the caps themselves.
+    export GRAPHIFY_JOB_CPU_PERCENT=0
 
     part2 "$T/ws2" ""
     if grep -q "graphify-workspace" "$HOME/.cache/graphify-workspace-rebuild.log" 2>/dev/null; then
         ok "rebuild output went to the scratch log"
     else
         bad "rebuild output went to the scratch log"
+    fi
+    if grep -q "\[graphify-job\]" "$HOME/.cache/graphify-workspace-rebuild.log" 2>/dev/null; then
+        ok "rebuilds ran through graphify-job.py"
+    else
+        bad "rebuilds ran through graphify-job.py"
     fi
 
     # Some callers (agent shells among them) switch off MSYS's own conversion

@@ -48,6 +48,14 @@
 **/*.min.css
 **/*.map
 
+# Generated code: resource and form designers, service references and
+# source-generator output. They add many nodes, again in every indexed worktree.
+**/*.Designer.cs
+**/Service References/
+**/Connected Services/
+**/*.g.cs
+**/*.g.i.cs
+
 # --- BEGIN managed worktrees (regenerated; do not hand-edit) ---
 # Worktrees are flat siblings of their canonical clone, so the hand-written
 # re-includes above do not name them. graphify-worktree-list.py maintains the
