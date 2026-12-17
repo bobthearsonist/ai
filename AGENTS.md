@@ -235,7 +235,7 @@ root covering many child repos, so a child repo has no local `graphify-out/`.
 - **Never run `graphify update .` inside a repo or worktree that a workspace graph covers.** It builds a
   separate per-repo graph there, for hours, and the walk-up then finds that graph first and hides the
   workspace graph from every session in the folder. Commits update the workspace graph through its git
-  hooks; a manual rebuild goes through the same lock (see `ai-infrastructure/docs/graphify-workspace-setup.md`).
+  hooks; a manual rebuild goes through the same lock (see `scripts/graphify/README.md`).
   Never write `graph.json` directly — see the store-ownership rule above.
 
 ### Sequential thinking — recommended, not mandatory
