@@ -158,69 +158,61 @@ skills:
     plugin: obsidian
 
   # === Storybook's official agent skills (external, git-synced) ===
-  # Also published as plugin `storybook` in the storybookjs/storybook marketplace.
+  # Published in storybookjs/skills, the repo the Storybook 11 CLI installs from;
+  # also shipped in the `storybook` plugin of the storybookjs/storybook marketplace.
   # Each skill runs `npx storybook skills <name>`, so it needs Storybook 11+ in the
   # target project. Pinned to a release tag: bump it with the projects' Storybook
-  # version after reading the diff of code/lib/claude-plugin/skills.
+  # version after reading the diff of skills/.
   - name: component-docs
     type: git
     description: Look up a Storybook project's components, props and usage before building duplicates
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/component-docs
+    path: skills/component-docs
     target: skills/component-docs
     plugin: storybook
 
   - name: write-stories
     type: git
     description: Project-specific rules for writing Storybook stories (imports, play functions, mocks)
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/write-stories
+    path: skills/write-stories
     target: skills/write-stories
     plugin: storybook
 
   - name: test-stories
     type: git
     description: Run a project's Storybook story tests with accessibility checks
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/test-stories
+    path: skills/test-stories
     target: skills/test-stories
     plugin: storybook
 
   - name: ui-review
     type: git
     description: Show components and stories rendered in a Storybook review page
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/ui-review
+    path: skills/ui-review
     target: skills/ui-review
-    plugin: storybook
-
-  - name: storybook-init
-    type: git
-    description: Add Storybook to a project that has none
-    source: https://github.com/storybookjs/storybook.git
-    branch: v11.0.7
-    path: code/lib/claude-plugin/skills/storybook-init
-    target: skills/storybook-init
     plugin: storybook
 
   - name: storybook-setup
     type: git
     description: Set up an installed Storybook with a working preview and real stories
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/storybook-setup
+    path: skills/storybook-setup
     target: skills/storybook-setup
     plugin: storybook
 
   - name: storybook-upgrade
     type: git
     description: Upgrade an existing Storybook one major version at a time
-    source: https://github.com/storybookjs/storybook.git
+    source: https://github.com/storybookjs/skills.git
     branch: v11.0.7
-    path: code/lib/claude-plugin/skills/storybook-upgrade
+    path: skills/storybook-upgrade
     target: skills/storybook-upgrade
     plugin: storybook
