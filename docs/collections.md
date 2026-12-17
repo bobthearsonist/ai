@@ -37,7 +37,7 @@ This links:
 | `links` | empty | Other root-level links to expose from the collection |
 | `plugin` | none | Plugin under `plugins:` that also delivers this collection's skills and agents (see below). An object-form item can set its own `plugin` instead |
 
-Collections whose `path` does not exist are skipped. This lets the same `local.yaml` work on personal and work machines if only some source repos are available.
+Collections whose `path` does not exist are skipped. This lets one `local.yaml` serve several hosts when each has only some of the source repos.
 
 ## Plugin Collections
 
