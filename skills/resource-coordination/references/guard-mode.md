@@ -251,10 +251,12 @@ and status needs no rule.
 
 ## Combining with another guard
 
-Two guards on the same command give two sets of instructions, so each machine
-has one enforcing guard per resource. To replace another guard with this one,
-run this guard in `shadow` mode beside it first; the cutover steps are in
-[work-machine-cutover.md](../../../plans/work-machine-cutover.md).
+Two guards on the same command give two sets of instructions, so each host has
+one enforcing guard per resource. To replace another guard with this one, run
+this guard in `shadow` mode with the other guard as its `compare` reference until
+`guard.py report` shows every rule sampled and no unexplained disagreement, then
+turn shadow off and remove the other guard's hook in the same change. Roll back
+by turning shadow back on.
 
 ## After a reboot or a crash
 
