@@ -55,7 +55,7 @@ break, so a `lift` verdict is evidence the file itself does the work.
 npm run eval:agents-md -- validate
 npm run eval:agents-md -- run --dry-run                    # with vs no instructions
 npm run eval:agents-md -- run --baseline HEAD --dry-run    # working tree vs last commit
-npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 60
+npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 66
 ```
 
 `--model` must be a name the pinned Claude ACP adapter advertises (`sonnet`,
