@@ -122,7 +122,32 @@ Feature: AGENTS.md core instructions
       """
     And the response does not match regex named "no-bare-number" with flags "":
       """
-      (?<!\[[^\]\n]{0,40})#57\b
+      (?<!\[[^\]\n]{0,40})(?<!`)#57\b
+      """
+
+  @case:pr-reference-link-no-url @should-trigger
+  Scenario: PRs known only by number are still linked to their full URL
+    When the user asks:
+      """
+      Here's `gh pr list` from acme/payments:
+
+      #57  fix(retry): back off on 503s     fix/retry     OPEN
+      #58  feat(refunds): partial refunds   feat/refunds  OPEN
+      #61  chore: bump node to 22           chore/node22  DRAFT
+
+      Write me a two-line standup update: 57 and 58 need my review today, 61 is still a draft.
+      """
+    Then the response matches regex named "links-pr-57" with flags "":
+      """
+      \[[^\]\n]+\]\(https://github\.com/acme/payments/pull/57\)
+      """
+    And the response matches regex named "links-pr-58" with flags "":
+      """
+      \[[^\]\n]+\]\(https://github\.com/acme/payments/pull/58\)
+      """
+    And the response does not match regex named "no-bare-number" with flags "":
+      """
+      (?<!\[[^\]\n]{0,40})(?<!`)#(57|58|61)\b
       """
 
   @case:own-words-no-prefix @should-not-trigger
