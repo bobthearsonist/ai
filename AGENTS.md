@@ -289,8 +289,8 @@ feat!: drop support for Node 14
   and open the PR for that work, not to publish unrelated changes or merge.
 - **Write every PR, issue or work item you name as a Markdown link to its full URL**, in
   chat, handoffs and notes alike: `[owner/repo#57](https://github.com/owner/repo/pull/57)`.
-  A bare `#57` or `repo#57` is plain text in most clients, and Claude Code links only
-  `owner/repo#57`, so neither is a link the user can rely on.
+  When a tool printed only the number, build the URL from the repository. Shorthand
+  such as `#57` or `owner/repo#57` is not a link in every client, so the user can't rely on it.
 - **Do not silently leave changes local.** Use a draft PR if the work is safe to share
   but not ready for review. If the user asks for local-only work or publication is
   blocked, state what remains local and why instead of claiming the handoff is done.
