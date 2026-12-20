@@ -362,26 +362,34 @@ commands:
     - "obsidian dev:debug*"
     - "obsidian dev:mobile*"
     - "obsidian devtools*"
-    # --- Docker (destructive commands) ---
-    - "docker rm*"
-    - "docker rmi*"
-    - "docker image rm*"
-    - "docker image prune*"
-    - "docker container rm*"
-    - "docker container prune*"
+    # --- Docker (container and image lifecycle) ---
+    # not-claude: in Claude Code the resource-coordination guard denies these
+    # against shared stacks (mcpx, MCP backends, qdrant, browsers, NAS) until a
+    # claim is held, and denies every prune outright. Clients without the guard
+    # (OpenCode, Cline, Kilo, VS Code Copilot) keep the prompt.
+    - "docker rm*"               # not-claude
+    - "docker rmi*"              # not-claude
+    - "docker image rm*"         # not-claude
+    - "docker image prune*"      # not-claude
+    - "docker container rm*"     # not-claude
+    - "docker container prune*"  # not-claude
+    - "docker network rm*"       # not-claude
+    - "docker network prune*"    # not-claude
+    - "docker builder prune*"    # not-claude
+    - "docker stop*"             # not-claude
+    - "docker kill*"             # not-claude
+    - "docker compose down*"     # not-claude
+    - "docker compose rm*"       # not-claude
+    - "docker-compose down*"     # not-claude
+    - "docker-compose rm*"       # not-claude
+    # --- Docker (irreversible or outward-facing: prompt in every client) ---
+    # A guard claim makes these safe for other sessions, not for the data:
+    # volumes are gone for good, and push publishes an image.
     - "docker volume rm*"
     - "docker volume prune*"
-    - "docker network rm*"
-    - "docker network prune*"
-    - "docker stop*"
-    - "docker kill*"
     - "docker system prune*"
-    - "docker builder prune*"
+    - "docker*down*-v*"          # compose down -v / --volumes deletes the stack's volumes
     - "docker push*"
-    - "docker compose down*"
-    - "docker compose rm*"
-    - "docker-compose down*"
-    - "docker-compose rm*"
     # --- Docker (compose config prints .env and env_file values in plain text) ---
     - "docker compose config*"
     - "docker-compose config*"
