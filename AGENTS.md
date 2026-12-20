@@ -285,8 +285,12 @@ feat!: drop support for Node 14
 - **Hand off repository changes through a PR.** For requested changes, commit only the
   work for that task, push the branch to the intended remote, and open a PR or update
   the branch's existing open PR. Verify that the PR includes your latest commit and
-  link it in your handoff. This is standing authorization to push and open the PR for
-  that work, not to publish unrelated changes or merge.
+  link it in your handoff (see the next rule). This is standing authorization to push
+  and open the PR for that work, not to publish unrelated changes or merge.
+- **Write every PR, issue or work item you name as a Markdown link to its full URL**, in
+  chat, handoffs and notes alike: `[owner/repo#57](https://github.com/owner/repo/pull/57)`.
+  A bare `#57` or `repo#57` is plain text in most clients, and Claude Code links only
+  `owner/repo#57`, so neither is a link the user can rely on.
 - **Do not silently leave changes local.** Use a draft PR if the work is safe to share
   but not ready for review. If the user asks for local-only work or publication is
   blocked, state what remains local and why instead of claiming the handoff is done.
