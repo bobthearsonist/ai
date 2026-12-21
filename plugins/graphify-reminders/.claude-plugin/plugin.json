@@ -1,0 +1,16 @@
+{
+  "name": "graphify-reminders",
+  "version": "0.1.0",
+  "description": "Opt-in Graphify reminders that route code search and source-file reads through an ancestor graph before raw file inspection.",
+  "author": {
+    "name": "bobthearsonist",
+    "url": "https://github.com/bobthearsonist"
+  },
+  "repository": "https://github.com/bobthearsonist/ai",
+  "keywords": [
+    "graphify",
+    "hooks",
+    "search",
+    "code-navigation"
+  ]
+}
