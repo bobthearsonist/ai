@@ -44,6 +44,10 @@ session may, even while the type is in use.
   backticks and script blocks, in `bash -c`, `pwsh -Command` and `cmd /c`, and in
   a heredoc fed to a shell. Text that is only quoted, searched or printed is not a
   command.
+- The commands an `ssh` call runs on its host are each read as `ssh <host> <command>`,
+  quoted or from a heredoc, without ssh's own options, the user name or wrappers such as
+  `sudo`. Only a pattern that starts with `ssh` matches them, so a pattern for a local tool
+  never matches another machine's.
 - `cd`, `pushd`, `popd` and `Set-Location` set the folder for later commands, up to the
   end of a Bash subshell.
 - A `PowerShell` call is read with PowerShell quoting.
@@ -100,7 +104,7 @@ disagreement, then turn shadow off and remove the other hook in one change.
 A change gets past the guard when it is made inside a script, through an alias, by
 an ID no pattern names, from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
-`find -exec`, `wsl`, `ssh`, a less common wrapper (`doas`, `ionice`), or text
+`find -exec`, `wsl`, a less common wrapper (`doas`, `ionice`), or text
 piped into a shell. It does not read the arms
 of a `case`, a command written after its redirection (`2>log cmd`), nor the folder
 given to `env -C`. It backs up the claim

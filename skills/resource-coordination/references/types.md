@@ -98,6 +98,7 @@ pattern's words in order.
 | `appctl down --volumes\|-v` | `appctl down` | no match |
 | `aspire run --project <dir=.>` with a `path` part | `aspire run` | `aspire:` + the working folder |
 | `kubectl delete pod <name> -n <ns=default>` with parts `ns`, `name` | `kubectl -n test delete pod web` | `pod:test/web` |
+| `ssh <host> docker restart\|stop <_>` with parts `host`, `area` | `ssh me@nas 'sudo docker stop web'` | `server:nas` |
 | `labctl.py stop <name>` | `python3 tools/labctl.py stop a` | `lab:a` |
 
 - `a|b`: alternatives. `<part=default>`: the default applies when the command

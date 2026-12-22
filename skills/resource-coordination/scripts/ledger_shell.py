@@ -39,7 +39,8 @@ WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"
             "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s", "--max-args", "--max-procs", "--delimiter"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 POWERSHELLS = {"pwsh", "powershell"}
-SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
+SHELL_NAME = re.compile(r"\b(?:ba|z|da|s)?sh\b", re.I)
+SSH_VALUES = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh's one-letter options that take a value
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
 SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
 BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
@@ -72,6 +73,9 @@ def commands(text: str, cwd: str = "", powershell: bool = False,
         program = bare_name(first.group(1)) if first else ""
         interpreter = INTERPRETER.fullmatch(program) is not None
         if programs is not None and program not in programs and not interpreter:
+            continue
+        if program == "ssh":
+            found += remote_commands(head[first.end():], where)
             continue
         args = arguments(head[first.end():]) if first else []
         forms = [Command(program, args, where)]
@@ -454,6 +458,34 @@ def inner_script(head: str) -> tuple[str, bool] | None:
         script = script[1:-1].replace(*(('\\"', '"') if script[0] == '"' else (QUOTE_IN_QUOTES, "'")))
     # Backslashes are literal in cmd as they are in PowerShell.
     return (script, name not in SHELLS) if script else None
+
+
+def remote_commands(text: str, cwd: str) -> list[Command]:
+    """Each command an ssh call runs on its host, as `ssh <host> <command>`.
+
+    The program stays `ssh`, so a pattern for a local tool never matches another machine's.
+    ssh's own options and the user name are dropped, so one host has one name.
+    """
+    words, host, index = arguments(text), None, 0
+    while index < len(words):
+        word = words[index]
+        if word.startswith("-") and len(word) > 1:
+            takes = next((n for n, letter in enumerate(word[1:], 1) if letter in SSH_VALUES), None)
+            index += 2 if takes == len(word) - 1 else 1
+        elif host is None:
+            host, index = word.rsplit("@", 1)[-1], index + 1
+        else:
+            break
+    if host is None:
+        return []
+    found = [Command("ssh", [host], cwd)]
+    # A later word with spaces is a script for the shell before it, as in `ssh box bash <<EOF`.
+    script = words[index:index + 1] + [quoted_word(w) if re.search(r"\s", w) else w for w in words[index + 1:]]
+    for head, _ in _walk(" ".join(script), "", False, 1):
+        first = WORD.match(head)
+        if first:
+            found.append(Command("ssh", [host, bare_name(first.group(1)), *arguments(head[first.end():])], cwd))
+    return found if len(found) == 1 else found[1:]
 
 
 def script_index(args: list[str]) -> int | None:

@@ -84,6 +84,29 @@ class CommandPositionTests(unittest.TestCase):
         self.assertEqual(read("python resource_room.py --action inspect; docker restart web"), ["docker restart web"])
 
 
+class RemoteTests(unittest.TestCase):
+    def remote(self, text):
+        return [" ".join(c.args) for c in ledger_shell.commands(text, "/work", False, {"ssh"})]
+
+    def test_the_commands_ssh_runs_are_read_with_their_host(self):
+        for text in ("ssh box docker restart web", "ssh box 'docker restart web'", 'ssh box "sudo docker restart web"',
+                     "ssh -t -p 22 me@box 'docker restart web'", "ssh -tp 22 box -i key docker restart web",
+                     "ssh -oBatchMode=yes box '/usr/local/bin/docker restart web' 2>&1", "sudo ssh box 'docker restart web'",
+                     "ssh box bash -c 'docker restart web'", "ssh box 'cd /srv && docker restart web'",
+                     "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box bash <<'EOF'\ndocker restart web\nEOF"):
+            with self.subTest(text):
+                self.assertIn("box docker restart web", self.remote(text))
+        self.assertEqual(["box uci commit", "box wifi reload"], self.remote("ssh box 'uci commit; wifi reload'"))
+        self.assertEqual(["box"], self.remote("ssh box"))
+
+    def test_remote_text_that_is_only_mentioned_is_no_command(self):
+        self.assertEqual(["box echo docker restart web"], self.remote("ssh box 'echo \"docker restart web\"'"))
+        self.assertEqual([], self.remote("echo ssh box docker restart web"))
+
+    def test_a_remote_command_is_never_a_local_one(self):
+        self.assertEqual([], ledger_shell.commands("ssh box 'docker restart web'", "/work", False, {"docker"}))
+
+
 class DirectoryTests(unittest.TestCase):
     def where(self, text, cwd="/work/a", powershell=False):
         return ledger_shell.commands(text, cwd, powershell, ("up",))[0].cwd
