@@ -215,9 +215,9 @@ obsidian:
       #   statuses: [active, planning, paused, complete, archived]   # first is the default
 
 graphify:
-  # Structural code-graph topology for this machine. Reference only - no script
-  # reads these keys today, but this is the only place the workspace layout is
-  # written down. Full guide: ai-infrastructure/docs/graphify-workspace-setup.md
+  # Structural code-graph topology for this machine. The workspace hooks read
+  # scan_root; scripts/graphify/bin/graphify-worktree-list.py also reads
+  # worktree_scope. Full guide: ai-infrastructure/docs/graphify-workspace-setup.md
   #
   # graphify scans scan_root subject to .graphifyignore at that same root. That
   # ignore file is the source-of-truth allowlist for which repos are in scope,
@@ -228,3 +228,8 @@ graphify:
   # source tree. graphify always writes to a cwd-relative graphify-out/, so
   # scan_root/graphify-out is a link pointing at this directory.
   output_dir: /path/to/graphify-out
+
+  # How much of each worktree in the managed block of .graphifyignore is
+  # indexed: full (the whole worktree, the default) or changed (only the
+  # folders its branch changed; the rest resolves to the canonical clone).
+  # worktree_scope: full

@@ -8,6 +8,7 @@ configuration whose hooksPath is an empty folder, so no installed git hook
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -41,8 +42,11 @@ class Fixture:
             "[init]\n\tdefaultBranch = main\n" % hooks.as_posix(),
             encoding="utf-8",
         )
+        # A home of its own, so the user's ~/ai/local.yaml cannot change the scope.
+        self.home = self.tmp / "home"
+        self.home.mkdir()
         self.env = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1",
-                        GRAPHIFY_SKIP_HOOK="1")
+                        GRAPHIFY_SKIP_HOOK="1", HOME=str(self.home), USERPROFILE=str(self.home))
         self.env.pop("GRAPHIFY_WORKTREE_MAX_AGE_DAYS", None)
         self.env.pop("GRAPHIFY_WORKTREE_SWITCH_MARGIN_MIN", None)
         (self.root / ".graphifyignore").write_text(IGNORE_TEMPLATE, encoding="utf-8", newline="\n")
@@ -72,6 +76,26 @@ class Fixture:
     def run(self, *args: str, scan_root: Path | None = None) -> subprocess.CompletedProcess:
         cmd = [sys.executable, "-I", str(SCRIPT), "--scan-root", str(scan_root or self.root), *args]
         return subprocess.run(cmd, env=self.env, capture_output=True, text=True)
+
+    def commit(self, checkout: Path, files: dict[str, str], message: str = "change") -> None:
+        for rel, content in files.items():
+            path = checkout / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("-C", str(checkout), "add", "-A")
+        self.git("-C", str(checkout), "commit", "-q", "-m", message)
+
+    def rules(self, text: str) -> list[str]:
+        """Every rule line of the managed block, comments left out."""
+        inside, out = False, []
+        for line in text.splitlines():
+            if line.startswith("# --- BEGIN managed"):
+                inside = True
+            elif line.startswith("# --- END managed"):
+                inside = False
+            elif inside and line and not line.startswith("#"):
+                out.append(line)
+        return out
 
     def entries(self, text: str) -> list[str]:
         inside, out = False, []
@@ -321,6 +345,140 @@ class WriteTests(unittest.TestCase):
         finally:
             del self.f.env["GIT_DIR"]
         self.assertEqual(self.f.entries(r.stdout), ["app-a-work"])
+
+
+class ScopeTests(unittest.TestCase):
+    """--scope changed narrows a listed worktree to what its branch changed."""
+
+    BASE = {
+        "README.md": "readme\n",
+        "app-a.sln": "sln\n",
+        "src/app/app.csproj": "<Project/>\n",
+        "src/app/Program.cs": "class Program {}\n",
+        "src/app/Deep/Util.cs": "class Util {}\n",
+        "src/lib/lib.csproj": "<Project/>\n",
+        "src/lib/Lib.cs": "class Lib {}\n",
+        "docs/guide/intro.md": "intro\n",
+        "old/legacy.py": "x = 0\n",
+        "build/ci.ps1": "echo ci\n",
+    }
+
+    def setUp(self) -> None:
+        f = self.f = Fixture()
+        self.repo = f.repo("app-a")
+        f.commit(self.repo, self.BASE, "base")
+        self.wt = f.worktree(self.repo, f.root / "app-a-work")
+        f.repo("app-b")
+        f.repo("shared-lib")
+
+    def tearDown(self) -> None:
+        self.f.cleanup()
+
+    def scoped(self, *args: str) -> list[str]:
+        r = self.f.run("--dry-run", "--explain", *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.stderr = r.stderr
+        return self.f.rules(r.stdout)
+
+    def test_default_and_full_scope_list_the_whole_worktree(self) -> None:
+        self.f.commit(self.wt, {"src/app/Program.cs": "class Program { }\n"})
+        self.assertEqual(self.scoped(), ["!app-a-work/"])
+        self.assertEqual(self.scoped("--scope", "full"), ["!app-a-work/"])
+
+    def test_changed_entries_are_opened_level_by_level(self) -> None:
+        shutil.rmtree(self.wt / "old")  # a deleted folder leaves nothing to index
+        self.f.commit(self.wt, {"src/app/Deep/Util.cs": "class Util { int x; }\n",
+                                "docs/guide/intro.md": "new intro\n",
+                                "README.md": "new readme\n"})
+        # Uncommitted work counts too: an edit and an untracked file.
+        (self.wt / "src" / "lib" / "Lib.cs").write_text("class Lib { int y; }\n", encoding="utf-8")
+        (self.wt / "tools").mkdir()
+        (self.wt / "tools" / "new.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.scoped("--scope", "changed"), [
+            "!app-a-work/",
+            "/app-a-work/*",
+            "!/app-a-work/README.md",
+            "!/app-a-work/docs/",
+            "!/app-a-work/src/",
+            "/app-a-work/src/*",
+            "!/app-a-work/src/app/",
+            "!/app-a-work/src/lib/",
+            "!/app-a-work/tools/",
+        ])
+        self.assertIn("scope: changed, 5 changed entries", self.stderr)
+
+    def test_falls_back_to_the_whole_worktree(self) -> None:
+        start = self.f.git("-C", str(self.wt), "rev-parse", "HEAD").strip()
+        cases = [
+            ("no changes", {}),
+            # The hand-written **/build/ rule excludes the canonical's copy too.
+            ("no indexable changes", {"build/ci.ps1": "echo changed\n"}),
+            ("root build file app-a.sln changed", {"app-a.sln": "sln 2\n", "src/app/Program.cs": "//\n"}),
+            ("51 changed entries, over 50", {f"area{i:02d}/f.py": "x = 1\n" for i in range(51)}),
+        ]
+        for reason, files in cases:
+            with self.subTest(reason):
+                self.f.git("-C", str(self.wt), "reset", "-q", "--hard", start)
+                if files:
+                    self.f.commit(self.wt, files)
+                self.assertEqual(self.scoped("--scope", "changed"), ["!app-a-work/"])
+                self.assertIn(f"scope: full, {reason}", self.stderr)
+
+    def test_base_is_the_default_branch_as_origin_names_it(self) -> None:
+        # The canonical clone lags origin, which has moved on in upstream/.
+        f = self.f
+        f.git("-C", str(self.repo), "checkout", "-q", "-b", "upstream")
+        f.commit(self.repo, {"upstream/u.py": "u = 1\n"}, "upstream work")
+        f.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+        f.git("-C", str(self.repo), "checkout", "-q", "main")
+        f.git("-C", str(self.wt), "reset", "-q", "--hard", "refs/remotes/origin/main")
+        f.commit(self.wt, {"src/app/Program.cs": "class Program { }\n"})
+        # Without origin/HEAD the canonical's own HEAD is the base.
+        self.assertIn("!/app-a-work/upstream/", self.scoped("--scope", "changed"))
+        f.git("-C", str(self.repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        rules = self.scoped("--scope", "changed")
+        self.assertNotIn("!/app-a-work/upstream/", rules)
+        self.assertIn("!/app-a-work/src/app/", rules)
+
+    def test_local_yaml_sets_the_scope_and_the_option_overrides_it(self) -> None:
+        self.f.commit(self.wt, {"src/app/Program.cs": "class Program { }\n"})
+        yaml = self.f.home / "ai" / "local.yaml"
+        yaml.parent.mkdir()
+        yaml.write_text("graphify:\n  scan_root: /elsewhere\n  worktree_scope: changed  # narrow\n",
+                        encoding="utf-8")
+        self.assertIn("!/app-a-work/src/app/", self.scoped())
+        self.assertEqual(self.scoped("--scope", "full"), ["!app-a-work/"])
+        yaml.write_text("graphify:\n  worktree_scope: partial\n", encoding="utf-8")
+        r = self.f.run("--dry-run")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("worktree_scope is 'partial'", r.stderr)
+
+    def test_write_is_idempotent_and_follows_the_scope(self) -> None:
+        ignore = self.f.root / ".graphifyignore"
+        self.f.commit(self.wt, {"src/app/Program.cs": "class Program { }\n"})
+        self.assertIn("+app-a-work", self.f.run("--write", "--scope", "changed").stdout)
+        first = ignore.read_bytes()
+        self.assertIn("unchanged", self.f.run("--write", "--scope", "changed").stdout)
+        self.assertEqual(ignore.read_bytes(), first)
+        # Work in another project widens the scope; the listed worktree stays.
+        self.f.commit(self.wt, {"src/lib/Lib.cs": "class Lib { }\n"})
+        r = self.f.run("--write", "--scope", "changed")
+        self.assertIn("worktree scope or block format changed", r.stdout)
+        self.assertIn("!/app-a-work/src/lib/", self.f.rules(ignore.read_text()))
+
+    @unittest.skipUnless(importlib.util.find_spec("graphify"), "graphify is not importable here")
+    def test_graphify_indexes_only_the_scope(self) -> None:
+        from graphify.detect import detect
+
+        self.f.commit(self.wt, {"src/app/Program.cs": "class Program { void M() {} }\n"})
+        self.assertEqual(self.f.run("--write", "--scope", "changed").returncode, 0)
+        root = self.f.root.resolve()
+        found = sorted(Path(p).resolve().relative_to(root).as_posix()
+                       for files in detect(root)["files"].values() for p in files)
+        in_worktree = [p for p in found if p.startswith("app-a-work/")]
+        self.assertIn("app-a-work/src/app/Program.cs", in_worktree)
+        self.assertTrue(all(p.startswith("app-a-work/src/app/") for p in in_worktree), in_worktree)
+        self.assertIn("app-a/src/lib/Lib.cs", found)
 
 
 if __name__ == "__main__":
