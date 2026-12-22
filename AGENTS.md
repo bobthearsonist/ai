@@ -175,7 +175,7 @@ short form (`memory_*`) is not real and will match nothing in your tool list.
 | Question shape                                             | Tool                                                                                                                             | What it is                                                                 | Persistence                          |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------ |
 | "What did we decide? What does the user prefer?"           | **Memory MCP** (`mcp__mcpx__memory__*`, e.g. `mcp__mcpx__memory__search_nodes`)                                                   | Cross-session knowledge graph — entities + observations + relations        | Forever, across all agents/providers |
-| "What do we have on topic X?"                               | **Semantic search** (see "Searching by topic or by exact text")                                                                  | Search by meaning over indexed notes and code                              | As long as indexers run              |
+| "What do we have on topic X? What was the plan, and why?"   | **Semantic search** (see "Searching by topic or by exact text")                                                                  | Search by meaning over indexed notes and code                              | As long as indexers run              |
 | "Where is X called from? What's the path between A and B?" | **Graphify** (`graphify query/path/explain`)                                                                                     | Structural code graph — call/dependency relationships, community detection | As long as the graph file exists     |
 | "I need to reason through this step-by-step right now"     | **Sequential thinking** (`mcp__mcpx__sequential-thinking__sequentialthinking`)                                                    | Working memory for the current turn only — NOT durable                     | This turn only                       |
 
@@ -184,11 +184,13 @@ short form (`memory_*`) is not real and will match nothing in your tool list.
 Grep finds the characters you type. Semantic search finds passages by meaning, so it works when you
 don't know which words the author used.
 
-- **A topic, plan, decision or "have we done this before"**, in notes, docs or code: semantic search
-  first. If you are about to grep for a list of synonyms, you are here.
+- **A topic, a plan, the reasoning behind a decision, or "have we done this before"**, in notes, docs
+  or code: semantic search first. If you are about to grep for a list of synonyms, you are here.
 - **An exact string, identifier, error, ID, filename or known file, or every occurrence of
   something**: grep.
 - **What calls X, or how A reaches B**: Graphify.
+- **A preference or a short stored fact, including what was decided**: Memory MCP. It doesn't hold the
+  write-up, so use semantic search for that.
 
 This includes searches you start partway through a task, not only ones the user asks for.
 
@@ -215,7 +217,7 @@ If you catch yourself about to route to either, the correct destination is **Mem
 
 1. **Startup memory check** → Memory MCP only (`mcp__mcpx__memory__search_nodes`). Never a semantic index.
 2. **Topic lookup in notes, docs or code** → semantic search, then grep (see "Searching by topic or by exact text").
-3. **"Where in code is X / what calls Y / path from A to B"** → Graphify first; grep for an exact name.
+3. **"What calls Y / path from A to B"** → Graphify. For a named symbol, grep; for a concept ("where is auth handled"), rule 2.
 4. **"What did the user prefer / how do we do X here"** → **Memory MCP** (`mcp__mcpx__memory__search_nodes`). This used to say "Auto-memory first"; Auto-memory was disabled 2026-07-02 and is now a RETIRED LAYER — go straight to Memory MCP.
 5. **Hard reasoning task (debugging, architecture)** → Sequential thinking is *recommended*, not required (see Sequential Thinking, per the 2026-07-09 decision). Use other tools as the chain demands.
 
