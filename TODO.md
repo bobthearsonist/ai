@@ -4,7 +4,6 @@
 
 - [x] `ai-client-config` - AI coding client configuration paths
 - [x] `ai-repo-management` - AI repo structure management and validation
-- [x] `permissions-yaml` - Unified AI tool permissions management
 - [x] `skill-promotion` - Promote memory observations into skills
 
 ## In-Repo Agents
