@@ -9,7 +9,7 @@
 | Instructions | `~/AI/AGENTS.md` |
 | Skills | `~/AI/skills` |
 | Agents | `~/AI/agents` |
-| Permissions | `~/AI/permissions/permissions.yaml` |
+| Permissions | `~/AI/.rulesync/permissions.jsonc` (see [Permissions](permissions.md)) |
 
 For terminal-specific setup, see [GitHub Copilot CLI](copilot-cli.md).
 

@@ -71,7 +71,7 @@ flowchart LR
 ├── agents-without-plugins/
 ├── rules/
 ├── prompts/
-└── permissions/
+└── .rulesync/
 ```
 
 `skills/` and `agents/` are mostly sync output and are gitignored. Add shared repo-owned skills with `git add -f` only when they are intentionally internal toolkit skills. The `*-without-plugins` views are rebuilt by every sync for clients that load plugins; see [Plugins](plugins.md).

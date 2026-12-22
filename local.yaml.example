@@ -162,8 +162,6 @@ plugins:
 
 work:
   name: YourCompany
-  # CONSUMED: substituted for {{ADO_ORG}} in permissions/permissions.yaml
-  ado_org: yourcompany
   skills_path: /path/to/yourcompany-ai/skills/
   repositories_root: /path/to/repositories/
 

@@ -457,11 +457,13 @@ the answer as covering every item in the list.
 
 The following workflows activate only when their trigger condition is met.
 
-### Permissions YAML Sync
+### Permission Rules
 
 **Trigger**: Adding/suggesting auto-approve commands or configuring MCP tool permissions.
 
-Load `permissions-yaml` skill, update `~/ai/permissions/permissions.yaml`, and remind user to sync to other clients.
+Read `~/ai/docs/permissions.md`, edit `~/ai/.rulesync/permissions.jsonc`, show the user the
+`scripts/permissions.sh --dry-run` output, and run it without the flag once they agree. Never edit the
+permission lists in a client's own settings; the next run overwrites them.
 
 ### End of Session
 
