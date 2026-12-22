@@ -23,25 +23,28 @@ HEREDOC = re.compile(r"""<<-?\s*(?:(?P<q>['"])|(?P<escaped>\\))?(?P<tag>[A-Za-z_
 QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)""", re.S)
 WORD = re.compile(r"""\s*((?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)|[^\s"']+)+)""", re.S)
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
-            "&", "!", "{", "(", ".", "return"}
+            "&", "!", "{", "(", ".", "return", "-not"}
 ASSIGNMENT = re.compile(r"(?:[A-Za-z_]\w*\+?=|\$[\w:]+=)")
 VARIABLE = re.compile(r"\s*(?:\[[\w.]+(?:\[\])?\]\s*)?\$[\w:.]+(?:\[[^\]\s]*\])?\s*[-+*/]?=\s*")
 # Programs that run the command that follows them, with their options that take a value.
-WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "--user", "--group", "--host",
+WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "--user", "--group", "--host",
                      "--prompt", "--chdir"},
-            "uv": {"-p", "--python", "--with", "--project", "--directory"}, "gsudo": {"-u"},
+            "uv": {"-p", "--python", "--with", "--project", "--directory", "--group", "--extra", "--env-file",
+                   "--package"},
+            "gsudo": {"-u"},
             "env": {"-u", "-C", "--chdir"}, "time": {"-o", "-f"}, "nice": {"-n"}, "nohup": set(),
             "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
             "watch": {"-n", "--interval"}, "npx": {"-p", "--package"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"},
-            "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s"}}
+            "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s", "--max-args", "--max-procs", "--delimiter"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 POWERSHELLS = {"pwsh", "powershell"}
 SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
 SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
 BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
-POWERSHELL_BLOCK = re.compile(r"(?<=[\s)%?])\{")
+POWERSHELL_BLOCK = re.compile(r"(?:(?<=[\s)%?])|\b(?:try|else|finally|do))\{", re.I)
+QUOTE_IN_QUOTES = "'\"'\"'"  # an apostrophe inside a single-quoted word
 BACKSLASHES = re.compile(r"""\\+["']?""")
 CD_NAMES = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
 POPD_NAMES = {"popd", "pop-location"}
@@ -128,7 +131,7 @@ def split_command(command: str, powershell: bool = False) -> list[str]:
     """Split a shell command on unquoted ; & | and newlines, so each part is judged alone.
 
     Line continuations are joined and comments dropped. A heredoc or here-string body is
-    handed to the shells on the line that opens it, as one quoted argument, so
+    handed to the shell that opens it or that it is piped to, as one quoted argument, so
     `bash <<EOF ... EOF` reads as `bash '<body>'`; any other program only reads it as text.
     """
     parts, unterminated = _split(command, powershell, False)
@@ -140,28 +143,30 @@ def split_command(command: str, powershell: bool = False) -> list[str]:
 
 def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[str], bool]:
     parts, current, quote, i = [], [], None, 0
+    piped: list[bool] = []  # per part, whether its output feeds the next one
     opened_at = 0   # where the current quoted string began
     arithmetic = False  # after `((`, where `<<` is a shift
     heredocs, extra = [], []
     added: dict[int, list[str]] = {}  # heredoc bodies by the part whose shell reads them, last first
     continuation = "`" if powershell else "\\"
 
-    def flush():
+    def flush(pipe: bool = False):
         nonlocal arithmetic
         parts.append("".join(current))
+        piped.append(pipe)
         current.clear()
         arithmetic = False
 
     def fold(bodies: list[tuple[int, str]]):
-        """Hand each body to the first shell from its opener on: `bash <<A` or `cat <<A | bash`."""
+        """Hand each body to the first shell in its opener's pipeline: `bash <<A` or `cat <<A | bash`."""
         reader = None
         at = len(parts)
         for opened, body in reversed(bodies):
             while at > opened:
                 at -= 1
-                reader = at if SHELL_NAME.search(parts[at]) else reader
+                reader = at if SHELL_NAME.search(parts[at]) else reader if piped[at] else None
             if reader is not None:
-                added.setdefault(reader, []).append(" '" + body.replace("'", '"') + "'")
+                added.setdefault(reader, []).append(" " + quoted_word(body))
 
     while i < len(command):
         char = command[i]
@@ -196,7 +201,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
             body = command[command.index("\n", i) + 1:end]
             if mark == '"':
                 extra += [p for inner in substitutions(body, True, quoted=True) for p in split_command(inner, True)]
-            current.append("'" + "; ".join(b.strip() for b in body.split("\n") if b.strip()).replace("'", '"') + "'")
+            current.append(quoted_word(body))
             i = end + 3
             continue
         elif powershell and command.startswith("<#", i):
@@ -231,18 +236,18 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
                     while i + 1 < len(command):
                         end = command.find("\n", i + 1)
                         end = len(command) if end < 0 else end
-                        line, i = command[i + 1:end].strip(), end
-                        if line == tag:
+                        line, i = command[i + 1:end], end
+                        if line.strip() == tag:
                             break
                         body.append(line)
                     if not quoted:  # the shell runs substitutions in an unquoted heredoc
                         extra += [p for inner in substitutions("\n".join(body), False, quoted=True)
                                   for p in split_command(inner)]
-                    bodies.append((opened, "; ".join(b for b in body if b)))
+                    bodies.append((opened, "\n".join(body)))
                 fold(bodies)
                 heredocs = []
         elif char in ";&|":
-            flush()
+            flush(char == "|" and "|" not in (command[i - 1:i], command[i + 1:i + 2]))
         else:
             arithmetic = arithmetic or (char == "(" and current[-1:] == ["("])
             current.append(char)
@@ -251,6 +256,11 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
     for index, bodies in added.items():
         parts[index] += "".join(reversed(bodies))
     return [part.strip() for part in parts if part.strip()] + extra, quote is not None
+
+
+def quoted_word(text: str) -> str:
+    """``text`` as one single-quoted word; ``inner_script`` undoes it."""
+    return "'" + text.replace("'", QUOTE_IN_QUOTES) + "'"
 
 
 def within_block(head: str) -> str:
@@ -365,8 +375,8 @@ def end_of_word(text: str, i: int) -> int:
             i += 1
         elif text[i] == '"':
             double = not double
-        elif text[i] == "'" and not double:
-            i = text.find("'", i + 1)
+        elif text[i] == "`" or (text[i] == "'" and not double):
+            i = text.find(text[i], i + 1)
             if i < 0:
                 return len(text)
         i += 1
@@ -388,6 +398,9 @@ def strip_wrappers(text: str) -> tuple[str, bool]:
             continue
         if word.startswith(("(", "{", "&", "!")) and len(word) > 1:
             pos = found.start(1) + 1
+            continue
+        if word.startswith(("@(", "[void]")):  # PowerShell
+            pos = found.start(1) + (1 if word[0] == "@" else len("[void]"))
             continue
         assigned = ASSIGNMENT.match(word)
         if assigned:
@@ -425,13 +438,20 @@ def inner_script(head: str) -> tuple[str, bool] | None:
     flags = {"cmd": ("/c", "/k", "//c")}.get(name, ("-c", "-command"))
     if name in SHELLS:
         flag = next((n for n, w in enumerate(args) if re.fullmatch(r"-[a-z]*c", w)), None)
-        rest = args[flag + 1:flag + 2] if flag is not None else [a for a in args[-1:] if a.startswith("'")]
+        if flag is not None:
+            rest = args[flag + 1:flag + 2]
+        else:  # a script on stdin, unless the shell is given a script file
+            words = ["", *arguments(" " + " ".join(args[:-1]))]
+            stdin = "-s" in words or all(word.startswith("-") or re.fullmatch(r"-\w*o", before)
+                                         for before, word in zip(words, words[1:]))
+            rest = [a.removeprefix("<<<") for a in args[-1:] if stdin and a.lstrip("<")[:1] in ("'", '"')]
     else:
         flag = next((n for n, w in enumerate(args) if w.casefold() in flags), None)
         rest = [] if flag is None else args[flag + 1:]
     script = " ".join(rest)
+    script = script[1:] if script.startswith("$'") else script
     if len(rest) == 1 and len(script) > 1 and script[0] == script[-1] and script[0] in "'\"":
-        script = script[1:-1].replace('\\"', '"') if script[0] == '"' else script[1:-1]
+        script = script[1:-1].replace(*(('\\"', '"') if script[0] == '"' else (QUOTE_IN_QUOTES, "'")))
     # Backslashes are literal in cmd as they are in PowerShell.
     return (script, name not in SHELLS) if script else None
 

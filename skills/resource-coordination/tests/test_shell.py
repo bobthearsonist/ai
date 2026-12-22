@@ -28,14 +28,23 @@ class CommandPositionTests(unittest.TestCase):
                      "x=$(date) docker restart web", 'X="$(date +"%F %T")" docker restart web',
                      "X='a b' Y=\"c $(d e)\" docker restart web", "uv run docker restart web",
                      "sudo --user root docker restart web", "cat <<A | bash\ndocker restart web\nA",
-                     "cat <<A; bash <<B\nx\nA\ndocker restart web\nB", 'cmd /c "docker restart web"'):
+                     "cat <<A; bash <<B\nx\nA\ndocker restart web\nB",
+                     "bash <<'EOF'\nset -e  # it's strict\necho \"don't\"\ndocker \\\n  restart web\nEOF",
+                     "bash -x <<EOF > out.log\ndocker restart web\nEOF", "bash <<<'docker restart web'",
+                     "bash -euo pipefail <<'EOF'\ndocker restart web\nEOF", "bash -c $'docker restart web'",
+                     "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
+                     "X=`date +%F` docker restart web", "uv run --group dev docker restart web",
+                     "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
             self.assertEqual(read(text), ["docker restart web"], text)
 
     def test_powershell_reading(self):
         for text in ("& 'C:\\Program Files\\docker.exe' restart web", 'pwsh -Command "docker restart web"',
                      "if ($x) { docker restart web }", "docker restart `\n  web",
                      'cd "C:\\repo\\"; docker restart web', "$x = @'\nit's\n'@\ndocker restart web",
-                     "try { docker restart web } catch {}", "if ($x) { docker restart web } else { git status }", "try {docker restart web} catch { exit }",
+                     "try { docker restart web } catch {}", "if ($x) { docker restart web } else { git status }",
+                     "try{docker restart web}catch{}", "if($x){ls}else{docker restart web}",
+                     "$x = @(docker restart web)", "[void](docker restart web)",
+                     "if (-not (docker restart web)) {1}", "try {docker restart web} catch { exit }",
                      "'a' | %{docker restart web}", "'a' | ForEach-Object {docker restart web}",
                      "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
                      "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
@@ -49,7 +58,11 @@ class CommandPositionTests(unittest.TestCase):
         for text in ("echo 'use `docker restart web`'", 'grep -r "docker restart" .', "echo docker restart web",
                      "cat <<'EOF'\ndocker restart web $(docker restart web)\nEOF", "command -v docker restart",
                      'gh pr create --body "$(cat <<\'EOF\'\nit\'s "`docker restart web`"\n\ndocker restart web\nEOF\n)"',
-                     "cat <<\\EOF > n.md\ndocker restart web\nEOF", "cat <<'END-DOC' > n.md\ndocker restart web\nEND-DOC",
+                     "cat <<\\EOF > n.md\ndocker restart web\nEOF",
+                     "bash <<'EOF'\necho \"it's done; docker restart web\"\nEOF",
+                     "git commit -F - <<'A' && bash scripts/check.sh\nfix: x\n\ndocker restart web\nA",
+                     "bash deploy.sh <<'A'\ndocker restart web\nA",
+                     "bash <<'A'\ncat <<'B' > f\ndocker restart web\nB\nA", "cat <<'END-DOC' > n.md\ndocker restart web\nEND-DOC",
                      "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box 'docker restart web'",
                      'echo "say \\"hi; docker restart web\\""', "x=$(echo docker restart web)", "# docker restart web"):
             self.assertEqual(read(text), [], text)
