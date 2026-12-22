@@ -1069,7 +1069,14 @@ class TypeTests(LedgerCase):
     def test_a_slash_or_folder_typed_plainly_names_the_key_to_use(self):
         agent = self.agent("a")
         agent.register(definition("app", parts=[{"name": "dir", "kind": "path"}]))
-        self.assertIn("repo:org%2Fapp", str(self.fails("Invalid", agent.claim, "repo:org/app")))
+        other = self.agent("b")
+        other.claim("repo:org%2Fapp")
+        for attempt in (lambda: agent.claim("repo:org/app"), lambda: agent.claim("repo:org/app", mode="shared"),
+                        lambda: agent.claim("repo:org/app", wait={"timeoutMs": 1000}),
+                        lambda: agent.start("repo:org/app"),
+                        lambda: agent.report("repo:org/app", kind="repo")):
+            self.assertIn("repo:org%2Fapp", str(self.fails("Invalid", attempt)))
+        self.assertEqual(self.state()["requests"], [])
         folder = "/c/Repos/App" if os.name == "nt" else "/srv/App"
         right = ledger_keys.render(definition("app", parts=[{"name": "dir", "kind": "path"}]), {"dir": folder})
         self.assertIn(repr(right), str(self.fails("Invalid", agent.claim, "app:" + folder)))
