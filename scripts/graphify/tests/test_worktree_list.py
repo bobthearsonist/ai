@@ -280,7 +280,7 @@ class WriteTests(unittest.TestCase):
         self.f.run("--write")
         text = self.ignore.read_text()
         self.assertEqual(self.f.entries(text), ["app-a-work"])
-        self.assertIn("**/*.map\n\n# --- BEGIN managed", text)
+        self.assertIn("**/*.g.i.cs\n\n# --- BEGIN managed", text)
 
     def test_malformed_markers_refuse_to_write(self) -> None:
         broken = IGNORE_TEMPLATE.replace("# --- END managed worktrees ---\n", "")
