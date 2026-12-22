@@ -434,10 +434,13 @@ While it exists, each launch only appends its changed paths to
 `.pending_changes`. Remove it and the next locked rebuild drains the queue; to
 catch up at once, run the manual incremental rebuild above.
 
-A rebuild that fails at the memory cap creates the pause file itself
-(`graphify-job.py` exits 75 for that case): every retry would grow to the cap
-and fail again. The file says so; raise `GRAPHIFY_JOB_MEMORY_MB`, then delete
-it.
+A rebuild that fails at the memory cap (`graphify-job.py` exits 75), crashes,
+or finishes after skipping files for lack of memory creates the pause file
+itself, because every retry would end the same way. The file names the reason;
+fix it (usually by raising `GRAPHIFY_JOB_MEMORY_MB`), then delete the file. Any
+rebuild that ends abnormally, a time limit included, queues its changes and
+asks for an incremental pass, so nothing is lost. A manual rebuild started
+while paused prints that and fails.
 
 ## Worktree selection
 
