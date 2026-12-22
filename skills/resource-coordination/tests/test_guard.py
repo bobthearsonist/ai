@@ -1,12 +1,13 @@
 """Tests for scripts/guard.py.
 
-Most tests call the guard in-process with the ledger reader patched to return canned
-states, so they need no engine. The few that run the coordinator are marked and skip
-until the engine speaks schema 3.
+Most tests write a ledger snapshot by hand and call the hook in-process, so they need no
+engine. Command reading and pattern matching are covered by test_shell.py and test_types.py.
 """
+import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,998 +23,460 @@ COORDINATOR = SCRIPTS / "resource_room.py"
 sys.path.insert(0, str(SCRIPTS))
 
 import guard  # noqa: E402
-import ledger_registry  # noqa: E402
 
-ENGINE_READY = "adopt" in "".join(
-    p.read_text(encoding="utf-8") for p in (SCRIPTS / "resource_room.py", SCRIPTS / "resource_room_operations.py"))
+ABOUT = "Local clusters that the team's sessions share \u2014 caf\u00e9 \u2019"
+CLUSTER = {"type": "k3s", "about": ABOUT, "guard": ["k3d cluster stop|delete <name=dev>"],
+           "starts": ["k3d cluster start <name=dev>"]}
+BROKER = {"type": "broker", "about": "A message broker", "guard": ["brokerctl purge <queue>"]}
+# Overbroad on purpose: it matches every Python command, the coordinator's included.
+SCRIPTING = {"type": "scripting", "about": "Any Python run", "guard": ["python <name>"]}
 
-# Pattern probe verdicts are cached by pattern, so every test can share one folder.
-PROBE_CACHE = str(Path(tempfile.gettempdir()) / "resource-guard-test-probe")
-CLUSTER_VERBS = r"\bk3d\s+cluster\s+(?:start|stop|delete|edit)\b"
-REGISTRY = {
-    "version": 2,
-    "ignore": [r"^\s*git\s+commit\b"],
-    "pools": [{"name": "local-stack", "kind": "instance", "size": 1, "max": 4}],
-    "types": [{"type": "k3d-cluster", "parts": [{"name": "name"}], "pool": "local-stack"},
-              {"type": "deploy-env", "parts": [{"name": "name"}]}],
-    "resources": [
-        {"key": "docker:gateway", "why": "test gateway", "ambient": True,
-         "rules": [{"id": "gateway-restart", "all": [r"\bdocker\s+restart\b", r"\bgateway\b"],
-                    "none": [r"^\s*ssh\b"]}]},
-        {"key": "net:lan", "rules": [{"id": "lan-commit", "strict": True, "all": [r"\buci\s+commit\b"]}]},
-        {"key": "host:docker", "contains": ["docker:gateway"],
-         "rules": [{"id": "docker-quit", "all": [r"quit app \"?Docker"]}]},
-        {"key": "ha:core", "rules": [{"id": "ha-restart", "tool": r"mcp__.*__restart_ha"}]},
-        {"key": "stack:app", "rules": [
-            {"id": "app-start", "mode": "deny", "all": [r"\bstart-app-stack\b"],
-             "message": "The app stack is started by its own tool."}]},
-        {"key": "docker:index", "rules": [{"id": "index-restart", "all": [r"\bdocker\s+restart\b", r"\bindex\b"]}]},
-        {"key": "nas:box", "rules": [{"id": "nas-reboot", "strict": True,
-                                      "all": [r"\bssh\s+box\b", r"\breboot\b"]}]},
-        {"key": "browser:bridge", "rules": [{"id": "bridge-pipe-kill", "scope": "command",
-                                             "all": [r"\bpgrep\b.*bridge.*\|\s*xargs\s+kill\b"]}]},
-        {"key": "k3d-cluster:", "why": "a shared local cluster", "rules": [
-            {"id": "cluster-lifecycle", "all": [CLUSTER_VERBS],
-             "instance": {"type": "k3d-cluster", "args_after": r"\bcluster\s+(?:start|stop|delete|edit)\b",
-                          "default": {"name": "k3s-default"}, "opaque": r"\s(?:-a|--all)\b",
-                          "otherwise": "ask", "started": True}},
-            {"id": "cluster-create", "mode": "ask", "all": [r"\bk3d\s+cluster\s+create\b"],
-             "message": "creates a cluster the ledger does not track"},
-            {"id": "cluster-report", "mode": "use", "all": [r"\bk3d-report\b"],
-             "instance": {"type": "k3d-cluster", "args_after": r"\bk3d-report\b"}},
-            {"id": "cluster-images", "all": [r"\bk3d\s+image\s+import\b"],
-             "instance": {"type": "k3d-cluster", "flags": {"name": ["-c", "--cluster"]},
-                          "default": {"name": "k3s-default"}, "subkey": "images"}},
-            {"id": "cluster-nodes", "all": [r"\bk3d\s+node\s+stop\b"],
-             "instance": {"type": "k3d-cluster", "capture": r"(?P<name>k3d-\S+)", "capture_all": True,
-                          "strip": {"name": "k3d-"}, "map": {"name": {"main": "default"}},
-                          "otherwise": "deny"}},
-            {"id": "cluster-named", "all": [r"\bk3d-named\b"],
-             "instance": {"type": "k3d-cluster", "capture": r"--name[= ](?P<name>[^\s\"']+)"}},
-        ]},
-        {"key": "deploy-env:", "rules": [
-            {"id": "deploy-cwd", "all": [r"\bmake\s+deploy\b"],
-             "instance": {"type": "deploy-env", "cwd": r"(?P<name>[^/\\]+)$"}},
-            {"id": "deploy-flag", "all": [r"\bdeployctl\b"],
-             "instance": {"type": "deploy-env", "flags": {"name": ["-e", "--environment"]}}},
-            {"id": "deploy-fixed", "all": [r"\bdeploy-prod\b"],
-             "instance": {"type": "deploy-env", "fixed": {"name": "production"}}},
-        ]},
-    ],
-}
+
+def session(ident="S1", client="c-1", **extra):
+    return {"id": ident, "clientSession": client, "purpose": f"work of {ident}", "left": False, **extra}
+
+
+def claim(key, owner="S1", mode="exclusive", status="held", ident="C1", **extra):
+    return {"id": ident, "owner": owner, "roomId": "R1", "kind": "claim", "state": status, "busy": False,
+            "created": "2026-01-01T00:00:00Z", "suspendedBy": None,
+            "resources": [{"kind": "key", "identity": key, "mode": mode}], **extra}
 
 
 class GuardTestCase(unittest.TestCase):
-    """Writes a registry per test and points the environment at it."""
+    """A temp ledger root and host file path, named by the environment. Neither exists yet."""
 
     def setUp(self):
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="guard-test-")))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.ledger = self.tmp / "ledger"
-        self.registry_file = self.tmp / "registry.json"
-        self.write_registry()
-        self.env = {**os.environ, "RESOURCE_COORDINATION_REGISTRY": str(self.registry_file),
+        self.host_file = self.tmp / "registry.json"
+        self.log = self.tmp / "guard.log"
+        self.env = {**os.environ, "RESOURCE_COORDINATION_REGISTRY": str(self.host_file),
                     "RESOURCE_LEDGER_ROOT": str(self.ledger), "TMPDIR": str(self.tmp), "TEMP": str(self.tmp),
-                    "TMP": str(self.tmp)}
-        for name in ("CLAUDE_PLUGIN_ROOT", "RESOURCE_LEDGER_INTERACTIVE", "RESOURCE_GUARD_SHADOW"):
+                    "TMP": str(self.tmp), "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}
+        for name in ("CLAUDE_PLUGIN_ROOT", "RESOURCE_GUARD_SHADOW", "CLAUDE_CONFIG_DIR"):
             self.env.pop(name, None)
-        self.env["RESOURCE_GUARD_CACHE"] = PROBE_CACHE
-        patcher = mock.patch.dict(os.environ, self.env, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        tempdir = mock.patch.object(tempfile, "tempdir", str(self.tmp))
-        tempdir.start()
-        self.addCleanup(tempdir.stop)
-
-    def write_registry(self, **extra):
-        data = json.loads(self.registry_file.read_text()) if self.registry_file.exists() else dict(
-            json.loads(json.dumps(REGISTRY)), log=str(self.tmp / "guard.log"))
-        data.update(extra)
-        self.registry_file.write_text(json.dumps(data))
-
-    def add_resource(self, resource):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"].append(resource)
-        self.registry_file.write_text(json.dumps(data))
-
-    def log_entries(self):
-        path = self.tmp / "guard.log"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def run_guard(self, payload, event="pre-tool", env=None):
-        done = subprocess.run([sys.executable, str(GUARD), event], input=json.dumps(payload), capture_output=True,
-                              text=True, env=env or self.env, timeout=30)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout) if done.stdout.strip() else None
-
-    def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(GUARD), *args], capture_output=True, text=True, env=self.env,
-                              timeout=30)
-
-
-class SubprocessTest(GuardTestCase):
-    """The hook as the client runs it, against a missing ledger (no engine involved)."""
-
-    def hook(self, command=None, session="s-1", tool="Bash", tool_input=None, event="pre-tool", cwd=None):
-        payload = {"session_id": session, "tool_name": tool,
-                   "tool_input": tool_input if tool_input is not None else {"command": command}}
-        if cwd:
-            payload["cwd"] = cwd
-        return self.run_guard(payload, event)
-
-    def denied(self, *args, **kwargs):
-        result = self.hook(*args, **kwargs)
-        if result and "hookSpecificOutput" in result:
-            self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
-            return result["hookSpecificOutput"]["permissionDecisionReason"]
-        return None
-
-    def test_no_registry_is_a_no_op(self):
-        self.registry_file.unlink()
-        self.assertIsNone(self.hook("docker restart gateway"))
-
-    def test_unrelated_and_ignored_parts_pass(self):
-        self.assertIsNone(self.hook("docker ps"))
-        self.assertIsNone(self.hook("git commit -m 'docker restart gateway'"))
-        self.assertIsNone(self.hook("python3 /x/resource_room.py --action claim --request-json '{}'"))
-
-    def test_chained_parts_are_judged_separately(self):
-        self.assertIsNotNone(self.denied("git commit -m fix && docker restart gateway", session="a"))
-        self.assertIsNotNone(self.denied("echo resource_room.py; docker restart gateway", session="b"))
-        self.assertIsNotNone(self.denied("docker restart gateway && ssh nas uptime", session="d"))
-        self.assertIsNone(self.hook("ssh nas 'docker restart gateway'", session="e"))
-
-    def test_cwd_counts_as_context(self):
-        self.assertIsNotNone(self.denied("docker restart", session="a", cwd="/srv/gateway"))
-        self.assertIsNotNone(self.denied("cd /srv/gateway && docker restart", session="b"))
-        self.assertIsNone(self.hook("docker restart", session="c", cwd="/srv/other"))
-
-    def test_unclaimed_change_is_denied_and_retry_is_per_command(self):
-        reason = self.denied("docker restart gateway")
-        self.assertIn("docker:gateway", reason)
-        self.assertIn("session messaging", reason)
-        self.assertIn('"clientSession": "s-1"', reason)
-        self.assertNotIn("--action recover", reason)
-        self.assertIsNone(self.denied("docker restart gateway"), "an identical retry passes once")
-        self.assertIsNotNone(self.denied("docker restart gateway"), "the retry is used up")
-        self.assertIsNotNone(self.denied("docker restart gateway --time 5"), "another command is judged afresh")
-        self.assertFalse(self.ledger.exists(), "the guard must never create the ledger root")
-
-    def test_strict_and_deny_rules_never_get_a_retry(self):
-        self.assertIsNotNone(self.denied("uci commit network"))
-        self.assertIsNotNone(self.denied("uci commit network"))
-        reason = self.denied("start-app-stack")
-        self.assertIn("started by its own tool", reason)
-        self.assertIn("do not run this command yourself", reason)
-        self.assertIsNotNone(self.denied("start-app-stack"))
-
-    def test_instance_rules_get_no_retry_allowance(self):
-        self.assertIsNotNone(self.denied("k3d cluster stop spine"))
-        self.assertIsNotNone(self.denied("k3d cluster stop spine"))
-
-    def test_mcp_tool_rule(self):
-        self.assertIsNotNone(self.denied(tool="mcp__mcpx__hass-mcp__restart_ha", tool_input={}))
-        self.assertIsNone(self.hook(tool="mcp__mcpx__hass-mcp__get_entity", tool_input={"entity_id": "x"}))
-
-    def test_broken_registry_fails_open(self):
-        self.registry_file.write_text("{not json")
-        result = self.hook("uci commit network")
-        self.assertNotIn("hookSpecificOutput", result)
-        self.assertIn("skipped", result["systemMessage"])
-
-    def test_v1_turn_rule_fails_open_with_the_migration_message(self):
-        self.registry_file.write_text(json.dumps({"version": 1, "resources": [
-            {"key": "stack:app", "rules": [{"id": "t", "mode": "holder", "all": ["x"]}]}]}))
-        self.assertIn("Turn rules", self.hook("x")["systemMessage"])
-        done = self.run_cli("validate")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("references/registry.md", done.stdout)
-
-    def test_missing_session_id_fails_open(self):
-        self.assertIn("no session id", self.hook("docker restart gateway", session="")["systemMessage"])
-
-    def test_check_lists_matches_and_names(self):
-        self.assertIn("gateway-restart: claim docker:gateway", self.run_cli("check", "docker restart gateway").stdout)
-        self.assertIn("cluster-lifecycle: claim k3d-cluster:spine", self.run_cli("check", "k3d cluster stop spine").stdout)
-        self.assertIn("k3d-cluster: (unspelled)", self.run_cli("check", "k3d cluster stop --all").stdout)
-
-    def test_validate_reports_registry_errors(self):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"].append({"key": "x:y", "contains": ["missing:key"],
-                                  "rules": [{"id": "gateway-restart", "all": ["("]}]})
-        self.registry_file.write_text(json.dumps(data))
-        done = self.run_cli("validate")
-        self.assertEqual(done.returncode, 1)
-        for text in ("duplicate rule id", "contains unknown key missing:key", "pattern"):
-            self.assertIn(text, done.stdout)
-        self.assertIn("skipped", self.hook("docker restart gateway")["systemMessage"])
-
-    def test_validate_merges_a_fragment_and_reports_it(self):
-        fragments = self.tmp / "registry.d"
-        fragments.mkdir()
-        (fragments / "broker.json").write_text(json.dumps({
-            "types": [{"type": "message-broker", "parts": [{"name": "name"}]}],
-            "resources": [{"key": "message-broker:", "rules": [{"id": "stop", "all": [r"\bbroker\s+stop\b"],
-                           "instance": {"type": "message-broker", "args_after": r"\bstop\b"}}]}]}))
-        done = self.run_cli("validate")
-        self.assertEqual((done.returncode, done.stdout.strip().startswith("ok:")), (0, True), done.stdout)
-        self.assertIn("broker/stop: claim message-broker:main", self.run_cli("check", "broker stop main").stdout)
-        self.assertIn("message-broker:main", self.denied("broker stop main"))
-
-    def test_shadow_mode_logs_but_never_enforces(self):
-        self.write_registry(shadow=True)
-        self.assertIsNone(self.hook("uci commit network"))
-        entry = self.log_entries()[-1]
-        self.assertTrue(entry["shadow"])
-        self.assertEqual(entry["ours"], "deny")
-        self.assertFalse((self.tmp / "resource-guard").exists(), "shadow mode leaves enforcement markers alone")
-
-    def test_shadow_compares_with_a_reference_guard(self):
-        reference = self.tmp / "reference.py"
-        reference.write_text(
-            "import json, os, pathlib, sys\n"
-            "payload = json.load(sys.stdin)\n"
-            "pathlib.Path(os.environ['TMPDIR'], 'reference-ran').touch()\n"
-            "if 'uci' in payload['tool_input']['command']:\n"
-            "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny'}}))\n")
-        self.write_registry(shadow={"compare": [sys.executable, str(reference)]})
-        self.hook("uci commit network")
-        self.hook("docker restart gateway")
-        entries = [e for e in self.log_entries() if e.get("shadow")]
-        self.assertEqual([(e["ours"], e["reference"]) for e in entries], [("deny", "deny"), ("deny", "allow")])
-        self.assertFalse((self.tmp / "reference-ran").exists(), "the reference gets its own temp directory")
-        self.assertIn("shadow comparison: 1/2 agree", self.run_cli("report").stdout)
-
-    def test_crashing_and_blocking_references(self):
-        for name, body, expected in (("crash.py", "import sys\nsys.stderr.write('boom')\nsys.exit(1)\n", "error:exit 1"),
-                                     ("block.py", "import sys\nsys.stderr.write('no')\nsys.exit(2)\n", "deny"),
-                                     ("weird.py", "print('[]')\n", "error:output")):
-            (self.tmp / name).write_text(body)
-            self.write_registry(shadow={"compare": [sys.executable, str(self.tmp / name)]})
-            self.hook("uci commit network", session=name)
-            self.assertEqual([e for e in self.log_entries() if e.get("shadow")][-1]["reference"], expected)
-
-    def test_environment_cannot_switch_off_enforcement(self):
-        self.write_registry(shadow=False)
-        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "uci commit network"}}
-        self.assertIn("deny", json.dumps(self.run_guard(payload, env=dict(self.env, RESOURCE_GUARD_SHADOW="1"))))
-
-    def test_heredoc_to_ssh_is_judged_as_remote(self):
-        self.assertIn("nas:box", self.denied("ssh box <<'EOF'\nsudo reboot\nEOF"))
-        self.assertIsNone(self.hook("ssh box <<'EOF'\nuptime\nEOF", session="b"))
-
-    def test_continuations_comments_and_subshells(self):
-        self.assertIsNotNone(self.denied("docker \\\nrestart gateway", session="a"))
-        self.assertIsNotNone(self.denied("grep x f # it's fine\ndocker restart gateway", session="b"))
-        self.assertIsNotNone(self.denied("(cd /srv/gateway && docker restart)", session="c"))
-        self.assertIsNotNone(self.denied("git commit -m \"$(docker restart gateway)\"", session="e"))
-
-    def test_command_scope_rule_sees_the_whole_pipeline(self):
-        self.assertIsNotNone(self.denied("pgrep -f bridge | xargs kill"))
-
-    def test_several_rules_deny_once_and_retry_once(self):
-        reason = self.denied("docker restart gateway index")
-        self.assertIn("docker:gateway", reason)
-        self.assertIn("docker:index", reason)
-        self.assertIsNone(self.hook("docker restart gateway index"), "one retry covers every rule")
-
-    def test_retry_cannot_carry_a_different_command(self):
-        self.assertIsNotNone(self.denied("docker restart gateway"))
-        self.assertIsNotNone(self.denied("docker restart gateway; docker rm -f gateway"))
-
-    def test_suggested_coordinator_command_is_not_judged(self):
-        reason = self.denied("docker restart gateway")
-        join = next(line for line in reason.splitlines() if "--action join" in line)
-        join = join.replace("<what you are about to do>", "docker restart gateway to load config")
-        self.assertIsNone(self.hook(join, session="z"))
-
-    def test_ignored_command_that_writes_a_file_is_judged(self):
-        self.add_resource({"key": "config:guard", "rules": [
-            {"id": "guard-config", "strict": True, "tool": "Bash|Edit|Write",
-             "all": [r"registry(?:\.json|\.d/)|\.resource-ledger/"]}]})
-        data = json.loads(self.registry_file.read_text())
-        data["ignore"].append(r"^\s*(?:echo|cat|printf)\b")
-        self.registry_file.write_text(json.dumps(data))
-        self.assertIsNotNone(self.denied("echo '{}' > ~/.config/x/registry.d/x.json"))
-        self.assertIsNotNone(self.denied("cat > ~/.resource-ledger/state.json <<< '{'", session="b"))
-        self.assertIsNone(self.hook("echo registry.d is a folder", session="c"))
-        self.assertIsNotNone(self.denied(tool="Write", tool_input={"file_path": "/x/registry.json", "content": "{}"},
-                                         session="d"))
-
-    def test_trailing_substitution_in_an_ignored_command_is_judged(self):
-        data = json.loads(self.registry_file.read_text())
-        data["ignore"].append(r"^\s*(?:echo|ls|cat)\b")
-        self.registry_file.write_text(json.dumps(data))
-        self.assertIsNotNone(self.denied("echo $(docker restart gateway)"))
-        self.assertIsNotNone(self.denied("cat <(docker restart gateway)", session="b"))
-
-    def test_bad_fragment_is_skipped_and_ids_are_namespaced(self):
-        fragments = self.tmp / "registry.d"
-        fragments.mkdir()
-        (fragments / "broken.json").write_text("{nope")
-        (fragments / "work.json").write_text(json.dumps({"ignore": [r"^\s*cat\b"], "resources": [
-            {"key": "stack:work", "rules": [{"id": "work-thing", "all": [r"\bwork-thing\b"]}]}]}))
-        self.assertIn("docker:gateway", self.denied("docker restart gateway"), "the base registry still works")
-        self.assertIn("stack:work", self.denied("work-thing now", session="b"))
-        self.assertNotIn("hookSpecificOutput", self.hook("cat work-thing.log", session="c") or {},
-                         "a fragment's ignore applies to its rules")
-        self.assertIsNotNone(self.denied("cat x; docker restart gateway", session="d"),
-                             "but never to other resources' rules")
-        logged = [e for e in self.log_entries() if e.get("event") == "fragment-skipped"]
-        self.assertTrue(logged and "broken.json" in logged[0]["problem"])
-        self.assertIn("work/work-thing", self.run_cli("check", "work-thing").stdout)
-
-    def test_include_and_relative_include(self):
-        plugin = self.tmp / "plugin-cache"
-        for version in ("0.9.0", "0.10.0"):
-            (plugin / version).mkdir(parents=True)
-            (plugin / version / "registry.json").write_text(json.dumps({"resources": [
-                {"key": f"plugin:{version}", "rules": [{"id": f"plugin-{version}", "all": [r"\bplugin-thing\b"]}]}]}))
-        (self.tmp / "frag").mkdir()
-        (self.tmp / "frag" / "a.json").write_text(json.dumps({"resources": [
-            {"key": "rel:thing", "rules": [{"id": "rel-thing", "all": [r"\brel-thing\b"]}]}]}))
-        self.write_registry(include=[str(plugin / "*" / "registry.json"), "frag/*.json"])
-        self.assertIn("plugin:0.10.0", self.denied("plugin-thing go"), "the newest include match wins")
-        self.assertIn("rel:thing", self.denied("rel-thing go", session="b"))
-
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFOs exist only on POSIX")
-    def test_malformed_fragments_never_disable_the_base_rules(self):
-        fragments = self.tmp / "registry.d"
-        fragments.mkdir()
-        for index, text in enumerate(['{"resources":[1]}', '{"resources":[{"key":5}]}', '{"ignore":5,"resources":[]}',
-                                      '{"resources":[{"key":"a:f","rules":[{"id":"z","all":"()"}]}]}']):
-            (fragments / f"bad{index}.json").write_text(text)
-        (fragments / "utf.json").write_bytes(b"\xff\xfe")
-        (fragments / "deep.json").write_text("[" * 100000 + "]" * 100000)
-        os.mkfifo(fragments / "fifo.json")
-        self.assertIn("docker:gateway", self.denied("docker restart gateway"))
-        done = self.run_cli("validate")
-        self.assertIn("not a regular file", done.stdout)
-
-    def test_malformed_fragments_without_fifos(self):
-        fragments = self.tmp / "registry.d"
-        fragments.mkdir()
-        for index, text in enumerate(['{"resources":[1]}', '{"resources":[{"key":5}]}', '{"ignore":5,"resources":[]}',
-                                      '{"resources":[{"key":"a:f","rules":[{"id":"z","all":"()"}]}]}']):
-            (fragments / f"bad{index}.json").write_text(text)
-        (fragments / "utf.json").write_bytes(b"\xff\xfe")
-        (fragments / "deep.json").write_text("[" * 100000 + "]" * 100000)
-        self.assertIn("docker:gateway", self.denied("docker restart gateway"))
-        self.assertEqual(self.run_cli("validate").returncode, 1)
-
-    def test_backtracking_patterns_are_rejected(self):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"][0]["rules"][0]["all"].append(r"^(\s*\S*)*$Z")
-        self.registry_file.write_text(json.dumps(data))
-        self.assertIn("backtracks exponentially", self.run_cli("validate").stdout)
-
-    def test_guard_key_silences_another_plugins_copy(self):
-        self.write_registry(guard="acme-resources")
-        plugin = self.tmp / "plugin"
-        (plugin / ".claude-plugin").mkdir(parents=True)
-        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "uci commit network"}}
-        for name, expected in (("other-plugin", None), ("acme-resources", "deny")):
-            (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}))
-            result = self.run_guard(payload, env=dict(self.env, CLAUDE_PLUGIN_ROOT=str(plugin)))
-            self.assertEqual(result and result["hookSpecificOutput"]["permissionDecision"], expected, name)
-        self.assertIsNone(self.run_guard(payload), "no plugin root means the skill's own name, which differs")
-        self.write_registry(guard="resource-coordination")
-        self.assertIsNotNone(self.run_guard(payload))
-        self.assertIsNone(self.run_guard({"session_id": "s-1", "event": "end"}, event="session-end"))
-
-    def test_environment_cannot_make_unattended_calls_ask(self):
-        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "k3d cluster create dev"},
-                   "transcript_path": "/tmp/t.jsonl"}
-        ask = self.run_guard(payload)["hookSpecificOutput"]
-        self.assertEqual(ask["permissionDecision"], "ask")
-        self.assertEqual(self.run_guard(payload)["permissionDecision"], "ask", "Copilot reads the top-level shape")
-        denied = self.run_guard(payload, env=dict(self.env, RESOURCE_LEDGER_INTERACTIVE="0"))
-        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_redaction(self):
-        for secret, text in [("abc123def456", "curl -H 'Authorization: Bearer abc123def456' x"),
-                             ("hunter2", "curl -u admin:hunter2 x"), ("hunter2", "redis-cli -a hunter2"),
-                             ("s3cr3t", "curl -H 'X-Auth-Token: s3cr3t' x"), ("pw", "git clone https://me:pw@host/r")]:
-            self.assertNotIn(secret, guard.redact(text), text)
-        for kept in ["docker compose -p playwright down", "docker restart " + "a1" * 32]:
-            self.assertEqual(guard.redact(kept), kept)
-
-
-def state(claims=(), instances=(), requests=()):
-    return {"schema": 3, "sessions": [
-        {"id": "S1", "clientSession": "s-1", "purpose": "mine", "left": None},
-        {"id": "S2", "clientSession": "s-2", "purpose": "tuning the mesh", "left": None},
-        {"id": "S3", "clientSession": "s-1", "purpose": "second room", "left": None}],
-        "claims": list(claims), "requests": list(requests), "instances": list(instances)}
-
-
-def claim(key, mode="exclusive", owner="S1", status="held", cid="C1", busy=False):
-    return {"id": cid, "owner": owner, "roomId": "R1", "kind": "claim", "state": status, "busy": busy,
-            "created": "2026-01-01T00:00:00Z", "purpose": "p",
-            "resources": [{"kind": "key", "identity": key, "mode": mode}]}
-
-
-def running(key):
-    return {"key": key, "type": key.split(":")[0], "pool": "local-stack", "state": "running", "source": "managed"}
-
-
-class EvaluateTest(GuardTestCase):
-    """The decision logic with canned ledger states."""
-
-    def decide(self, command, ledger=None, session="s-1", cwd="", tool="Bash", info=None, **payload):
-        data = {"session_id": session, "tool_name": tool, "tool_input": {"command": command},
-                "transcript_path": "/tmp/t.jsonl", **payload}
-        if cwd:
-            data["cwd"] = cwd
-        registry = ledger_registry.load(self.registry_file)
-        with mock.patch.object(guard, "inspect_ledger", return_value=(ledger or state(), info or {}, None)):
-            output, record = guard.evaluate(registry, data)
-        return output, record
-
-    def verdict(self, command, ledger=None, **kwargs):
-        output, _ = self.decide(command, ledger, **kwargs)
-        if not output:
-            return "allow", ""
-        specific = output["hookSpecificOutput"]
-        return specific["permissionDecision"], specific["permissionDecisionReason"]
-
-    def keys(self, rule_id, command, cwd=""):
-        registry = ledger_registry.load(self.registry_file)
-        found = [m for m in guard.matching_rules(registry, "Bash", {"command": command}, cwd) if m.rule.id == rule_id]
-        self.assertTrue(found, f"{rule_id} did not match {command!r}")
-        return guard.rule_needs(registry, found[0].rule, found)
-
-    # Coverage ------------------------------------------------------------
-
-    def test_claim_allows_and_release_denies_again(self):
-        self.assertEqual(self.verdict("docker restart gateway", state([claim("docker:gateway")]))[0], "allow")
-        self.assertEqual(self.verdict("docker restart gateway", state())[0], "deny")
-
-    def test_my_other_ledger_session_counts(self):
-        self.assertEqual(self.verdict("uci commit network", state([claim("net:lan", owner="S3")]))[0], "allow")
-
-    def test_holder_is_named_and_orphans_are_adoptable(self):
-        held = state([claim("net:lan", owner="S2")])
-        reason = self.verdict("uci commit network", held)[1]
-        self.assertIn("tuning the mesh", reason)
-        orphan = state([claim("net:lan", owner="S2", status="orphaned", cid="C9")])
-        decision, reason = self.verdict("uci commit network", orphan, info={"alive": {"S2": False}})
-        self.assertEqual(decision, "deny")
-        self.assertIn("adoptable, claim C9", reason)
-        self.assertIn("[its session is gone]", reason)
-        self.assertIn("--action adopt", reason)
-        busy = state([claim("net:lan", owner="S2", status="orphaned", busy=True)])
-        self.assertIn("its processes still run", self.verdict("uci commit network", busy)[1])
-
-    def test_orphaned_claim_is_not_access_but_attention_is(self):
-        self.assertEqual(self.verdict("uci commit network", state([claim("net:lan", status="orphaned")]))[0], "deny")
-        self.assertEqual(self.verdict("uci commit network", state([claim("net:lan", status="attention")]))[0], "allow")
-
-    def test_shared_claim_does_not_allow_a_change_and_gets_advice(self):
-        decision, reason = self.verdict("uci commit network", state([claim("net:lan", mode="shared")]))
-        self.assertEqual(decision, "deny")
-        self.assertIn("only a shared claim", reason)
-
-    def test_suspended_claim_is_not_access_but_the_freeze_claim_is(self):
-        frozen = {"roomId": "R1", "generation": 1, "freezeClaimId": "F1"}
-        ledger = state([dict(claim("docker:gateway"), suspendedBy=frozen)])
-        decision, reason = self.verdict("docker restart gateway", ledger)
-        self.assertEqual(decision, "deny")
-        self.assertIn("suspended by a frozen barrier", reason)
-        freeze = dict(claim("docker:gateway", cid="F1"), kind="freeze", suspendedBy=None)
-        self.assertEqual(self.verdict("docker restart gateway", state([freeze]))[0], "allow")
-
-    def test_attention_claim_advice_is_release_with_resolved(self):
-        ledger = state([claim("docker:gateway", owner="S2", status="attention")])
-        reason = self.verdict("docker restart gateway", ledger)[1]
-        self.assertIn("`release`s it with `resolved`", reason)
-        self.ledger.mkdir()
-        (self.ledger / "state.json").write_text("{}")
-        with mock.patch.object(guard, "inspect_ledger", return_value=(ledger, {}, None)), \
-                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            guard.status()
-        self.assertIn("`release` with `resolved`", out.getvalue())
-        self.assertNotIn("`leave`", out.getvalue())
-
-    def test_use_accepts_shared(self):
-        self.assertEqual(self.verdict("k3d-report spine", state([claim("k3d-cluster:spine", mode="shared")]))[0],
-                         "allow")
-        self.assertEqual(self.verdict("k3d-report spine", state())[0], "deny")
-
-    def test_parent_claim_covers_what_it_contains(self):
-        self.assertEqual(self.verdict("docker restart gateway", state([claim("host:docker")]))[0], "allow")
-        decision, reason = self.verdict('osascript -e \'quit app "Docker"\'', state([claim("docker:gateway")]))
-        self.assertEqual(decision, "deny")
-        self.assertIn("host:docker", reason)
-
-    def test_other_sessions_claim_does_not_count(self):
-        self.assertEqual(self.verdict("uci commit network", state([claim("net:lan", owner="S2")]))[0], "deny")
-
-    def test_deny_rule_never_passes(self):
-        decision, reason = self.verdict("start-app-stack", state([claim("stack:app")]))
-        self.assertEqual(decision, "deny")
-        self.assertIn("started by its own tool", reason)
-
-    # Instance names ------------------------------------------------------
-
-    def test_instance_from_positional_and_default(self):
-        self.assertEqual(self.keys("cluster-lifecycle", "k3d cluster stop spine"), (["k3d-cluster:spine"], []))
-        self.assertEqual(self.keys("cluster-lifecycle", "k3d cluster start"), (["k3d-cluster:k3s-default"], []))
-        self.assertEqual(self.keys("cluster-lifecycle", "k3d cluster stop a b"),
-                         (["k3d-cluster:a", "k3d-cluster:b"], []))
-        self.assertEqual(self.keys("cluster-lifecycle", "k3d cluster stop --timeout=5 spine"),
-                         (["k3d-cluster:spine"], []))
-
-    def test_command_words_are_normalised(self):
-        for command in ('& "C:\\Program Files\\k3d\\k3d.exe" cluster stop spine', "/usr/local/bin/k3d cluster stop spine",
-                        "'k3d.cmd' cluster stop spine", "K3D.PS1 cluster stop spine"):
-            self.assertEqual(self.keys("cluster-lifecycle", command), (["k3d-cluster:spine"], []), command)
-
-    def test_redirections_are_not_names(self):
-        for command in ("k3d cluster stop spine 2>/dev/null", "k3d cluster stop spine>out.txt",
-                        "k3d cluster stop spine >> log 2>&1", "k3d cluster stop 2>err.log spine"):
-            self.assertEqual(self.keys("cluster-lifecycle", command), (["k3d-cluster:spine"], []), command)
-
-    def test_instance_from_flags(self):
-        self.assertEqual(self.keys("cluster-images", "k3d image import x.tar -c spine"),
-                         (["k3d-cluster:spine/images"], []))
-        self.assertEqual(self.keys("cluster-images", "k3d image import x.tar --cluster=spine"),
-                         (["k3d-cluster:spine/images"], []))
-        self.assertEqual(self.keys("cluster-images", "k3d image import x.tar -c a -c b"),
-                         (["k3d-cluster:a/images", "k3d-cluster:b/images"], []))
-        self.assertEqual(self.keys("cluster-images", "k3d image import x.tar"),
-                         (["k3d-cluster:k3s-default/images"], []), "default after flags")
-
-    def test_instance_from_capture_with_strip_and_map(self):
-        self.assertEqual(self.keys("cluster-nodes", "k3d node stop k3d-spine-server-0"),
-                         (["k3d-cluster:spine-server-0"], []))
-        self.assertEqual(self.keys("cluster-nodes", "k3d node stop k3d-main k3d-MAIN k3d-other"),
-                         (["k3d-cluster:default", "k3d-cluster:other"], []), "map is case-insensitive and dedupes")
-        self.assertEqual(self.keys("cluster-named", "k3d-named --name='two words'"), ([], ["k3d-cluster:"]),
-                         "a capture that does not match leaves the name unknown")
-        self.assertEqual(self.keys("cluster-named", "k3d-named --name spine"), (["k3d-cluster:spine"], []))
-
-    def test_instance_from_cwd_and_fixed(self):
-        self.assertEqual(self.keys("deploy-cwd", "make deploy", cwd="/work/staging"), (["deploy-env:staging"], []))
-        self.assertEqual(self.keys("deploy-cwd", "cd ../prod && make deploy", cwd="/work/staging"),
-                         (["deploy-env:prod"], []))
-        self.assertEqual(self.keys("deploy-fixed", "deploy-prod"), (["deploy-env:production"], []))
-
-    def test_unnamed_instance_is_unspelled(self):
-        self.assertEqual(self.keys("deploy-flag", "deployctl run"), ([], ["deploy-env:"]))
-        self.assertEqual(self.keys("deploy-flag", "deployctl -e $ENV"), ([], ["deploy-env:"]))
-        self.assertEqual(self.keys("cluster-lifecycle", 'k3d cluster stop "unterminated'), ([], ["k3d-cluster:"]))
-        self.assertEqual(self.keys("cluster-lifecycle", "k3d cluster stop *"), ([], ["k3d-cluster:"]))
-
-    def test_every_named_instance_needs_cover(self):
-        both = state([claim("k3d-cluster:a")], [running("k3d-cluster:a"), running("k3d-cluster:b")])
-        decision, reason = self.verdict("k3d cluster stop a b", both)
-        self.assertEqual(decision, "deny")
-        self.assertIn("k3d-cluster:b", reason)
-        self.assertNotIn('"identity": "k3d-cluster:a"', reason)
-        both = state([claim("k3d-cluster:a"), claim("k3d-cluster:b", cid="C2")],
-                     [running("k3d-cluster:a"), running("k3d-cluster:b")])
-        self.assertEqual(self.verdict("k3d cluster stop a b", both)[0], "allow")
-
-    def test_subkey_is_covered_by_its_parent_but_not_the_reverse(self):
-        self.assertEqual(self.verdict("k3d image import x.tar -c spine",
-                                      state([claim("k3d-cluster:spine")]))[0], "allow")
-        self.assertEqual(self.verdict("k3d image import x.tar -c spine",
-                                      state([claim("k3d-cluster:spine/images")]))[0], "allow")
-        self.assertEqual(self.verdict("k3d cluster stop spine", state([claim("k3d-cluster:spine/images")],
-                                      [running("k3d-cluster:spine")]))[0], "deny")
-
-    def test_opaque_needs_the_type_root_else_otherwise(self):
-        decision, reason = self.verdict("k3d cluster stop --all", state([claim("k3d-cluster:spine")]))
-        self.assertEqual(decision, "ask", "otherwise: ask")
-        self.assertIn("does not spell out", reason)
-        root = state([claim("k3d-cluster:")])
-        self.assertEqual(self.verdict("k3d cluster stop --all", root)[0], "allow", "started is not judged for roots")
-        self.assertEqual(self.verdict("k3d cluster stop -a", root)[0], "allow")
-        decision, reason = self.verdict("k3d node stop k3d-$NAME", state([claim("k3d-cluster:spine")]))
-        self.assertEqual(decision, "deny", "otherwise: deny")
-        self.assertIn("`k3d-cluster:`", reason)
-        self.assertEqual(self.verdict("k3d node stop k3d-$NAME", root)[0], "allow")
-        data = json.loads(self.registry_file.read_text())
-        rule = data["resources"][-2]["rules"][0]
-        rule["instance"]["otherwise"] = "allow"
-        self.registry_file.write_text(json.dumps(data))
-        self.assertEqual(self.verdict("k3d cluster stop --all", state())[0], "allow")
-
-    def test_root_claim_covers_named_instances(self):
-        root = state([claim("k3d-cluster:")], [running("k3d-cluster:spine")])
-        self.assertEqual(self.verdict("k3d cluster stop spine", root)[0], "allow")
-
-    def test_started_requires_a_recorded_instance(self):
-        held = [claim("k3d-cluster:spine")]
-        decision, reason = self.verdict("k3d cluster start spine", state(held))
-        self.assertEqual(decision, "deny")
-        self.assertIn("--action start", reason)
-        self.assertIn('"instance": "k3d-cluster:spine"', reason)
-        self.assertNotIn("--action claim", reason, "already claimed: only the start is missing")
-        self.assertEqual(self.verdict("k3d cluster start spine", state(held, [running("k3d-cluster:spine")]))[0],
-                         "allow")
-        self.assertEqual(self.verdict("k3d cluster start spine", state(held, [running("k3d-cluster:other")]))[0],
-                         "deny")
-        keyed = state(held)
-        keyed["instances"] = {"k3d-cluster:spine": {"state": "running"}}
-        self.assertEqual(self.verdict("k3d cluster start spine", keyed)[0], "allow", "a mapping works too")
-
-    def test_deny_text_for_an_unclaimed_instance(self):
-        decision, reason = self.verdict("k3d cluster stop spine")
-        self.assertEqual(decision, "deny")
-        self.assertIn("a shared local cluster", reason)
-        self.assertIn('"identity": "k3d-cluster:spine", "mode": "exclusive"', reason)
-        self.assertIn('"clientSession": "s-1"', reason)
-        self.assertIn("--action start", reason)
-        self.assertNotIn("passes once", reason)
-
-    def test_ask_prompts_when_attended(self):
-        decision, reason = self.verdict("k3d cluster create dev")
-        self.assertEqual(decision, "ask")
-        self.assertIn("creates a cluster the ledger does not track", reason)
-        self.assertEqual(self.verdict("k3d cluster create dev", transcript_path="/tmp/t.jsonl")[0], "ask")
-
-    # Unattended ----------------------------------------------------------
-
-    def test_registry_flag_makes_ask_a_deny(self):
-        self.write_registry(interactive=False)
-        decision, reason = self.verdict("k3d cluster create dev")
-        self.assertEqual(decision, "deny")
-        self.assertIn("unattended", reason)
-
-    def test_environment_variable_makes_ask_a_deny(self):
-        with mock.patch.dict(os.environ, {"RESOURCE_LEDGER_INTERACTIVE": "0"}):
-            self.assertEqual(self.verdict("k3d cluster create dev")[0], "deny")
-        with mock.patch.dict(os.environ, {"RESOURCE_LEDGER_INTERACTIVE": "1"}):
-            self.assertEqual(self.verdict("k3d cluster create dev")[0], "ask")
-
-    def test_permission_mode_makes_ask_a_deny(self):
-        for mode in ("bypassPermissions", "dontAsk"):
-            self.assertEqual(self.verdict("k3d cluster create dev", permission_mode=mode)[0], "deny", mode)
-        self.assertEqual(self.verdict("k3d cluster create dev", permission_mode="default")[0], "ask")
-
-    def test_copilot_payload_makes_ask_a_deny(self):
-        registry = ledger_registry.load(self.registry_file)
-        payload = {"sessionId": "cp-1", "toolName": "bash", "toolArgs": json.dumps({"command": "k3d cluster create x"})}
-        with mock.patch.object(guard, "inspect_ledger", return_value=(state(), {}, None)):
-            output, record = guard.evaluate(registry, payload)
-        self.assertEqual(output["permissionDecision"], "deny")
-        self.assertEqual(record["client"], "copilot")
-
-    def test_unattended_ask_for_an_opaque_name_denies(self):
-        self.write_registry(interactive=False)
-        decision, reason = self.verdict("k3d cluster stop --all", state([claim("k3d-cluster:spine")]))
-        self.assertEqual(decision, "deny")
-        self.assertIn("`k3d-cluster:`", reason, "the deny names the claim that would satisfy it")
-
-    # Ledger problems -----------------------------------------------------
-
-    def test_unreadable_ledger_allows_and_says_so_unless_the_rule_says_otherwise(self):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"][1]["rules"][0]["unreadable"] = "deny"
-        self.registry_file.write_text(json.dumps(data))
-        registry = ledger_registry.load(self.registry_file)
-        problem = "the resource ledger could not be read (OSError)"
-        for command, expected in (("uci commit network", "deny"), ("docker restart gateway", "allow")):
-            payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": command}}
-            with mock.patch.object(guard, "inspect_ledger", return_value=(None, {}, problem)):
-                output, _ = guard.evaluate(registry, payload)
-            if expected == "deny":
-                self.assertIn("cannot be checked", output["hookSpecificOutput"]["permissionDecisionReason"])
+        for patcher in (mock.patch.dict(os.environ, self.env, clear=True),
+                        mock.patch.object(tempfile, "tempdir", str(self.tmp)),
+                        mock.patch.object(guard, "DEFAULT_LOG", self.log)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def host(self, **data):
+        self.host_file.write_text(json.dumps(data), encoding="utf-8")
+
+    def snapshot(self, *definitions, raw=None, sessions=None, rooms=None, claims=(), instances=()):
+        self.ledger.mkdir(exist_ok=True)
+        if raw is None:
+            sessions = [session()] if sessions is None else sessions
+            rooms = [{"id": "R1", "members": [s["id"] for s in sessions]}] if rooms is None else rooms
+            state = {"sessions": sessions, "rooms": rooms, "claims": list(claims), "requests": [],
+                     "instances": [{"key": key, "source": "managed", "pool": None} for key in instances],
+                     "types": {d["type"]: {"definition": d, "generation": 3} for d in definitions}}
+            raw = json.dumps({"schema": 3, "sha256": "unchecked", "data": state})
+        (self.ledger / "state.json").write_text(raw, encoding="utf-8")
+
+    def hook(self, command, client="c-1", tool="Bash", **payload):
+        return guard.pre_tool({"session_id": client, "tool_name": tool, "transcript_path": "t",
+                               "tool_input": {"command": command}, **payload})
+
+    def denied(self, command, **kwargs):
+        result = self.hook(command, **kwargs)
+        self.assertIsNotNone(result, "the guard allowed the call")
+        self.assertEqual(result["permissionDecision"], "deny", result)
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecisionReason"], result["permissionDecisionReason"])
+        return result["permissionDecisionReason"]
+
+    def message(self, command, **kwargs):
+        result = self.hook(command, **kwargs)
+        self.assertNotIn("permissionDecision", result or {})
+        return (result or {}).get("systemMessage", "")
+
+    def entries(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def calls(self, reason, powershell=False):
+        """Each printed coordinator call as (action, request, the lines that make it)."""
+        found, lines = [], reason.splitlines()
+        for index, line in enumerate(lines):
+            if "resource_room.py" not in line:
+                continue
+            words = shlex.split(line, posix=not powershell)
+            action = words[words.index("--action") + 1]
+            if powershell:
+                self.assertTrue(line.startswith("& '"), line)
+                written = lines[index - 1]
+                prefix = "[IO.File]::WriteAllText($request, '"
+                self.assertTrue(written.startswith(prefix) and written.endswith("')"), written)
+                request = json.loads(written[len(prefix):-2].replace("''", "'"))
+                block = lines[index - 2:index + 1]
             else:
-                self.assertIn("unchecked", output["systemMessage"])
+                request = json.loads(words[words.index("--request-json") + 1])
+                block = [line]
+            found.append((action, request, "\n".join(block)))
+        return found
 
-    def test_busy_ledger_denies_instead_of_allowing(self):
-        registry = ledger_registry.load(self.registry_file)
-        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "docker restart gateway"}}
-        with mock.patch.object(guard, "inspect_ledger", return_value=(None, {}, "busy: another process holds it")):
-            output, record = guard.evaluate(registry, payload)
-        self.assertIn("busy", output["hookSpecificOutput"]["permissionDecisionReason"])
-        self.assertEqual(record["decision"], "deny-busy")
-
-    def test_busy_read_is_retried_once(self):
-        busy = (None, {}, "busy: held")
-        good = (state(), {}, None)
-        with mock.patch.object(guard, "_inspect_once", side_effect=[busy, good]) as once, \
-                mock.patch.object(guard.time, "sleep"):
-            self.assertEqual(guard.inspect_ledger(self.ledger)[2], None)
-        self.assertEqual(once.call_count, 2)
-
-    def test_boot_change_is_explained_without_a_recovery_ritual(self):
-        decision, reason = self.verdict("uci commit network", state([claim("net:lan", owner="S2", status="orphaned")]),
-                                        info={"bootChanged": True})
-        self.assertIn("reboot", reason)
-        self.assertNotIn("--action recover", reason)
-
-    def test_missing_ledger_is_an_empty_state_and_requires_ledger_rules_skip(self):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"].append({"key": "stack:any", "rules": [
-            {"id": "any-use", "requires_ledger": True, "all": [r"\buse-any-stack\b"]}]})
-        self.registry_file.write_text(json.dumps(data))
-        self.assertEqual(guard.inspect_ledger(self.ledger)[1], {"missing": True})
-        self.assertEqual(self.verdict("use-any-stack", info={"missing": True})[0], "allow")
-        self.assertEqual(self.verdict("use-any-stack", state())[0], "deny")
-
-    def test_status_lists_orphans_and_how_to_adopt(self):
-        ledger = state([claim("net:lan", owner="S2", status="orphaned", cid="C7"),
-                        claim("docker:gateway", status="attention", cid="C8")], [running("k3d-cluster:spine")])
-        info = {"alive": {"S1": True, "S2": False}, "pools": [{"name": "local-stack", "used": 2, "size": 1,
-                                                                "over": True}]}
-        with mock.patch.object(guard, "inspect_ledger", return_value=(ledger, info, None)), \
-                mock.patch("builtins.print") as printed:
-            self.assertEqual(guard.status(), 0)
-        text = "\n".join(str(call.args[0]) for call in printed.call_args_list)
-        for expected in ("[client gone]", "[orphaned]", "[attention]", "--action adopt", "needing attention",
-                         "instance k3d-cluster:spine", "pool local-stack: 2/1 used (over capacity)"):
-            self.assertIn(expected, text)
-
-    # Session end ---------------------------------------------------------
-
-    def test_session_end_leaves_each_own_session(self):
-        calls = []
-        ledger = state([claim("net:lan")])
-        ledger["sessions"].append({"id": "S4", "clientSession": "s-1", "purpose": "gone", "left": "2026"})
-        with mock.patch.object(guard, "inspect_ledger", return_value=(ledger, {}, None)), \
-                mock.patch.object(guard, "coordinator", side_effect=lambda root, action, req: calls.append(
-                    (action, req)) or "ok"):
-            done = guard.session_end({"session_id": "s-1"})
-        self.assertEqual(calls, [("leave", {"sessionId": "S1"}), ("leave", {"sessionId": "S3"})])
-        self.assertEqual(done, ["leave S1: ok", "leave S3: ok"])
-
-    def test_session_end_in_shadow_mode_changes_nothing(self):
-        self.write_registry(shadow=True)
-        with mock.patch.object(guard, "inspect_ledger", return_value=(state(), {}, None)), \
-                mock.patch.object(guard, "coordinator") as coordinator:
-            done = guard.session_end({"session_id": "s-1"})
-        coordinator.assert_not_called()
-        self.assertEqual(done, ["leave S1: shadow", "leave S3: shadow"])
-
-    def test_session_end_without_a_session_or_ledger_does_nothing(self):
-        self.assertEqual(guard.session_end({}), [])
-        with mock.patch.object(guard, "inspect_ledger", return_value=(None, {}, "busy: held")):
-            self.assertEqual(guard.session_end({"session_id": "s-1"}), ["skipped: busy: held"])
-
-    def test_ledger_command_passes_root_and_registry_explicitly(self):
-        command = guard.coordinator_command(Path("/r"), Path("/reg.json"), "inspect")
-        self.assertEqual(command[1:], [str(COORDINATOR), "--root", str(Path("/r")), "--registry",
-                                       str(Path("/reg.json")), "--action", "inspect"])
-
-    def test_root_precedence(self):
-        registry = ledger_registry.load(self.registry_file)
-        self.assertEqual(guard.root_path(registry), self.ledger)
-        with mock.patch.dict(os.environ):
-            os.environ.pop("RESOURCE_LEDGER_ROOT")
-            self.assertEqual(guard.root_path(dict(registry, root=str(self.tmp / "from-registry"))),
-                             self.tmp / "from-registry")
-            self.assertEqual(guard.root_path({}), Path("~/.resource-ledger").expanduser())
+    def requests(self, reason, powershell=False):
+        return {action: request for action, request, _ in self.calls(reason, powershell)}
 
 
-@unittest.skipUnless(ENGINE_READY, "the schema 3 engine (adopt action) is not in this tree yet")
-class ReadingTest(GuardTestCase):
-    """How command text is read: quoting, command position, directories and shells."""
+class DecisionTest(GuardTestCase):
+    def test_no_ledger_allows_silently_and_creates_nothing(self):
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        self.assertFalse(self.ledger.exists())
 
-    def matched(self, line, tool="Bash", cwd="", **rule):
-        if rule:
-            data = json.loads(self.registry_file.read_text())
-            data["resources"] = [{"key": "svc:web", "rules": [dict({"id": "r"}, **rule)]}]
-            self.registry_file.write_text(json.dumps(data))
-        registry = ledger_registry.load(self.registry_file)
-        return guard.matching_rules(registry, tool, {"command": line}, cwd)
+    def test_no_host_file_uses_the_home_folder_ledger(self):
+        del os.environ["RESOURCE_LEDGER_ROOT"]
+        self.ledger = self.tmp / ".resource-ledger"
+        self.snapshot(CLUSTER)
+        self.assertIn("`k3s:dev`", self.denied("k3d cluster delete dev"))
 
-    def test_quoted_and_heredoc_text_runs_nothing(self):
-        rule = {"command": r"docker\s+restart\b"}
-        for command in ("echo 'use `docker restart web`'", "grep 'x $(docker restart web)' notes",
-                        'grep -r "docker restart" .', "echo docker restart web",
-                        "cat <<'EOF'\nrun `docker restart web` or $(docker restart web)\nEOF",
-                        'gh pr create --body "$(cat <<\'EOF\'\nit\'s "`docker restart web`"\n\ndocker restart web\nEOF\n)"',
-                        "cat <<'EOF' > notes.md\ndocker restart web\nEOF",
-                        "command -v docker restart", "x=$(echo docker restart web)"):
-            self.assertEqual(self.matched(command, **rule), [], command)
+    def test_the_host_file_names_the_root(self):
+        del os.environ["RESOURCE_LEDGER_ROOT"]
+        self.host(root=str(self.ledger))
+        self.snapshot(CLUSTER)
+        self.denied("k3d cluster delete dev")
 
-    def test_command_position_sees_through_wrappers(self):
-        rule = {"command": [r"docker\s+restart\b"]}
-        for command in ("docker restart web", "sudo -u root docker restart web", "gsudo docker.exe restart web",
-                        "env A=1 B='x y' docker restart web", "A=1 time nohup winpty docker restart web",
-                        "& 'C:\\tools\\docker.exe' restart web", "timeout 30 docker restart web",
-                        "bash -lc 'docker restart web'", "pwsh -Command \"docker restart web\"",
-                        "cmd /c docker restart web", "if ($x) { docker restart web }",
-                        "for c in a; do docker restart $c; done", 'echo "$(docker restart web)"',
-                        "echo `docker restart web`", "cat <<EOF\n$(docker restart web)\nEOF",
-                        "bash <<'EOF'\ndocker restart web\nEOF"):
-            self.assertTrue(self.matched(command, **rule), command)
+    def test_only_shell_tools_are_judged(self):
+        self.snapshot(CLUSTER)
+        for tool in ("Edit", "Write", "mcp__x__delete"):
+            self.assertIsNone(self.hook("k3d cluster delete dev", tool=tool), tool)
+        for tool in ("bash", "PowerShell", "Monitor"):
+            self.denied("k3d cluster delete dev", tool=tool)
 
-    def test_command_patterns_are_validated(self):
-        with self.assertRaises(ledger_registry.RegistryError):
-            self.matched("x", command="(")
+    def test_a_claim_allows_and_covers_only_what_it_names(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev")])
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        self.denied("k3d cluster delete other")
+        self.denied("k3d cluster delete --all")
+        self.snapshot(CLUSTER, claims=[claim("k3s:")])
+        self.assertIsNone(self.hook("k3d cluster delete --all"))
+        self.assertEqual([e["decision"] for e in self.entries()], ["allow-held", "deny", "deny", "allow-held"])
 
-    def test_script_path_and_typed_text_stay_visible(self):
-        rule = {"all": [r"# script: /srv/stack/tools/reset\.ps1"]}
-        self.assertTrue(self.matched("cd /srv/stack && ./tools/reset.ps1 -Force", **rule))
-        self.assertTrue(self.matched("sudo tools/reset.ps1", cwd="/srv/stack", **rule))
-        self.assertEqual(self.matched("./tools/reset.ps1", cwd="/srv/other", **rule), [])
-        self.assertTrue(self.matched("/usr/bin/app stop", all=[r"\bapp\s+stop\s*$"]), "end anchors still work")
+    def test_any_of_my_live_ledger_sessions_counts(self):
+        self.snapshot(CLUSTER, sessions=[session("S1"), session("S2")], claims=[claim("k3s:dev", "S2")])
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        self.snapshot(CLUSTER, sessions=[session("S2", left=True)], claims=[claim("k3s:dev", "S2")])
+        self.denied("k3d cluster delete dev")
 
-    def test_unbalanced_closing_bracket_is_dropped(self):
-        self.assertEqual(guard.split_command("x=$(echo a; docker restart web)")[-1], "docker restart web")
-        self.assertEqual(guard.split_command("echo $(date)"), ["echo $(date)"])
+    def test_attention_is_access_but_orphaned_suspended_and_shared_are_not(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev", status="attention")])
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        for extra, text in ((dict(status="orphaned"), None), (dict(suspendedBy="B1"), "frozen barrier"),
+                            (dict(mode="shared"), "only a shared claim")):
+            self.snapshot(CLUSTER, claims=[claim("k3s:dev", **extra)])
+            reason = self.denied("k3d cluster delete dev")
+            if text:
+                self.assertIn(text, reason)
+        self.assertEqual(self.requests(reason)["release"], {"sessionId": "S1", "claimIds": ["C1"]})
 
-    def test_powershell_directory_commands_are_tracked(self):
-        rule = {"all": [r"\bup\b", r"# cwd: /srv/web$"]}
-        for command in ("Set-Location /srv/web; up", "sl -Path '/srv/web'; up", "chdir /srv/web; up",
-                        "Push-Location -LiteralPath /srv/web; up", "cd /srv/web; pushd /tmp; popd; up",
-                        "cd /srv/web; Push-Location /tmp; Pop-Location; up"):
-            self.assertTrue(self.matched(command, "PowerShell", **rule), command)
-        self.assertEqual(self.matched("cd /srv/web; pushd /tmp; up", "PowerShell", **rule), [])
+    def test_holders_are_named_and_orphans_can_be_adopted(self):
+        sessions = [session(), session("S2", "c-2"), session("S3", "c-3", left=True)]
+        self.snapshot(CLUSTER, sessions=sessions, claims=[claim("k3s:dev", "S2", busy=True, purpose="rebuilding")])
+        reason = self.denied("k3d cluster delete dev")
+        self.assertIn('`k3s:dev` (held, busy): "rebuilding" since 2026-01-01T00:00:00Z', reason)
+        self.assertNotIn("adopt", self.requests(reason))
+        for status in ("orphaned", "attention"):
+            self.snapshot(CLUSTER, sessions=sessions, claims=[claim("k3s:", "S3", status=status, ident="C9")])
+            reason = self.denied("k3d cluster delete dev")
+            self.assertIn('"work of S3"', reason)
+            self.assertEqual(self.requests(reason)["adopt"], {"sessionId": "S1", "roomId": "R1", "claimId": "C9"})
 
-    def test_flags_accept_an_equals_sign(self):
-        self.assertEqual(guard.flag_values(["-e=a", "--environment=b"], ["-e", "--environment"]), ["a", "b"])
+    def test_a_session_holding_an_exclusive_claim_is_not_told_to_wait(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:other")])
+        reason = self.denied("k3d cluster delete dev")
+        self.assertNotIn("wait", self.requests(reason)["claim"])
+        self.assertIn("release what you hold", reason)
+        self.snapshot(CLUSTER, claims=[claim("k3s:other", mode="shared")])
+        self.assertIn("wait", self.requests(self.denied("k3d cluster delete dev"))["claim"])
 
-    def test_powershell_continuation_and_quoting(self):
-        rule = {"command": r"docker\s+restart\s+web\b"}
-        self.assertTrue(self.matched("docker restart `\n  web", "PowerShell", **rule))
-        self.assertTrue(self.matched('cd "C:\\repo\\"; docker restart web', "PowerShell", **rule))
-        self.assertTrue(self.matched("$x = @'\nit's\n'@\ndocker restart web", "PowerShell", **rule))
-        self.assertEqual(self.matched("echo \"`$(docker restart web)\"", "PowerShell", **rule), [])
-        self.assertEqual(self.matched("$x = @'\n$(docker restart web)\n'@", "PowerShell", **rule), [])
+    def test_two_types_on_one_command_need_both_in_one_claim(self):
+        other = {"type": "disk", "about": "The disk", "guard": ["k3d cluster delete <name>"],
+                 "parts": [{"name": "name"}]}
+        self.snapshot(CLUSTER, other, claims=[claim("k3s:dev")])
+        self.assertIn("`disk:dev`", self.denied("k3d cluster delete dev"))
+        self.snapshot(CLUSTER, other)
+        calls = self.calls(self.denied("k3d cluster delete dev"))
+        claims = [request for action, request, _ in calls if action == "claim"]
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(sorted(r["identity"] for r in claims[0]["resources"]), ["disk:dev", "k3s:dev"])
+        self.assertEqual([r["definition"]["type"] for a, r, _ in calls if a == "register"], ["k3s", "disk"])
 
-    def test_windows_path_does_not_swallow_a_bash_line(self):
-        rule = {"command": r"docker\s+restart\b"}
-        self.assertTrue(self.matched('cd "C:\\repo\\" && docker restart web', **rule))
-        self.assertTrue(self.matched('dir "C:\\repo\\" && docker restart "web"', **rule))
-        self.assertEqual(self.matched('echo "say \\"hi; docker restart web\\""', **rule), [])
+    def test_starts_needs_the_instance_recorded(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev")])
+        reason = self.denied("k3d cluster start")
+        self.assertIn("takes a place in the pool", reason)
+        requests = self.requests(reason)
+        self.assertEqual(requests["start"], {"sessionId": "S1", "roomId": "R1", "instance": "k3s:dev"})
+        self.assertNotIn("claim", requests)
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev")], instances=["k3s:dev"])
+        self.assertIsNone(self.hook("k3d cluster start"))
 
-    def test_quoted_value_matches(self):
-        self.assertTrue(self.matched('kubectl --context "k3d-dev" delete pod x', all=[r"--context[= ]k3d-dev\b"]))
-        self.assertTrue(self.matched('kubectl --context="k3d-dev" delete pod x', all=[r"--context[= ]k3d-dev\b"]))
-        self.assertTrue(self.matched("osascript -e 'quit app \"Docker\"'", all=[r'quit app "Docker"']))
+    def test_starts_is_skipped_when_the_name_cannot_be_read(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:")])
+        self.assertIsNone(self.hook('k3d cluster start "$NAME"'))
+        self.snapshot(CLUSTER)
+        reason = self.denied('k3d cluster start "$NAME"')
+        self.assertIn("Naming the instance", reason)
+        self.assertNotIn("start", self.requests(reason))
 
+    def test_one_bad_stored_definition_does_not_disable_the_rest(self):
+        self.snapshot(CLUSTER, {"type": "broken", "about": "x", "guard": ["("]}, claims=[claim("k3s:dev")])
+        self.assertIn("'broken' is unusable", self.message("k3d cluster delete dev"))
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        self.assertIn("'broken' is unusable", self.message("ls", client="c-2"))
+        self.denied("k3d cluster delete other")
 
-class NoticeAndValidateTest(GuardTestCase):
-    def hook(self, session):
-        return self.run_guard({"session_id": session, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+    def test_no_session_id_allows_and_says_so(self):
+        self.snapshot(CLUSTER)
+        self.assertIn("no session id", self.message("k3d cluster delete dev", client=""))
+        self.assertIsNone(self.hook("ls", client=""))
 
-    def test_skipped_fragment_is_reported_once_without_a_match(self):
-        (self.tmp / "registry.d").mkdir()
-        (self.tmp / "registry.d" / "bad.json").write_text("{nope")
-        self.assertIn("registry problem", self.hook("a")["systemMessage"])
-        self.assertIsNone(self.hook("a"))
-        self.assertIsNotNone(self.hook("b"))
-
-    def test_validate_fails_on_an_include_that_matches_nothing(self):
-        self.write_registry(include=["nowhere/*.json"])
-        done = self.run_cli("validate")
-        self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn("matches no file", done.stdout)
-
-    def test_validate_warns_on_a_guard_name_nothing_installed_has(self):
-        self.env.update(HOME=str(self.tmp), USERPROFILE=str(self.tmp), CLAUDE_CONFIG_DIR=str(self.tmp / "claude"))
-        plugin = self.tmp / "claude" / "plugins" / "cache" / "market" / "other" / "1.0.0"
-        (plugin / ".claude-plugin").mkdir(parents=True)
-        (plugin / "scripts").mkdir()
-        (plugin / "scripts" / "guard.py").write_text("")
-        (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "other-plugin"}')
-        self.write_registry(guard="other-plugin")
-        self.assertNotIn("warning", self.run_cli("validate").stdout)
-        self.write_registry(guard="ghost-plugin")
-        done = self.run_cli("validate")
-        self.assertIn("warning: no installed copy", done.stdout)
-        self.assertEqual(done.returncode, 0)
-
-    def test_payload_without_a_transcript_cannot_be_asked(self):
-        result = self.run_guard({"session_id": "s", "tool_name": "Bash",
-                                 "tool_input": {"command": "k3d cluster create dev"}})
-        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+    def test_copilot_payload(self):
+        self.snapshot(CLUSTER)
+        payload = {"sessionId": "c-1", "toolName": "powershell",
+                   "toolArgs": json.dumps({"command": "k3d cluster delete dev"})}
+        result = guard.pre_tool(payload)
+        self.assertEqual(result["permissionDecision"], "deny")
+        self.assertIn("--request-file $request", result["permissionDecisionReason"])
+        self.assertEqual(self.entries()[-1]["client"], "copilot")
 
 
-class FollowUpTest(GuardTestCase):
-    def resolve(self, command, parts=None, cwd="/w", **cond):
-        definition = {"type": "app", "parts": parts or [{"name": "name"}]}
-        return guard.resolve_instance({"type": "app", **cond}, definition, command, cwd)
+class PrintedCommandTest(GuardTestCase):
+    def check_printed(self, tool):
+        powershell = tool == "PowerShell"
+        sessions = [session("S3", "c-3", left=True)]
+        orphan = claim("k3s:dev", "S3", status="orphaned", ident="C9")
+        self.snapshot(CLUSTER, SCRIPTING, sessions=sessions, rooms=[], claims=[orphan])
+        first = self.calls(self.denied("k3d cluster start", tool=tool), powershell)
+        requests = {action: request for action, request, _ in first}
+        self.assertEqual(sorted(requests), ["adopt", "claim", "join", "register", "start"])
+        self.assertEqual(requests["join"], {"purpose": guard.PURPOSE, "roomKey": "k3s:dev", "clientSession": "c-1"})
+        self.assertEqual(requests["claim"], {
+            "sessionId": "<sessionId>", "roomId": "<roomId>", "purpose": guard.PURPOSE, "wait": {"timeoutMs": 60000},
+            "resources": [{"kind": "key", "identity": "k3s:dev", "mode": "exclusive"}]})
+        register = requests["register"]
+        self.assertEqual((register["expectedGeneration"], register["definition"]["about"]), (3, ABOUT))
+        self.assertEqual(register["definition"]["guard"], CLUSTER["guard"])
+        self.assertIn("reason", register)
+        for action, _, block in first:
+            with self.subTest(action=action):
+                self.assertIsNone(self.hook(block, tool=tool), block)
+        # The overbroad type does guard other Python commands.
+        self.assertIn("`scripting:", self.denied("python tool.py", tool=tool))
 
-    def test_values_of_flags_are_not_names(self):
-        after = r"\bstop\b"
-        self.assertEqual(self.resolve("k stop --timeout 60s a", args_after=after, value_flags=["--timeout"]),
-                         (["app:a"], False))
-        self.assertEqual(self.resolve("k stop -c b a", args_after=after, flags={"name": ["-c"]}), (["app:b"], False))
+    def test_bash(self):
+        self.check_printed("Bash")
 
-    def test_attached_short_values_are_opt_in(self):
-        for word in ("-eamber", "-e:amber", "-e=amber"):
-            self.assertEqual(self.resolve(f"x {word}", flags={"name": ["-e"]}, attached_values=True,
-                                          default={"name": "d"}), (["app:amber"], False), word)
-        self.assertEqual(self.resolve("x -eamber", flags={"name": ["-e"]}, default={"name": "d"}), (["app:d"], False))
+    def test_powershell(self):
+        self.check_printed("PowerShell")
 
-    def test_relative_paths_resolve_against_the_command_directory(self):
-        parts, flags = [{"name": "dir", "kind": "path"}], {"dir": ["--project"]}
-        here = self.resolve("run --project ../B.AppHost", parts, str(self.tmp / "A"), flags=flags)
-        self.assertEqual(here, self.resolve(f"run --project {(self.tmp / 'B.AppHost').as_posix()}", parts, "",
-                                            flags=flags))
-        self.assertEqual(self.resolve("run --project B", parts, "", flags=flags), ([], True))
+    def test_a_joined_session_is_filled_in(self):
+        self.snapshot(CLUSTER, sessions=[session("S1"), session("S2")],
+                      rooms=[{"id": "R9", "members": ["S2"]}])
+        requests = self.requests(self.denied("k3d cluster delete dev"))
+        self.assertNotIn("join", requests)
+        self.assertEqual((requests["claim"]["sessionId"], requests["claim"]["roomId"]), ("S2", "R9"))
 
-    def test_captured_backslash_paths_keep_their_separators(self):
-        parts = [{"name": "dir", "kind": "path"}]
-        capture = r"""--project (?P<dir>"[^"]*"|'[^']*'|\S+)"""
-        here = str(self.tmp / "A")
+    def test_unnamed_instance_joins_on_the_type_root(self):
+        self.snapshot(CLUSTER, sessions=[])
+        requests = self.requests(self.denied("k3d cluster delete --all"))
+        self.assertEqual(requests["join"]["roomKey"], "k3s:")
+        self.assertEqual(requests["claim"]["resources"][0]["identity"], "k3s:")
 
-        def keys(value):
-            return self.resolve(f"run --project {value}", parts, here, capture=capture)
 
-        expected = keys("./src/X.AppHost")
-        self.assertTrue(expected[0][0].lower().endswith("x.apphost"))
-        for value in (".\\src\\X.AppHost", '".\\src\\X.AppHost"', "'.\\src\\X.AppHost'"):
-            self.assertEqual(keys(value), expected, value)
-        if os.name == "nt":
-            absolute = (self.tmp / "B" / "Other.AppHost").as_posix()
-            backslashed = absolute.replace("/", "\\")
-            for value in (backslashed, f'"{backslashed}"'):
-                self.assertEqual(keys(value), keys(absolute), value)
+class FailOpenTest(GuardTestCase):
+    def test_unreadable_snapshots_allow_and_say_so_once_per_session(self):
+        for raw in ("", "{", '{"schema": 3, "data": {"claims"', "[]", '{"schema": 2, "data": {}}',
+                    '{"schema": 3, "data": []}', '{"schema": 3, "data": {"claims": {}}}'):
+            with self.subTest(raw=raw):
+                self.snapshot(raw=raw)
+                client = f"c-{raw}"
+                self.assertIn("cannot be read", self.message("k3d cluster delete dev", client=client))
+                self.assertIsNone(self.hook("k3d cluster delete dev", client=client))
 
-    def test_command_rules_read_names_from_each_matched_command(self):
-        data = json.loads(self.registry_file.read_text())
-        data["resources"] = [{"key": "deploy-env:", "rules": [{"id": "r", "command": r"up\b", "instance": {
-            "type": "deploy-env", "flags": {"name": ["-c"]}, "cwd": r"(?P<name>[^/]+)$"}}]}]
-        self.registry_file.write_text(json.dumps(data))
-        registry = ledger_registry.load(self.registry_file)
+    def test_a_sharing_error_is_retried(self):
+        self.snapshot(CLUSTER)
+        real, failures = Path.read_bytes, [PermissionError(13, "in use")] * 3
 
-        def keys(command):
-            found = guard.matching_rules(registry, "Bash", {"command": command}, "/w/here")
-            return guard.rule_needs(registry, found[0].rule, found)[0]
+        def read(path):
+            if path.name == "state.json" and failures:
+                raise failures.pop()
+            return real(path)
 
-        self.assertEqual(keys('bash -c "cd /srv/x && ./up.sh"'), ["deploy-env:x"])
-        self.assertEqual(keys('bash -c "up -c a; up -c b"'), ["deploy-env:a", "deploy-env:b"])
-        self.assertEqual(keys("if true; then (timeout 5 up -c a); fi"), ["deploy-env:a"])
+        with mock.patch.object(Path, "read_bytes", read):
+            self.denied("k3d cluster delete dev")
+        self.assertEqual(failures, [])
 
-    def test_powershell_deny_prints_powershell_commands(self):
-        payload = {"session_id": "s", "tool_name": "PowerShell", "transcript_path": "t",
-                   "tool_input": {"command": "docker restart gateway"}}
-        reason = self.run_guard(payload)["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn('& "', reason)
-        self.assertIn("--request-file $request", reason)
-        self.assertNotIn("--request-json", reason)
-        for line in reason.splitlines():
-            if line.startswith(("$request", "[IO.File]", '& "')):
-                self.assertIsNone(self.run_guard(dict(payload, tool_input={"command": line})), line)
+    def test_missing_snapshot_in_an_existing_root_is_silent(self):
+        self.ledger.mkdir()
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
 
-    def test_include_matching_nothing_is_noticed_by_the_hook(self):
-        self.write_registry(include=["nowhere/*.json"])
-        result = self.run_guard({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertIn("registry problem", result["systemMessage"])
+    def test_leftover_host_file_works_and_warns_once(self):
+        self.host(version=2, include=["x/*.json"], types=[{"type": "k3s"}], resources=[], ignore=[])
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev")])
+        self.assertIn("ignored ignore, include, resources, types", self.message("ls"))
+        self.assertIsNone(self.hook("ls"))
+        self.denied("k3d cluster delete other")
 
-    def test_payload_is_read_as_utf8(self):
+    def test_malformed_host_file_allows_and_says_so(self):
+        self.host_file.write_text("{", encoding="utf-8")
+        self.snapshot(CLUSTER)
+        self.assertIn("host file is unusable", self.message("k3d cluster delete dev"))
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+
+    def test_any_error_allows(self):
+        stdin = mock.Mock(buffer=io.BytesIO(b'{"tool_name": "Bash", "tool_input": {"command": "ls"}}'))
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(guard, "pre_tool", side_effect=KeyError("x")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(guard.main(["pre-tool"]), 0)
+        self.assertIn("Resource guard skipped: KeyError", json.loads(out.getvalue())["systemMessage"])
+
+    def test_the_named_guard_owner_alone_enforces(self):
+        self.snapshot(CLUSTER)
+        self.host(guard="acme-resources")
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        plugin = self.tmp / "plugin" / ".claude-plugin"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text('{"name": "Acme-Resources"}')
+        os.environ["CLAUDE_PLUGIN_ROOT"] = str(plugin.parent)
+        self.denied("k3d cluster delete dev")
+
+
+class ShadowTest(GuardTestCase):
+    def reference(self, body):
+        script = self.tmp / "reference.py"
+        script.write_text(body, encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def test_shadow_logs_and_never_enforces(self):
+        self.snapshot(CLUSTER)
+        self.host(shadow=True)
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        entry = self.entries()[-1]
+        self.assertEqual((entry["shadow"], entry["ours"], entry["types"]), (True, "deny", ["k3s"]))
+
+    def test_environment_turns_shadow_on_only_when_the_file_is_silent(self):
+        self.snapshot(CLUSTER)
+        os.environ["RESOURCE_GUARD_SHADOW"] = "1"
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+        self.host(shadow=False)
+        self.denied("k3d cluster delete dev")
+
+    def test_compare_records_the_reference_and_report_counts_it(self):
+        self.snapshot(CLUSTER)
+        self.host(shadow={"compare": self.reference("import sys\nsys.exit(2)\n")})
+        self.hook("k3d cluster delete dev")
+        self.hook("ls")
+        self.host(shadow={"compare": self.reference("raise SystemExit(1)\n")})
+        self.hook("k3d cluster delete dev")
+        self.assertEqual([(e["ours"], e["reference"]) for e in self.entries()],
+                         [("deny", "deny"), ("allow", "deny"), ("deny", "error:exit 1")])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            guard.main(["report"])
+        self.assertIn("1/2 agree, 1 reference errors", out.getvalue())
+        self.assertIn("k3s", out.getvalue())
+
+    def test_log_is_redacted(self):
+        self.snapshot(CLUSTER)
+        self.denied("k3d cluster delete dev --token hunter2secret")
+        self.assertNotIn("hunter2secret", self.log.read_text())
+
+
+class CommandTest(GuardTestCase):
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = guard.main(list(args))
+        return code, out.getvalue()
+
+    def test_check(self):
+        self.snapshot(CLUSTER)
+        code, out = self.run_main("check", "k3d cluster start; k3d cluster delete --all")
+        self.assertEqual(code, 0)
+        self.assertIn("k3s: k3s:dev (starts)  <- k3d cluster start <name=dev>", out)
+        self.assertIn("k3s: k3s: (name not spelled)", out)
+
+    def test_validate(self):
+        self.snapshot(CLUSTER)
+        self.assertEqual(self.run_main("validate")[0], 0)
+        self.host(types=[], guard="nothing-installed")
+        self.snapshot(CLUSTER, {"type": "broken"})
+        code, out = self.run_main("validate")
+        self.assertEqual(code, 1)
+        for text in ("ignored types", "'nothing-installed'", "'broken' is unusable"):
+            self.assertIn(text, out)
+        self.host_file.write_text("{")
+        self.assertEqual(self.run_main("validate")[0], 1)
+
+    def test_status(self):
+        self.assertIn("no ledger", self.run_main("status")[1])
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev")], instances=["k3s:dev"])
+        out = self.run_main("status")[1]
+        for text in ("live sessions: 1", "work of S1", "k3s:dev (exclusive)", "instances: 1", "types: 1", "clusters"):
+            self.assertIn(text, out)
+
+    def test_session_end_leaves_each_of_my_sessions(self):
+        self.snapshot(CLUSTER, sessions=[session("S1"), session("S2"), session("S3", "c-2")])
+        done = mock.Mock(stdout='{"ok": true}')
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            self.assertEqual(guard.session_end({"session_id": "c-1"}), ["leave S1: ok", "leave S2: ok"])
+        command = run.call_args[0][0]
+        self.assertEqual(command[1:5], [str(COORDINATOR), "--root", str(self.ledger), "--action"])
+        self.assertEqual(json.loads(command[-1]), {"sessionId": "S2"})
+
+    def test_session_end_without_a_ledger_or_in_shadow_runs_nothing(self):
+        with mock.patch.object(subprocess, "run") as run:
+            self.assertEqual(guard.session_end({"session_id": "c-1"}), [])
+            self.assertFalse(self.log.exists())
+            self.snapshot(CLUSTER)
+            self.host(shadow=True)
+            self.assertEqual(guard.session_end({"session_id": "c-1"}), ["leave S1: shadow"])
+        run.assert_not_called()
+
+    def test_hook_process_reads_utf8_and_prints_the_decision(self):
+        self.snapshot(CLUSTER)
+        payload = {"session_id": "c-1", "tool_name": "Bash", "tool_input": {"command": "k3d cluster delete caf\u00e9"}}
         env = {k: v for k, v in self.env.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
-        payload = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "docker restart gateway \u00e9"}}
         done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], env=env, capture_output=True, timeout=30,
                               input=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("gateway \u00e9", self.log_entries()[-1]["text"])
+        self.assertIn("k3s:caf\u00e9", json.loads(done.stdout)["permissionDecisionReason"])
 
 
 class EngineTest(GuardTestCase):
-    """The guard and session-end against the real coordinator."""
+    """The guard's printed calls and session-end against the real coordinator."""
 
     def room(self, action, request):
-        done = subprocess.run([sys.executable, str(COORDINATOR), "--root", str(self.ledger), "--registry",
-                               str(self.registry_file), "--action", action, "--request-json", json.dumps(request)],
-                              capture_output=True, text=True, env=self.env, timeout=60)
-        return json.loads(done.stdout)
+        done = subprocess.run([sys.executable, str(COORDINATOR), "--root", str(self.ledger), "--action", action,
+                               "--request-json", json.dumps(request)],
+                              capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=60)
+        answer = json.loads(done.stdout)
+        self.assertTrue(answer["ok"], answer)
+        return answer["data"]
 
-    def test_claim_allows_and_session_end_leaves(self):
-        joined = self.room("join", {"purpose": "t", "roomKey": "docker:gateway", "clientSession": "s-1"})
-        self.assertTrue(joined["ok"], joined)
-        payload = {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "docker restart gateway"}}
-        self.assertIn("deny", json.dumps(self.run_guard(payload)))
-        claimed = self.room("claim", {"sessionId": joined["data"]["sessionId"], "roomId": joined["data"]["roomId"],
-                                      "resources": [{"kind": "key", "identity": "docker:gateway",
-                                                     "mode": "exclusive"}]})
-        self.assertTrue(claimed["ok"], claimed)
-        self.assertIsNone(self.run_guard(payload))
-        self.run_guard({"session_id": "s-1"}, event="session-end")
-        sessions = self.room("inspect", {})["data"]["state"]["sessions"]
-        self.assertTrue(all(s["left"] for s in sessions if s.get("clientSession") == "s-1"))
+    def test_register_follow_the_printed_calls_and_leave(self):
+        owner = self.room("join", {"purpose": "registrar", "clientSession": "c-0", "roomKey": "setup"})
+        self.room("register", {"sessionId": owner["sessionId"], "definition": CLUSTER})
+        requests = self.requests(self.denied("k3d cluster start"))
+        joined = self.room("join", requests["join"])
+        ids = {"sessionId": joined["sessionId"], "roomId": joined["roomId"]}
+        self.room("claim", {**requests["claim"], **ids})
+        self.room("start", {**requests["start"], **ids})
+        self.assertIsNone(self.hook("k3d cluster start"))
+        guard.session_end({"session_id": "c-1"})
+        sessions = self.room("inspect", {})["state"]["sessions"]
+        self.assertTrue(all(s["left"] for s in sessions if s["clientSession"] == "c-1"))
 
 
 @unittest.skipUnless(shutil.which("sh"), "run-guard.sh needs a POSIX shell")
 class RunGuardScriptTest(GuardTestCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["RESOURCE_GUARD_CACHE"] = (self.tmp / "cache").as_posix()
+
     def layout(self, relative_script, relative_guard):
         script = self.tmp / relative_script
         script.parent.mkdir(parents=True, exist_ok=True)
@@ -1040,13 +503,12 @@ class RunGuardScriptTest(GuardTestCase):
     def test_interpreter_choice_is_remembered_and_only_known_names_are_run(self):
         cache = self.tmp / "cache"
         script = self.layout("flat/run-guard.sh", "flat/guard.py")
-        with mock.patch.dict(os.environ, {"RESOURCE_GUARD_CACHE": cache.as_posix()}):
-            self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
-            chosen = (cache / "interpreter").read_text().strip()
-            self.assertIn(chosen, ("py", "python3", "python"))
-            (cache / "interpreter").write_bytes(b"false\n")
-            self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
-            self.assertEqual((cache / "interpreter").read_text().strip(), chosen)
+        self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
+        chosen = (cache / "interpreter").read_text().strip()
+        self.assertIn(chosen, ("py", "python3", "python"))
+        (cache / "interpreter").write_bytes(b"false\n")
+        self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
+        self.assertEqual((cache / "interpreter").read_text().strip(), chosen)
 
     @unittest.skipUnless(os.name == "nt", "backslash script paths are a Windows spelling")
     def test_script_named_with_backslashes_finds_the_guard(self):
@@ -1054,9 +516,10 @@ class RunGuardScriptTest(GuardTestCase):
         done = subprocess.run(["sh", str(script), "pre-tool"], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.stdout.strip(), "guard ran: pre-tool")
 
-    def test_hooks_json_keeps_both_events(self):
+    def test_hooks_json_runs_both_events_for_shell_tools(self):
         hooks = json.loads((HOOKS / "hooks.json").read_text())["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionEnd"])
+        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "Bash|PowerShell|Monitor")
         self.assertIn("run-guard.sh", json.dumps(hooks))
 
 
