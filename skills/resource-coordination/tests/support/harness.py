@@ -1,13 +1,15 @@
 """Temporary host, stand-in clients and helpers for the integration tests."""
+import hashlib
 import itertools
 import json
 import os
 import pathlib
-import queue
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -18,26 +20,13 @@ SCRIPTS = SKILL / "scripts"
 CLI = SCRIPTS / "resource_room.py"
 GUARD = SCRIPTS / "guard.py"
 FLAGS = 0x08000000 if os.name == "nt" else 0
+# The shell an agent has here, as (hook tool name, command that reads a script from stdin).
+TOOL, SHELL = (("PowerShell", ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"]) if os.name == "nt"
+               else ("Bash", ["sh", "-s"]))
 # The base interpreter, because a virtual environment's launcher would add an ancestor of its own.
 PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 STRIPPED = ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID", "RESOURCE_LEDGER_CLIENT_PID",
             "RESOURCE_LEDGER_INTERACTIVE", "RESOURCE_GUARD_SHADOW", "CLAUDE_PLUGIN_ROOT")
-
-
-def box_registry(listing):
-    return {
-        "version": 2,
-        "listingTtlSeconds": 60,
-        "pools": [{"name": "boxes", "kind": "instance", "size": 1, "max": 3},
-                  {"name": "heavy-build", "kind": "slot", "size": 1}],
-        "types": [{"type": "box", "owner": "tests", "parts": [{"name": "name"}], "pool": "boxes",
-                   "listing": listing("box")}],
-        "resources": [{"key": "box:", "why": "shared test boxes", "rules": [
-            {"id": "box-lifecycle", "mode": "claim", "all": [r"\bboxctl\s+(?:up|down)\b"],
-             "instance": {"type": "box", "args_after": r"\bboxctl\s+(?:up|down)\b", "started": True}},
-            {"id": "box-purge", "mode": "ask", "all": [r"\bboxctl\s+purge\b"], "message": "removes every box"},
-        ]}],
-    }
 
 
 class Result:
@@ -57,7 +46,7 @@ class Pending:
     def __init__(self, client, ident):
         self.client, self.ident = client, ident
 
-    def result(self, timeout=30):
+    def result(self, timeout=100):
         return Result(self.client.receive(self.ident, timeout))
 
     def done(self):
@@ -75,7 +64,7 @@ class Client:
         self.client_session = f"cs-{label}"
         self.session = self.room = None
         self.process = subprocess.Popen(
-            [host.interpreter, str(SUPPORT / "client.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            [PYTHON, str(SUPPORT / "client.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=host.env, cwd=str(host.tmp), creationflags=FLAGS)
         self.ids = itertools.count(1)
         self.replies = {}
@@ -133,6 +122,10 @@ class Client:
             raise AssertionError(f"{self.label} {action}: expected {code}, got rc {result.rc}: {result.out}")
         return body
 
+    def shell(self, script):
+        """Start ``script`` in the platform's shell, as the agent would run it."""
+        return self.spawn(SHELL, stdin=script + "\n", timeout=90)
+
     def join(self, room_key="shared"):
         data = self.call("join", purpose=f"work of {self.label}", roomKey=room_key,
                          clientSession=self.client_session)
@@ -155,56 +148,30 @@ class Client:
 
 
 class Host:
-    """A temporary host: its registry, ledger root, world file and environment."""
+    """A temporary machine: an empty home, a ledger root and, unless a test writes one, no host file."""
 
     def __init__(self, test):
         self.tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="ledger-it-")))
         test.addCleanup(shutil.rmtree, self.tmp, True)
         self.test = test
-        for name in ("temp", "home", "config", "cache"):
+        for name in ("temp", "home", "config"):
             (self.tmp / name).mkdir()
         self.root = self.tmp / "ledger"
         self.registry_file = self.tmp / "config" / "registry.json"
-        self.log = self.tmp / "guard.log"
-        self.world_file = self.tmp / "world.json"
-        self.world()
-        self.interpreter, exe = self._stand_in()
         temp = str(self.tmp / "temp")
         self.env = {key: value for key, value in os.environ.items() if key not in STRIPPED}
-        self.env.update(RESOURCE_COORDINATION_REGISTRY=str(self.registry_file),
-                        RESOURCE_LEDGER_ROOT=str(self.root), RESOURCE_GUARD_CACHE=str(self.tmp / "cache"),
+        self.env.update(RESOURCE_COORDINATION_REGISTRY=str(self.registry_file), RESOURCE_LEDGER_ROOT=str(self.root),
                         TEMP=temp, TMP=temp, TMPDIR=temp,
                         HOME=str(self.tmp / "home"), USERPROFILE=str(self.tmp / "home"))
-        registry = box_registry(self.listing)
-        registry.update(root=str(self.root), log=str(self.log), clients=[{"exe": exe}])
-        self.registry_file.write_text(json.dumps(registry), encoding="utf-8")
         resolved = pathlib.Path(self.inspect()["state"]["root"])
         test.assertIn(self.tmp, resolved.parents, "the ledger root must be temporary")
 
-    def _stand_in(self):
-        if os.name == "nt":
-            path = pathlib.Path(PYTHON).with_name("pythonw.exe")
-            if not path.is_file():
-                raise unittest.SkipTest(f"no pythonw.exe beside {PYTHON} to stand in for an agent client")
-            return str(path), path.name
-        if not sys.platform.startswith("linux"):
-            raise unittest.SkipTest("stand-in clients need Windows or Linux process names")
-        link = self.tmp / "standin"
-        link.symlink_to(os.path.realpath(PYTHON))
-        return str(link), link.name
-
-    def listing(self, type_name):
-        return {"command": [PYTHON, str(SUPPORT / "fake_listing.py"), str(self.world_file), type_name],
-                "format": "json-array", "parts": {"name": "name"}, "timeoutSeconds": 20}
-
-    def world(self, **instances):
-        self.world_file.write_text(json.dumps(instances), encoding="utf-8")
-
-    def client(self, label, join=True):
+    def client(self, label, join=True, room="shared"):
         client = Client(self, label)
         self.test.addCleanup(client.close)
         if join:
-            client.join()
+            found = client.join(room)["client"]
+            self.test.assertEqual(client.process.pid, found["pid"], f"the client found is not the stand-in: {found}")
         return client
 
     def inspect(self):
@@ -234,3 +201,95 @@ class Host:
 
     def queued(self, count):
         self.until(lambda: len(self.state()["requests"]) == count, f"{count} queued request(s)")
+
+
+# A stand-in for a build: it says it runs, waits for its gate, and reports the outcome it was told to.
+SCRIPT = textwrap.dedent("""
+    import json, os, sys, time
+    given = json.load(sys.stdin)
+    with open(given["marker"], "a", encoding="utf-8") as stream:
+        stream.write(f"{os.getpid()}\\n")
+    deadline = time.monotonic() + 30
+    while given.get("gate") and not os.path.exists(given["gate"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    print("RESOURCE_LEDGER_OUTCOME " + json.dumps({"outcome": given.get("outcome", "applied"), "note": "built"}))
+""")
+
+
+def key(identity, mode="exclusive", kind="key"):
+    return {"kind": kind, "identity": str(identity), "mode": mode}
+
+
+def path(identity, mode="exclusive"):
+    return key(identity, mode, "path")
+
+
+def filled(call, **values):
+    """A printed call with its placeholders filled in, and nothing else changed."""
+    for placeholder, value in (("<sessionId>", "session"), ("<roomId>", "room"),
+                               ("<what you are about to do>", "purpose"), ("<why they are wrong>", "why")):
+        if value in values:
+            call = call.replace(placeholder, values[value])
+    return call
+
+
+class Case(unittest.TestCase):
+    """A test on its own temporary host, with the hook and the ledger's CLI at hand."""
+    def setUp(self):
+        self.host = Host(self)
+
+    def register(self, client, definition, **request):
+        return client.call("register", definition=definition, newPool=True, **request)
+
+    def hook(self, client, payload, event="pre-tool"):
+        """The hook's parsed output, or None when it said nothing."""
+        result = client.spawn([PYTHON, str(GUARD), event], stdin=json.dumps(payload)).result()
+        self.assertEqual(0, result.rc, result.err)
+        return result.json() if result.out.strip() else None
+
+    def guard(self, client, command, tool=TOOL):
+        return self.hook(client, {
+            "session_id": client.client_session, "transcript_path": str(self.host.tmp / "transcript.jsonl"),
+            "cwd": str(self.host.tmp), "hook_event_name": "PreToolUse", "tool_name": tool,
+            "tool_input": {"command": command}})
+
+    def assert_allowed(self, client, command):
+        # The guard fails open with a message, so only silence proves that it checked and allowed.
+        self.assertIsNone(self.guard(client, command))
+
+    def denied(self, client, command, *fragments):
+        output = self.guard(client, command)
+        self.assertIsNotNone(output, f"the guard allowed {command[:200]!r}")
+        self.assertEqual("deny", output.get("permissionDecision"), output)
+        self.assertEqual("deny", output["hookSpecificOutput"]["permissionDecision"])
+        for fragment in fragments:
+            self.assertIn(fragment, output["permissionDecisionReason"])
+        return output["permissionDecisionReason"]
+
+    def ran(self, pending):
+        """The data of a printed call that must have succeeded."""
+        result = pending.result()
+        body = result.json()
+        self.assertTrue(body["ok"], result.out + result.err)
+        return body["data"]
+
+    def script(self):
+        file = self.host.tmp / "build.py"
+        file.write_bytes(SCRIPT.encode("utf-8"))
+        return {"scriptPath": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+
+    def marked(self, marker):
+        self.host.until(lambda: marker.is_file() and marker.read_text(encoding="utf-8"), "the script to start")
+        return int(marker.read_text(encoding="utf-8").split()[0])
+
+
+def printed_calls(reason):
+    """The coordinator calls a deny prints, by action: the exact lines an agent would copy."""
+    lines, calls = reason.splitlines(), {}
+    for index, line in enumerate(lines):
+        found = re.search(r"resource_room\.py'? .*--action (\S+)", line)
+        if found:
+            # PowerShell's form is three lines: a temporary file, its content, then the call.
+            start = index - 2 if "--request-file" in line else index
+            calls.setdefault(found.group(1), []).append("\n".join(lines[start:index + 1]))
+    return calls

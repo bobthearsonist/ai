@@ -4,6 +4,7 @@ One JSON object per stdin line. ``{"id", "argv", "env"?, "stdin"?, "timeout"?}``
 starts a command and is answered with ``{"id", "rc", "out", "err"}`` once it ends;
 ``{"id", "kill": <id>}`` kills that command's process. Commands run concurrently.
 Closing stdin kills every remaining child and exits.
+Its children join the ledger as this process's, whatever real agent client runs the tests.
 """
 import json
 import os
@@ -19,6 +20,7 @@ def main():
     sink = sys.stdout.buffer
     lock = threading.Lock()
     children = {}
+    os.environ["RESOURCE_LEDGER_CLIENT_PID"] = str(os.getpid())
 
     def reply(body):
         with lock:
