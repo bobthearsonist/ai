@@ -1,0 +1,32 @@
+name: Script tests
+
+# Runs the node tests that sit beside the scripts in scripts/ whenever a script,
+# its test or this workflow changes. sync.sh's test runs it in a throwaway
+# repository and home, so nothing outside the runner's temp folder changes.
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['scripts/**', '.github/workflows/script-tests.yml']
+  push:
+    branches: [main]
+    paths: ['scripts/**', '.github/workflows/script-tests.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # sync.sh needs mikefarah yq v4, which the runner image provides; fail
+      # here rather than letting its test skip.
+      - name: Check yq
+        run: yq --version | grep -q 'mikefarah'
+      - name: Test scripts
+        run: node --test scripts/*.test.*

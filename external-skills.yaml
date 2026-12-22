@@ -28,6 +28,15 @@ skills:
     # Also the skill-creator plugin in claude-plugins-official.
     plugin: skill-creator
 
+  - name: frontend-design
+    type: git
+    description: Anthropic's frontend design guidance for distinctive, non-templated UI
+    source: https://github.com/anthropics/claude-plugins-official.git
+    branch: main
+    path: plugins/frontend-design/skills/frontend-design
+    target: skills/frontend-design
+    plugin: frontend-design
+
   - name: home-assistant-best-practices
     type: git
     description: Home Assistant authoring best practices (automations, helpers, templates, dashboards)

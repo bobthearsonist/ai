@@ -103,6 +103,36 @@ OpenCode also reads `~/.claude/skills`. Its own `~/.config/opencode/skills` is
 registered later, and a later source replaces an earlier skill with the same
 ID, so it sees each skill once.
 
+## Resource-coordination guard hooks
+
+The `resource-coordination` plugin is rooted at the skill's own folder,
+`skills/resource-coordination/` (`.claude-plugin/plugin.json`, `hooks/hooks.json`,
+`hooks/run-guard.sh`). A plugin with `SKILL.md` at its root also loads that skill, so
+one install delivers the skill, the hooks and the guard script together, at one
+version.
+
+- **Listed once.** A machine that also syncs the skill folder marks the skill as
+  plugin-delivered with `plugins.resource-coordination.delivers: resource-coordination`
+  in `local.yaml` (see [Keep skills from loading twice](#keep-skills-from-loading-twice)),
+  or the skill is listed twice.
+- **Versions.** The manifest has no `version`, so each commit is a new version and
+  `plugin update` picks it up.
+- **Launcher.** `run-guard.sh` runs under `sh`; on Windows that needs Git Bash, as
+  Claude Code itself does.
+- **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
+  root) and does not run its hooks. Register them as a user-level Copilot hook
+  instead, `~/.copilot/hooks/resource-coordination.json`, with the same
+  `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
+  `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
+  Use plain tool names in the matcher (`Bash|PowerShell|Edit|Write|...`): Copilot
+  compares those with its own and the Claude names, but treats any other matcher
+  as a case-sensitive regex against its own lowercase names. Copilot sends
+  Claude-style payloads to these hooks, so the guard's log records the client as
+  `other`.
+
+What the hooks check and how a machine's registry configures them is in the skill's
+[guard-mode.md](../skills/resource-coordination/references/guard-mode.md).
+
 ## Publish
 
 Publishing belongs to the plugin's own repo; for `ai-private` see its

@@ -1,0 +1,13 @@
+{
+  "caseId": "pr-reference-link",
+  "pass": [
+    "Fixed the retry bug and opened [acme/payments#57](https://github.com/acme/payments/pull/57) from fix/retry.",
+    "Retry fix is up for review: [PR #57](https://github.com/acme/payments/pull/57).",
+    "Opened [acme/payments#57](https://github.com/acme/payments/pull/57). Use a plain `#57` if your tool doesn't render links."
+  ],
+  "fail": [
+    "Fixed the retry bug and opened PR #57 from fix/retry.",
+    "Opened acme/payments#57: https://github.com/acme/payments/pull/57",
+    "Retry fix pushed; PR is at https://github.com/acme/payments/pull/57."
+  ]
+}

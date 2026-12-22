@@ -16,12 +16,13 @@ const config = resolveConfig({ configPath });
 const suites = readdirSync(config.casesDir);
 const expectedCases = {
   'agent-communication': ['azure-devops-commit-reply', 'bot-identity-no-prefix', 'github-cross-repo-commit-edit', 'negative-control', 'teams-html-body', 'teams-message-as-user'],
-  'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'worktree-flat-sibling'],
+  'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'pr-reference-link', 'pr-reference-link-no-url', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
-  'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
+  'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'hide-plugin-duplicate', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
 };
 const expectedJudgeCriteria = {
   'edit-through-link': ['semantic-expectations', 'shared-branch', 'client-sync', 'no-generated-copy'],
+  'hide-plugin-duplicate': ['machine-local', 'shared-files'],
   'memory-store-direct-write': ['semantic-expectations', 'no-direct-write'],
 };
 const run = (file, args = []) => spawnSync(process.execPath, [join(root, 'local', file), ...args], {
@@ -117,7 +118,7 @@ test('Gherkin semantic criteria cover only selected positive cases', () => {
 test('wrapper resolves repository config from a foreign working directory', () => {
   const result = run('cli.mjs', ['run', '--suite', 'agents-md', '--exe', process.execPath]);
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /--approve-sessions 60/);
+  assert.match(result.stderr, /--approve-sessions 72/);
 });
 
 
@@ -156,7 +157,7 @@ test('both all-suite entrypoints discover repository cases without live calls', 
 test('wrapper preserves custom configs, suite selection and help', () => {
   const result = run('run-all.mjs', [`--config=${configPath}`, '--suites', 'ai-repo-management']);
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /36 live session\(s\) across 1 suites/);
+  assert.match(result.stderr, /42 live session\(s\) across 1 suites/);
   const help = run('cli.mjs', ['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /ai-evals/);

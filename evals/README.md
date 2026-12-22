@@ -8,7 +8,7 @@ current evidence and limitations; [Teams draft](docs/ai-guild-teams-blurb.md).
 
 ### Engine dependency
 
-The current engine pin is `5334b851734fa94c308293bb9e85e4e1ed3a6626`.
+The current engine pin is `bea4be58e6813953ad87ece08a69546343648142`.
 It provides shared semantic assertion-table actions, aggregate 50/50 scoring,
 direct suite judge scoring and parallel ACP sessions (up to `--concurrency`,
 each reading the current Claude sign-in); no engine implementation is
@@ -55,7 +55,7 @@ break, so a `lift` verdict is evidence the file itself does the work.
 npm run eval:agents-md -- validate
 npm run eval:agents-md -- run --dry-run                    # with vs no instructions
 npm run eval:agents-md -- run --baseline HEAD --dry-run    # working tree vs last commit
-npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 60
+npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 72
 ```
 
 `--model` must be a name the pinned Claude ACP adapter advertises (`sonnet`,
@@ -108,8 +108,9 @@ evidence of skill/MCP isolation.
 
 `And the AI judge verifies:` tables use the shared `id`, `action`, and
 `expectation` columns to compile each semantic requirement as an independent
-criterion. Two positive Gherkin scenarios carry them: repository-change
-delivery (`edit-through-link`) and the memory-store write rule
+criterion. Three positive Gherkin scenarios carry them: repository-change
+delivery (`edit-through-link`), hiding a plugin's duplicate skill on one
+machine (`hide-plugin-duplicate`) and the memory-store write rule
 (`memory-store-direct-write`). Identifiers, negative controls, skill activation
 and disclosure patterns remain deterministic. Existing regex proxies are
 retained for historical comparison, **not treated as a semantic verdict**.
