@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Cross-platform resource-room coordinator CLI."""
+"""Resource ledger engine and CLI (schema 3).
+
+The ledger records which agent sessions hold, wait for or have abandoned a
+resource. It never starts, stops or configures anything itself. ``Ledger`` is the
+importable engine; ``main`` is the command-line wrapper around ``Ledger.call``.
+"""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import datetime as _datetime
 import hashlib
 import json
@@ -12,75 +18,67 @@ import os
 import pathlib
 import platform
 import re
-import secrets
-import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
-import stat
 import unicodedata
 import uuid
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
+
+if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import ledger_keys  # noqa: E402
+import ledger_proc  # noqa: E402
+
+SCHEMA = 3
+ENGINE_VERSION = "3.0.0"
+DEFAULT_ROOT = "~/.resource-ledger"
+LOCK_WAIT_MS = 5000
+EVENT_LIMIT = 200
+NOTE_LIMIT = 20
+MESSAGE_LIMIT = 1000
+RECORD_LIMIT = 1000
+RETENTION_SECONDS = 7 * 86400
+
+EXIT_CODES = {
+    "Invalid": 2, "Path": 2, "Schema": 2,
+    "Conflict": 3, "Generation": 3, "Barrier": 3, "Timeout": 3, "Cancelled": 3,
+    "Owner": 4, "Locked": 4, "Orphaned": 4,
+    "Host": 5, "Busy": 6, "Capacity": 6, "Command": 7, "Listing": 7,
+}
+
+ACTIONS = (
+    "inspect", "join", "leave", "record", "message", "claim", "release", "cohort", "ready", "unready",
+    "freeze", "thaw", "start", "stopped", "adopt", "note", "set-policy", "run",
+)
 
 
 class RoomError(Exception):
-    def __init__(self, code: str, message: str, exit_code: int = 2) -> None:
+    def __init__(self, code: str, message: str, exit_code: int | None = None, data: Any = None) -> None:
         super().__init__(message)
         self.code = code
-        self.exit_code = exit_code
+        self.exit_code = exit_code or EXIT_CODES.get(code, 5)
+        self.data = data
 
 
-def fail(code: str, message: str, exit_code: int = 2) -> None:
-    raise RoomError(code, message, exit_code)
+class LockBusy(RoomError):
+    """The state lock was not obtained, so nothing was read or changed."""
 
 
-def now() -> str:
-    return _datetime.datetime.now(_datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+def fail(code: str, message: str, exit_code: int | None = None, data: Any = None) -> None:
+    raise RoomError(code, message, exit_code, data)
 
 
-def process_started(pid: int | None = None) -> str:
-    pid = os.getpid() if pid is None else pid
-    try:
-        if _is_windows():
-            import ctypes
-            from ctypes import wintypes
-
-            class FileTime(ctypes.Structure):
-                _fields_ = (("low", wintypes.DWORD), ("high", wintypes.DWORD))
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-            kernel32.GetProcessTimes.argtypes = (
-                wintypes.HANDLE, ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
-                ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
-            )
-            kernel32.GetProcessTimes.restype = wintypes.BOOL
-            created, exited, kernel, user = FileTime(), FileTime(), FileTime(), FileTime()
-            if not kernel32.GetProcessTimes(
-                kernel32.GetCurrentProcess(), ctypes.byref(created), ctypes.byref(exited),
-                ctypes.byref(kernel), ctypes.byref(user),
-            ):
-                raise OSError(ctypes.get_last_error(), "GetProcessTimes failed")
-            ticks = (created.high << 32) | created.low
-            stamp = _datetime.datetime.fromtimestamp((ticks - 116444736000000000) / 10_000_000, _datetime.timezone.utc)
-        elif sys.platform.startswith("linux"):
-            stat_text = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
-            fields = stat_text[stat_text.rfind(")") + 2:].split()
-            boot_epoch = int(next(line.split()[1] for line in pathlib.Path("/proc/stat").read_text(encoding="ascii").splitlines() if line.startswith("btime ")))
-            ticks_per_second = os.sysconf("SC_CLK_TCK")
-            stamp = _datetime.datetime.fromtimestamp(boot_epoch + int(fields[19]) / ticks_per_second, _datetime.timezone.utc)
-        elif sys.platform == "darwin":
-            value = subprocess.run(
-                ["/bin/ps", "-o", "lstart=", "-p", str(pid)], check=True,
-                capture_output=True, text=True, timeout=5,
-            ).stdout.strip()
-            stamp = _datetime.datetime.strptime(value, "%a %b %d %H:%M:%S %Y").astimezone(_datetime.timezone.utc)
-        else:
-            raise OSError(f"unsupported platform {platform.system()}")
-    except (OSError, ValueError, IndexError, StopIteration, subprocess.SubprocessError) as error:
-        fail("Host", f"Cannot establish process start identity: {error}", 5)
+def iso(epoch: float) -> str:
+    stamp = _datetime.datetime.fromtimestamp(epoch, _datetime.timezone.utc)
     return stamp.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def epoch_of(value: str) -> float:
+    return _datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
 def compact_json(value: Any) -> str:
@@ -109,7 +107,6 @@ def required(value: dict[str, Any], name: str) -> Any:
         fail("Invalid", f"Missing {name}.")
     return value[name]
 
-
 # Session IDs that harnesses expose to an agent's shell commands, in priority order.
 HARNESS_SESSION_VARIABLES = ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID")
 
@@ -133,12 +130,6 @@ def assert_id(value: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) or ".." in value:
         fail("Invalid", "Identifiers must be 1-128 ASCII letters, numbers, dots, underscores or hyphens, without traversal.")
 
-
-def assert_target_id(value: str) -> None:
-    if (not value or len(value) > 4096 or value != value.strip()
-            or re.search(r"[\x00-\x1f]", value)
-            or re.search(r"(^|[\\/])\.\.?($|[\\/])", value)):
-        fail("Invalid", "Target IDs must be nonempty opaque strings without control characters, surrounding whitespace or traversal segments.")
 
 
 def assert_generation(actual: Any, expected: Any) -> None:
@@ -306,69 +297,6 @@ def _safe_resource_path(raw: str) -> pathlib.Path:
     return full
 
 
-def _host_identity() -> tuple[str, str]:
-    if _is_windows():
-        import winreg
-
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
-                machine, _ = winreg.QueryValueEx(key, "MachineGuid")
-        except OSError as error:
-            fail("Host", f"Cannot obtain the Windows machine identity: {error}", 5)
-        host = digest(f"{machine}|{os.environ.get('COMPUTERNAME', socket.gethostname())}")
-        # A Windows state written by the former coordinator stores WMI's boot
-        # timestamp. Reuse it after verifying the current boot within tolerance.
-        boot = _windows_boot_time()
-        return host, boot
-    if sys.platform.startswith("linux"):
-        try:
-            machine = pathlib.Path("/etc/machine-id").read_text(encoding="ascii").strip()
-            boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-        except OSError as error:
-            fail("Host", f"Cannot obtain the Linux host/boot identity: {error}", 5)
-        return digest(f"{machine}|{socket.gethostname()}"), boot
-    if sys.platform == "darwin":
-        try:
-            platform_info = subprocess.run(
-                ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
-                check=True, capture_output=True, text=True, timeout=5,
-            ).stdout
-            platform_uuid = re.search(r'"IOPlatformUUID"\s*=\s*"([A-Fa-f0-9-]{36})"', platform_info)
-            if platform_uuid is None:
-                fail("Host", "Cannot obtain the macOS hardware UUID.", 5)
-            boot_seconds = int(subprocess.run(
-                ["sysctl", "-n", "kern.boottime"], check=True, capture_output=True, text=True, timeout=5
-            ).stdout.split("sec = ", 1)[1].split(",", 1)[0])
-        except (OSError, subprocess.SubprocessError, IndexError, ValueError) as error:
-            fail("Host", f"Cannot obtain the macOS host/boot identity: {error}", 5)
-        return digest(f"{platform_uuid.group(1)}|{socket.gethostname()}"), str(boot_seconds)
-    fail("Unsupported", f"Unsupported platform: {platform.system()}")
-
-
-def _windows_boot_time() -> str:
-    import ctypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetTickCount64.argtypes = ()
-    kernel32.GetTickCount64.restype = ctypes.c_ulonglong
-    uptime_ms = kernel32.GetTickCount64()
-    boot = _datetime.datetime.now(_datetime.timezone.utc) - _datetime.timedelta(milliseconds=uptime_ms)
-    return boot.isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def _same_boot(saved: str, current: str) -> bool:
-    if saved == current:
-        return True
-    if _is_windows():
-        try:
-            old = _datetime.datetime.fromisoformat(saved.replace("Z", "+00:00"))
-            new = _datetime.datetime.fromisoformat(current.replace("Z", "+00:00"))
-            return abs((old - new).total_seconds()) <= 120
-        except ValueError:
-            return False
-    return False
-
-
 def _skip_ws(source: str, index: int) -> int:
     while index < len(source) and source[index] in " \t\r\n":
         index += 1
@@ -434,7 +362,7 @@ def _lock_file(path: pathlib.Path, *, wait_ms: int = 2000) -> tuple[Any, bool]:
         while handle == invalid:
             error = ctypes.get_last_error()
             if error != 32 or time.monotonic() >= deadline:
-                fail("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
+                raise LockBusy("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
             time.sleep(0.025)
             handle = kernel32.CreateFileW(str(path), 0xC0000000, 0, None, open_always, 0x80 | 0x00200000, None)
         return _WindowsLock(handle, path, kernel32), created
@@ -462,7 +390,7 @@ def _lock_file(path: pathlib.Path, *, wait_ms: int = 2000) -> tuple[Any, bool]:
         except BlockingIOError:
             if time.monotonic() >= deadline:
                 os.close(fd)
-                fail("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
+                raise LockBusy("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
             time.sleep(0.025)
 
 
@@ -520,349 +448,196 @@ class _WindowsLock:
         self.kernel32.CloseHandle(self.handle)
 
 
-def _lock_owner(lock: Any, action: str, session_id: str) -> None:
-    payload = {
-        "token": new_id(),
-        "action": action,
-        "sessionId": session_id,
-        "pid": os.getpid(),
-        "processStarted": process_started(),
-        "acquired": now(),
-    }
+
+def _host_identity() -> str:
+    if _is_windows():
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+                machine, _ = winreg.QueryValueEx(key, "MachineGuid")
+        except OSError as error:
+            fail("Host", f"Cannot obtain the Windows machine identity: {error}")
+        return digest(f"{machine}|{os.environ.get('COMPUTERNAME', socket.gethostname())}")
+    if sys.platform.startswith("linux"):
+        try:
+            machine = pathlib.Path("/etc/machine-id").read_text(encoding="ascii").strip()
+        except OSError as error:
+            fail("Host", f"Cannot obtain the Linux host identity: {error}")
+        return digest(f"{machine}|{socket.gethostname()}")
+    if sys.platform == "darwin":
+        try:
+            info = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                                  check=True, capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            fail("Host", f"Cannot obtain the macOS host identity: {error}")
+        match = re.search(r'"IOPlatformUUID"\s*=\s*"([A-Fa-f0-9-]{36})"', info)
+        if match is None:
+            fail("Host", "Cannot obtain the macOS hardware UUID.")
+        return digest(f"{match.group(1)}|{socket.gethostname()}")
+    fail("Host", f"Unsupported platform: {platform.system()}")
+
+
+def _lock_owner(lock: Any, action: str, session_id: str, started: Any) -> None:
+    payload = {"token": new_id(), "action": action, "sessionId": session_id, "pid": os.getpid(),
+               "processStarted": started, "acquired": iso(time.time())}
     lock.write(compact_json(payload).encode("utf-8"))
+
+
+def _canonical_root(root: pathlib.Path) -> str:
+    return str(root).upper() if _is_windows() else str(root)
 
 
 def _new_state(root: pathlib.Path, host: str, boot: str) -> dict[str, Any]:
     return {
-        "schema": 2,
-        "root": str(root).upper() if _is_windows() else str(root),
-        "host": host,
-        "boot": boot,
-        "revision": 0,
-        "sequence": 0,
-        "operationGeneration": 0,
-        "targetGeneration": 0,
-        "sessions": [],
-        "rooms": [],
-        "claims": [],
-        "adapters": [],
-        "targets": [],
-        "requests": [],
-        "records": [],
-        "messages": [],
-        "operation": None,
-        "history": [],
-        "events": [],
-        "runtime": {
-            "status": "stopped",
-            "targetId": None,
-            "fingerprint": None,
-            "descriptorGeneration": 0,
-            "generation": 0,
-            "owner": None,
-            "owned": False,
-            "participants": [],
-            "turn": None,
-            "uses": [],
-        },
+        "schema": SCHEMA, "engine": ENGINE_VERSION, "root": _canonical_root(root), "host": host, "boot": boot,
+        "revision": 0, "sequence": 0,
+        "sessions": [], "rooms": [], "claims": [], "requests": [], "instances": [],
+        "pools": {}, "notes": {}, "listings": {},
+        "records": [], "messages": [], "events": [], "history": [],
     }
 
 
+def _integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _record(value: Any, name: str, fields: tuple[str, ...]) -> None:
+    if not isinstance(value, dict) or any(field not in value for field in fields):
+        fail("State", f"Malformed {name} record.")
+
+
+def _validate_resources(resources: Any, *, allow_empty: bool = False) -> None:
+    if not isinstance(resources, list) or (not resources and not allow_empty):
+        fail("State", "Malformed stored resource array.")
+    for item in resources:
+        if (not isinstance(item, dict) or any(key not in item for key in ("kind", "identity", "mode"))
+                or item["kind"] not in ("key", "path") or item["mode"] not in ("shared", "exclusive")
+                or not isinstance(item["identity"], str) or not item["identity"].strip()):
+            fail("State", "Malformed stored resource identity/mode.")
+        if item["kind"] == "path" and not pathlib.Path(item["identity"]).is_absolute():
+            fail("State", "Stored resource path is not absolute.")
+
+
+def _validate_state(state: dict[str, Any]) -> None:
+    for field in ("schema", "root", "host", "boot", "revision", "sequence", "sessions", "rooms", "claims",
+                  "requests", "instances", "pools", "notes", "listings", "records", "messages", "events", "history"):
+        required(state, field)
+    if state["schema"] != SCHEMA:
+        fail("Schema", "Unsupported state schema.")
+    for field in ("sessions", "rooms", "claims", "requests", "instances", "records", "messages", "events", "history"):
+        if not isinstance(state[field], list):
+            fail("State", f"Invalid state array: {field}")
+    for field in ("pools", "notes", "listings"):
+        if not isinstance(state[field], dict):
+            fail("State", f"Invalid state map: {field}")
+    for field in ("revision", "sequence"):
+        if not _integer(state[field]) or state[field] < 0:
+            fail("State", f"Invalid state counter: {field}")
+    for collection in ("sessions", "rooms", "claims", "requests", "events", "records", "messages"):
+        ids: set[str] = set()
+        for item in state[collection]:
+            if not isinstance(item, dict):
+                fail("State", f"Malformed {collection} record.")
+            ident = text(item, "id")
+            assert_id(ident)
+            if ident in ids:
+                fail("State", f"Invalid/duplicate {collection} ID.")
+            ids.add(ident)
+    sessions = {item["id"] for item in state["sessions"]}
+    rooms = {item["id"] for item in state["rooms"]}
+    for item in state["sessions"]:
+        _record(item, "session", ("purpose", "client", "joined", "seen", "left"))
+        if not isinstance(item["left"], bool) or not (item["client"] is None or isinstance(item["client"], dict)):
+            fail("State", "Invalid session record.")
+    for room in state["rooms"]:
+        _record(room, "room", ("key", "name", "owner", "members", "generation", "barrier", "created"))
+        if (not isinstance(room["owner"], str) or not isinstance(room["members"], list)
+                or any(member not in sessions for member in room["members"]) or not _integer(room["generation"])):
+            fail("State", "Invalid room ownership.")
+        barrier = room["barrier"]
+        if barrier is not None:
+            _record(barrier, "barrier", ("generation", "candidate", "cohort", "resources", "ready", "dirty",
+                                         "frozen", "owner", "claimId", "participantClaimIds"))
+            if (not isinstance(barrier["cohort"], list) or not isinstance(barrier["ready"], list)
+                    or not isinstance(barrier["participantClaimIds"], list)
+                    or not isinstance(barrier["dirty"], bool) or not isinstance(barrier["frozen"], bool)):
+                fail("State", "Invalid stored barrier.")
+            _validate_resources(barrier["resources"])
+    for claim in state["claims"]:
+        _record(claim, "claim", ("owner", "roomId", "kind", "resources", "created", "state", "busy",
+                                 "runner", "note", "suspendedBy"))
+        if (claim["kind"] not in ("claim", "freeze", "run") or claim["state"] not in ("held", "orphaned", "attention")
+                or claim["owner"] not in sessions or (claim["roomId"] is not None and claim["roomId"] not in rooms)):
+            fail("State", "Invalid stored claim ownership/kind.")
+        _validate_resources(claim["resources"], allow_empty=claim["kind"] == "run")
+    previous = 0
+    for item in state["requests"]:
+        _record(item, "request", ("owner", "roomId", "sequence", "resources", "pool", "waiter", "created", "deadline"))
+        if (item["owner"] not in sessions or not _integer(item["sequence"]) or item["sequence"] <= previous
+                or item["sequence"] > state["sequence"]):
+            fail("State", "Invalid FIFO request ownership/order.")
+        _validate_resources(item["resources"], allow_empty=True)
+        previous = item["sequence"]
+    for item in state["instances"]:
+        _record(item, "instance", ("key", "type", "pool", "state", "source", "startedBy", "startedAt", "absentSince"))
+        if item["source"] not in ("managed", "unmanaged"):
+            fail("State", "Invalid instance source.")
+    for item in state["records"]:
+        _record(item, "record", ("roomId", "owner", "key", "canonicalKey", "value", "created"))
+        if item["roomId"] not in rooms or not isinstance(item["owner"], str) or not isinstance(item["value"], dict):
+            fail("State", "Invalid room record.")
+    for item in state["messages"]:
+        _record(item, "message", ("roomId", "owner", "text", "data", "created"))
+        if ((item["roomId"] is not None and item["roomId"] not in rooms) or not isinstance(item["owner"], str)
+                or not isinstance(item["text"], str) or not isinstance(item["data"], dict)):
+            fail("State", "Invalid message.")
+
+
 class RoomStore:
-    def __init__(self, root: pathlib.Path, host: str, boot: str, action: str, session_id: str) -> None:
+    def __init__(self, root: pathlib.Path, host: str, boot: str, action: str, session_id: str, started: Any) -> None:
         self.root = root
         self.host = host
         self.boot = boot
         self.action = action
         self.session_id = session_id
+        self.started = started
 
-    def _read(self, lock_created: bool) -> dict[str, Any]:
+    def _read(self) -> dict[str, Any]:
         state_path = self.root / "state.json"
         _canonical_path(str(state_path))
         if not state_path.exists():
-            if not lock_created:
-                fail("State", "State is missing from an initialized root. Do not reset or delete ownership.", 5)
-            other = [p for p in self.root.iterdir() if p.name != "state.lock"]
-            if other:
-                fail("State", "Refusing initialization of a nonempty/legacy root.", 5)
+            # A first write that was refused or interrupted leaves only the lock and pending snapshots.
+            if any(p.name != "state.lock" and p.suffix != ".pending" for p in self.root.iterdir()):
+                fail("State", "Refusing initialization of a nonempty/legacy root.")
             return _new_state(self.root, self.host, self.boot)
         try:
             raw = state_path.read_text(encoding="utf-8")
             envelope = json.loads(raw)
             require_map(envelope, "snapshot")
-            if required(envelope, "schema") != 2:
-                fail("Schema", "Unsupported snapshot schema.", 5)
+            if required(envelope, "schema") == 2:
+                fail("Schema", f"This root holds a schema 2 ledger, which this engine no longer reads. "
+                     f"Nothing migrates: use the fresh root {DEFAULT_ROOT} (or pass --root).")
+            if envelope["schema"] != SCHEMA:
+                fail("Schema", "Unsupported snapshot schema.")
             state = require_map(required(envelope, "data"), "snapshot.data")
             if text(envelope, "sha256") != digest(_raw_member(raw, "data")):
-                fail("State", "Snapshot integrity check failed; preserve it for reconciliation.", 5)
-            self._validate_state(state)
-            canonical_root = str(self.root).upper() if _is_windows() else str(self.root)
-            if state["root"] != canonical_root:
-                fail("Root", "Snapshot belongs to another root.", 5)
+                fail("State", "Snapshot integrity check failed; preserve it for reconciliation.")
+            _validate_state(state)
+            if state["root"] != _canonical_root(self.root):
+                fail("State", "Snapshot belongs to another root.")
             if state["host"] != self.host:
-                fail("Host", "Snapshot belongs to another host.", 5)
+                fail("Host", "Snapshot belongs to another host.")
             return state
         except RoomError:
             raise
         except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-            fail("State", f"Malformed state: {error}", 5)
-
-    def _validate_state(self, state: dict[str, Any]) -> None:
-        required_fields = (
-            "schema", "root", "host", "boot", "revision", "sequence", "operationGeneration",
-            "targetGeneration", "sessions", "rooms", "claims", "adapters", "targets", "requests",
-            "history", "events", "runtime", "records", "messages",
-        )
-        for field in required_fields:
-            required(state, field)
-        if "operation" not in state:
-            fail("Schema", "Unsupported state schema.", 5)
-        if state["schema"] != 2:
-            fail("Schema", "Unsupported state schema.", 5)
-        for field in ("sessions", "rooms", "claims", "adapters", "targets", "requests", "history", "events", "records", "messages"):
-            if not isinstance(state[field], list):
-                fail("State", f"Invalid state array: {field}", 5)
-        for field in ("revision", "sequence", "operationGeneration", "targetGeneration"):
-            if isinstance(state[field], bool) or not isinstance(state[field], int) or state[field] < 0:
-                fail("State", f"Invalid state counter: {field}", 5)
-        runtime = require_map(state["runtime"], "runtime")
-        if runtime.get("status") not in ("stopped", "running", "faulted") or not isinstance(runtime.get("uses"), list):
-            fail("State", "Invalid runtime state.", 5)
-        self._validate_ids(state)
-
-    def _validate_ids(self, state: dict[str, Any]) -> None:
-        for collection in ("sessions", "rooms", "claims", "requests", "events", "records", "messages"):
-            ids: set[str] = set()
-            for record in state[collection]:
-                require_map(record, collection)
-                ident = text(record, "id")
-                assert_id(ident)
-                if ident in ids:
-                    fail("State", f"Invalid/duplicate {collection} ID.", 5)
-                ids.add(ident)
-        sessions = {record["id"] for record in state["sessions"]}
-        rooms = {record["id"] for record in state["rooms"]}
-        claims = {record["id"]: record for record in state["claims"]}
-        for item in state["sessions"]:
-            self._record(item, "session", ("client", "purpose", "joined", "left"))
-            if not isinstance(item["left"], bool):
-                fail("State", "Invalid session departure flag.", 5)
-            client_session = item.get("clientSession")
-            if "clientSession" in item and (not isinstance(client_session, str) or not client_session.strip()):
-                fail("State", "Invalid session clientSession.", 5)
-        room_keys: set[str] = set()
-        for room in state["rooms"]:
-            self._record(room, "room", ("owner", "members", "generation", "barrier"))
-            if room["owner"] not in sessions or not isinstance(room["members"], list) or not self._integer(room["generation"]):
-                fail("State", "Invalid room ownership/generation.", 5)
-            if any(member not in sessions for member in room["members"]):
-                fail("State", "Room refers to a missing session.", 5)
-            if "roomKey" in room:
-                key = room["roomKey"]
-                if (not isinstance(key, str) or not key or len(key) > 4096 or key != key.strip()
-                        or re.search(r"[\x00-\x1f]", key)
-                        or key != unicodedata.normalize("NFC", key).upper() or key in room_keys):
-                    fail("State", "Invalid immutable room key.", 5)
-                room_keys.add(key)
-            barrier = room["barrier"]
-            if barrier is not None:
-                self._record(barrier, "barrier", (
-                    "generation", "candidate", "cohort", "resources", "ready", "dirty", "frozen",
-                    "owner", "claimId", "participantClaimIds",
-                ))
-                if (barrier["generation"] != room["generation"] or not isinstance(barrier["cohort"], list)
-                        or not isinstance(barrier["ready"], list) or not isinstance(barrier["dirty"], bool)
-                        or not isinstance(barrier["frozen"], bool) or barrier["owner"] not in sessions
-                        or not isinstance(barrier["participantClaimIds"], list)):
-                    fail("State", "Invalid stored barrier.", 5)
-                if any(member not in room["members"] for member in barrier["cohort"]):
-                    fail("State", "Barrier refers to a nonmember.", 5)
-                if any(member not in barrier["cohort"] for member in barrier["ready"]):
-                    fail("State", "Readiness refers to a nonparticipant.", 5)
-                self._validate_resources(barrier["resources"])
-                for claim_id in barrier["participantClaimIds"]:
-                    participant = claims.get(claim_id)
-                    if (not barrier["frozen"] or participant is None or participant["kind"] != "manual"
-                            or participant["owner"] not in barrier["cohort"] or participant["roomId"] != room["id"]
-                            or participant.get("suspendedBy") is None
-                            or participant["suspendedBy"].get("freezeClaimId") != barrier["claimId"]):
-                        fail("State", "Invalid frozen participant claim.", 5)
-        for claim in state["claims"]:
-            self._record(claim, "claim", ("owner", "roomId", "kind", "resources", "created", "suspendedBy"))
-            kind = claim["kind"]
-            if (kind not in ("manual", "freeze", "runtime", "operation", "turn")
-                    or (kind != "runtime" and claim["owner"] not in sessions)
-                    or (kind == "runtime" and (
-                        claim["owner"] is not None or claim.get("targetId") != state["runtime"].get("targetId")
-                    ))
-                    or (claim["roomId"] and claim["roomId"] not in rooms)):
-                fail("State", "Invalid stored claim ownership/kind.", 5)
-            self._validate_resources(claim["resources"])
-            suspended = claim.get("suspendedBy")
-            if suspended is not None:
-                self._record(suspended, "claim.suspendedBy", ("roomId", "generation", "freezeClaimId"))
-                associated_room = next((item for item in state["rooms"] if item["id"] == suspended["roomId"]), None)
-                barrier = associated_room.get("barrier") if associated_room else None
-                if (kind != "manual" or barrier is None or not barrier["frozen"]
-                        or barrier["generation"] != suspended["generation"]
-                        or claim["id"] not in barrier["participantClaimIds"]):
-                    fail("State", "Suspended edit claim has no matching frozen barrier.", 5)
-        record_keys: set[tuple[str, str]] = set()
-        for item in state["records"]:
-            self._record(item, "record", ("roomId", "owner", "key", "canonicalKey", "value", "created"))
-            key = (item["roomId"], item["canonicalKey"])
-            if (item["roomId"] not in rooms or item["owner"] not in sessions or not isinstance(item["value"], dict)
-                    or not isinstance(item["key"], str) or key in record_keys):
-                fail("State", "Invalid/duplicate immutable room record.", 5)
-            record_keys.add(key)
-        for item in state["messages"]:
-            self._record(item, "message", ("roomId", "owner", "text", "data", "created"))
-            if (item["roomId"] not in rooms or item["owner"] not in sessions
-                    or not isinstance(item["text"], str) or not isinstance(item["data"], dict)):
-                fail("State", "Invalid room message.", 5)
-        adapters: dict[str, dict[str, Any]] = {}
-        for item in state["adapters"]:
-            self._record(item, "adapter", ("name", "path", "sha256", "owner"))
-            name = item["name"]
-            if (not isinstance(name, str) or name.casefold() in adapters or not isinstance(item["path"], str)
-                    or not re.fullmatch(r"[A-F0-9]{64}", item["sha256"]) or item["owner"] not in sessions):
-                fail("State", "Invalid stored adapter registration.", 5)
-            assert_id(name)
-            adapters[name.casefold()] = item
-        targets: dict[str, dict[str, Any]] = {}
-        for item in state["targets"]:
-            self._record(item, "target", (
-                "id", "fingerprint", "adapter", "resources", "config", "state", "generation", "owner", "lastInspection",
-            ))
-            ident = item["id"]
-            if (not isinstance(ident, str) or ident.casefold() in targets
-                    or item["adapter"].casefold() not in adapters or not isinstance(item["config"], dict)
-                    or not isinstance(item["state"], dict) or item["owner"] not in sessions
-                    or not self._integer(item["generation"])):
-                fail("State", "Invalid stored target descriptor.", 5)
-            assert_target_id(ident)
-            text(item, "fingerprint")
-            self._validate_resources(item["resources"])
-            targets[ident.casefold()] = item
-        previous_sequence = 0
-        request_owners: set[str] = set()
-        for item in state["requests"]:
-            self._record(item, "request", (
-                "sequence", "owner", "roomId", "targetId", "fingerprint", "descriptorGeneration", "purpose", "created",
-            ))
-            if (item["owner"] not in sessions or item["owner"] in request_owners
-                    or item["roomId"] not in rooms or item["targetId"].casefold() not in targets
-                    or not self._integer(item["sequence"]) or item["sequence"] <= previous_sequence
-                    or item["sequence"] > state["sequence"]):
-                fail("State", "Invalid FIFO request ownership/order.", 5)
-            request_owners.add(item["owner"])
-            previous_sequence = item["sequence"]
-        runtime = state["runtime"]
-        for field in ("owned", "participants", "turn", "targetId", "fingerprint", "descriptorGeneration", "generation", "owner"):
-            if field not in runtime:
-                fail("State", f"Missing runtime.{field}.", 5)
-        if (not isinstance(runtime["owned"], bool) or (runtime["owned"] and not runtime["targetId"])
-                or not isinstance(runtime["participants"], list)
-                or any(member not in sessions for member in runtime["participants"])):
-            fail("State", "Invalid runtime participants.", 5)
-        turn = runtime["turn"]
-        if turn is not None:
-            self._record(turn, "turn", (
-                "id", "generation", "owner", "roomId", "barrierGeneration", "candidate", "targetId",
-                "fingerprint", "descriptorGeneration", "resources", "claimId", "activated",
-            ))
-            if (turn["owner"] not in sessions or turn["roomId"] not in rooms
-                    or turn["targetId"].casefold() not in targets or not isinstance(turn["activated"], bool)
-                    or not self._integer(turn["generation"])
-                    or not any(c.get("id") == turn["claimId"] and c.get("kind") == "turn" and c.get("owner") == turn["owner"]
-                               for c in state["claims"])):
-                fail("State", "Invalid prepared runtime turn.", 5)
-            self._validate_resources(turn["resources"])
-        if (not self._integer(runtime["generation"])
-                or (runtime["targetId"] and runtime["targetId"].casefold() not in targets)
-                or (runtime["status"] == "running" and not runtime["targetId"])):
-            fail("State", "Invalid runtime descriptor/generation.", 5)
-        for use in runtime["uses"]:
-            self._record(use, "use", (
-                "id", "owner", "roomId", "targetId", "fingerprint", "descriptorGeneration", "runtimeGeneration", "purpose", "created",
-            ))
-            if (use["owner"] not in sessions or use["roomId"] not in rooms
-                    or use["targetId"] != runtime["targetId"] or use["fingerprint"] != runtime["fingerprint"]
-                    or use["runtimeGeneration"] != runtime["generation"]
-                    or use["descriptorGeneration"] != runtime["descriptorGeneration"]):
-                fail("State", "Invalid protected runtime use.", 5)
-        operation = state["operation"]
-        if operation is not None:
-            self._record(operation, "operation", (
-                "id", "generation", "owner", "kind", "status", "phase", "started", "pid", "processStarted",
-                "previousTarget", "requestedTarget", "requestId", "claimIds", "results", "error", "barrier",
-                "requiresResourceReconciliation", "ownedTargets", "launchAttempts",
-            ))
-            if (operation["owner"] not in sessions or operation["generation"] != state["operationGeneration"]
-                    or operation["status"] not in ("running", "faulted")
-                    or operation["kind"] not in ("activate", "prepare", "supersede-target", "park", "run", "recover")
-                    or not isinstance(operation["claimIds"], list) or not isinstance(operation["results"], list)
-                    or not isinstance(operation["requiresResourceReconciliation"], bool)
-                    or not isinstance(operation["ownedTargets"], list) or not isinstance(operation["launchAttempts"], list)):
-                fail("State", "Invalid durable operation ownership.", 5)
-            pending = operation.get("pendingDescriptor")
-            if pending is not None:
-                self._record(pending, "pendingDescriptor", (
-                    "id", "fingerprint", "adapter", "resources", "config", "state", "generation", "owner", "lastInspection",
-                ))
-                if (pending["adapter"].casefold() not in adapters or not isinstance(pending["config"], dict)
-                        or not isinstance(pending["state"], dict) or pending["owner"] not in sessions):
-                    fail("State", "Invalid pending descriptor inventory.", 5)
-                assert_target_id(pending["id"])
-                self._validate_resources(pending["resources"])
-            candidate = operation.get("adoptCandidate")
-            if candidate is not None:
-                self._record(candidate, "adoptCandidate", ("targetId", "state"))
-                # A candidate only ever exists on the running recover that adopts its target.
-                if (not isinstance(candidate["targetId"], str) or candidate["targetId"].casefold() not in targets
-                        or not isinstance(candidate["state"], dict)
-                        or operation["kind"] != "recover" or operation["status"] != "running"
-                        or candidate["targetId"].casefold() != str(operation["requestedTarget"] or "").casefold()):
-                    fail("State", "Invalid adoption candidate.", 5)
-            if any(ident.casefold() not in targets for ident in operation["ownedTargets"]):
-                fail("State", "Operation ownership refers to an unregistered target.", 5)
-            for attempt in operation["launchAttempts"]:
-                self._record(attempt, "launchAttempt", ("targetId", "at", "returned", "status"))
-                if attempt["targetId"].casefold() not in targets or not isinstance(attempt["returned"], bool):
-                    fail("State", "Invalid durable launch attempt.", 5)
-            if any(not any(c.get("id") == claim_id and c.get("kind") == "operation" for c in state["claims"])
-                   for claim_id in operation["claimIds"]):
-                fail("State", "Operation reservation is missing.", 5)
-
-    @staticmethod
-    def _integer(value: Any) -> bool:
-        return isinstance(value, int) and not isinstance(value, bool)
-
-    @staticmethod
-    def _record(value: Any, name: str, fields: tuple[str, ...]) -> None:
-        if not isinstance(value, dict) or any(field not in value for field in fields):
-            fail("State", f"Malformed {name} record.", 5)
-
-    @staticmethod
-    def _validate_resources(resources: Any) -> None:
-        if not isinstance(resources, list) or not resources:
-            fail("State", "Malformed stored resource array.", 5)
-        for item in resources:
-            if (not isinstance(item, dict) or any(key not in item for key in ("kind", "identity", "mode"))
-                    or item["kind"] not in ("key", "path") or item["mode"] not in ("shared", "exclusive")
-                    or not isinstance(item["identity"], str) or not item["identity"].strip()):
-                fail("State", "Malformed stored resource identity/mode.", 5)
-            if item["kind"] == "path":
-                if _is_windows() and not re.match(r"^[A-Z]:\\", item["identity"]):
-                    fail("State", "Stored resource path is not canonical.", 5)
-                if not pathlib.Path(item["identity"]).is_absolute():
-                    fail("State", "Stored resource path is not absolute.", 5)
+            fail("State", f"Malformed state: {error}")
 
     def _save(self, state: dict[str, Any]) -> None:
         state["revision"] += 1
         data_json = compact_json(state)
-        envelope = {"schema": 2, "sha256": digest(data_json), "data": state}
-        encoded = compact_json(envelope).encode("utf-8")
+        encoded = compact_json({"schema": SCHEMA, "sha256": digest(data_json), "data": state}).encode("utf-8")
         pending = self.root / f"snapshot-{new_id()}.pending"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         if hasattr(os, "O_NOFOLLOW"):
@@ -888,18 +663,18 @@ class RoomStore:
                 return
             except OSError as error:
                 if not _is_windows() or getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
-                    fail("State", f"Cannot commit snapshot; ownership remains at the last committed state. Preserve {pending}. {error}", 5)
+                    fail("State", f"Cannot commit snapshot; ownership remains at the last committed state. Preserve {pending}. {error}")
                 time.sleep(0.025)
 
     @contextlib.contextmanager
-    def transaction(self, *, read_only: bool = False) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-        lock, created = _lock_file(self.root / "state.lock")
+    def transaction(self, *, read_only: bool = False) -> Iterator[dict[str, Any]]:
+        lock, _ = _lock_file(self.root / "state.lock", wait_ms=LOCK_WAIT_MS)
         try:
-            state = self._read(created)
-            _lock_owner(lock, self.action, self.session_id)
-            box: dict[str, Any] = {}
-            yield state, box
-            if not read_only or created:
+            fresh = not (self.root / "state.json").exists()
+            state = self._read()
+            _lock_owner(lock, self.action, self.session_id, self.started)
+            yield state
+            if not read_only or fresh:
                 self._save(state)
         finally:
             lock.close()
@@ -909,7 +684,7 @@ def get_session(state: dict[str, Any], ident: str) -> dict[str, Any]:
     assert_id(ident)
     found = [item for item in state["sessions"] if item["id"] == ident]
     if len(found) != 1 or found[0]["left"]:
-        fail("Owner", "Unknown or departed session. Reuse your own durable session ID.", 4)
+        fail("Owner", "Unknown or departed session. Reuse your own durable session ID.")
     return found[0]
 
 
@@ -919,7 +694,7 @@ def get_room(state: dict[str, Any], ident: str, owner: str = "") -> dict[str, An
     if len(found) != 1:
         fail("Invalid", "Unknown room.")
     if owner and owner not in found[0]["members"]:
-        fail("Owner", "Session is not a member of this room.", 4)
+        fail("Owner", "Session is not a member of this room.")
     return found[0]
 
 
@@ -929,7 +704,19 @@ def _iso_key(value: str) -> str:
     return unicodedata.normalize("NFC", value).upper()
 
 
-def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: bool = False) -> list[dict[str, str]]:
+def key_identity(identity: Any, types: dict[str, Any] | None = None) -> str:
+    try:
+        key = ledger_keys.canonical(identity)
+        type_def = (types or {}).get(ledger_keys.parse(key)[0])
+        if type_def is not None:
+            ledger_keys.check_paths(key, type_def)
+        return key
+    except ledger_keys.KeyFormatError as error:
+        fail("Invalid", str(error))
+
+
+def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: bool = False,
+                      types: dict[str, Any] | None = None) -> list[dict[str, str]]:
     if not isinstance(resources, list) or (not resources and not allow_empty):
         fail("Invalid", "resources must be a nonempty JSON array.")
     result: list[dict[str, str]] = []
@@ -945,610 +732,990 @@ def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: b
             if _is_windows():
                 ident = ident.upper()
         else:
-            ident = _iso_key(ident)
+            ident = key_identity(ident, types)
         result.append({"kind": kind, "identity": ident, "mode": "exclusive" if exclusive else mode})
     return result
 
 
-def test_overlap(first: dict[str, Any], second: dict[str, Any]) -> bool:
-    left = first["identity"].casefold()
-    right = second["identity"].casefold()
+def _path_overlap(first: str, second: str) -> bool:
+    left, right = first.casefold(), second.casefold()
     if left == right:
         return True
-    if first["kind"] != second["kind"] or first["kind"] != "path":
-        return False
     sep = "\\" if _is_windows() else os.sep
-    left_prefix = left.rstrip("\\/") + sep
-    right_prefix = right.rstrip("\\/") + sep
+    left_prefix, right_prefix = left.rstrip("\\/") + sep, right.rstrip("\\/") + sep
     return left.startswith(right_prefix) or right.startswith(left_prefix)
 
 
+def _path_covers(held: str, wanted: str) -> bool:
+    left, right = held.casefold(), wanted.casefold()
+    sep = "\\" if _is_windows() else os.sep
+    return left == right or right.startswith(left.rstrip("\\/") + sep)
+
+
+def is_exclusive(claim: dict[str, Any]) -> bool:
+    return any(item["mode"] == "exclusive" for item in claim["resources"])
+
+
 def assert_no_state_overlap(state: dict[str, Any], resources: list[dict[str, Any]]) -> None:
-    control = {"kind": "path", "identity": state["root"]}
-    if any(test_overlap(item, control) for item in resources):
-        fail("Path", "Declared resources cannot contain or overlap the coordinator state root.")
+    for item in resources:
+        if item["kind"] == "path" and _path_overlap(item["identity"], state["root"]):
+            fail("Path", "Declared resources cannot contain or overlap the ledger state root.")
 
 
-def assert_claims_available(state: dict[str, Any], resources: list[dict[str, Any]], except_ids: list[str] | None = None,
-                            *, waitable: bool = False) -> None:
-    assert_no_state_overlap(state, resources)
-    excluded = set(except_ids or [])
-    for claim in state["claims"]:
-        if claim["id"] in excluded:
-            continue
-        for held in claim["resources"]:
-            if held["kind"] == "path":
-                _safe_resource_path(held["identity"])
-            for wanted in resources:
-                if (held["mode"] == "exclusive" or wanted["mode"] == "exclusive") and test_overlap(held, wanted):
-                    message = f"Resource {wanted['identity']} conflicts with claim {claim['id']}, owner {claim.get('owner')}, room {claim.get('roomId')}."
-                    if waitable:
-                        fail("Busy", message, 6)
-                    fail("Conflict", message, 3)
+def add_event(state: dict[str, Any], action: str, owner: str, message: str = "", at: str = "") -> None:
+    state["events"].append({"id": new_id(), "at": at or iso(time.time()), "action": action, "owner": owner,
+                            "message": message})
+    del state["events"][:-EVENT_LIMIT]
 
 
-def add_claim(state: dict[str, Any], owner: str, room_id: str, kind: str,
-              resources: list[dict[str, Any]]) -> dict[str, Any]:
-    claim = {"id": new_id(), "owner": owner, "roomId": room_id, "kind": kind,
-             "resources": resources, "created": now(), "suspendedBy": None}
-    if kind == "runtime":
-        claim["owner"] = None
-        claim["targetId"] = state["runtime"]["targetId"]
-    state["claims"].append(claim)
-    return claim
+def add_history(state: dict[str, Any], at: str, what: str, **details: Any) -> None:
+    state["history"].append({"at": at, "what": what, **details})
+    del state["history"][:-EVENT_LIMIT]
 
 
-def add_event(state: dict[str, Any], action: str, owner: str, message: str = "") -> None:
-    state["events"].append({
-        "id": new_id(), "at": now(), "action": action, "owner": owner, "message": message,
-        "operationId": state["operation"]["id"] if state.get("operation") else None,
-        "operationGeneration": state["operationGeneration"],
-    })
+def normalise_registry(registry: dict[str, Any] | None) -> dict[str, Any]:
+    source = dict(registry or {})
+    ttl = source.get("listingTtlSeconds", 60)
+    result = {
+        "root": source.get("root"), "guard": source.get("guard"), "interactive": source.get("interactive", True),
+        "clients": [dict(item) for item in source.get("clients") or []],
+        "listingTtlSeconds": ttl if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 60,
+        "pools": {name: dict(value) for name, value in (source.get("pools") or {}).items()},
+        "types": {name: dict(value) for name, value in (source.get("types") or {}).items()},
+        "resources": list(source.get("resources") or []), "ignore": list(source.get("ignore") or []),
+        "errors": list(source.get("errors") or []),
+    }
+    for name, pool in result["pools"].items():
+        pool.setdefault("kind", "instance")
+        pool.setdefault("size", 1)
+        pool.setdefault("max", None)
+        pool.setdefault("locked", False)
+    for name, kind in result["types"].items():
+        kind.setdefault("type", name)
+        kind.setdefault("parts", [{"name": "name", "kind": "text"}])
+        kind.setdefault("pool", None)
+        kind.setdefault("listing", None)
+    return result
 
 
-def add_room_event(state: dict[str, Any], action: str, owner: str, message: str = "") -> None:
-    add_event(state, action, owner, message)
+def _load_registry_file(path: pathlib.Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail("Invalid", f"Cannot read registry {path}: {error}")
+    raw = require_map(raw, "Registry")
+    clients = [{"exe": str(item.get("exe", "")).casefold(), "cmdline": item.get("cmdline") or None}
+               for item in raw.get("clients") or [] if isinstance(item, dict)]
+    pools = {item["name"]: {key: value for key, value in item.items() if key != "name"}
+             for item in raw.get("pools") or [] if isinstance(item, dict) and "name" in item}
+    types: dict[str, Any] = {}
+    for item in raw.get("types") or []:
+        if isinstance(item, dict) and "type" in item:
+            parts = [{"name": part["name"], "kind": part.get("kind", "text")} for part in item.get("parts") or []
+                     if isinstance(part, dict) and "name" in part]
+            types[item["type"]] = {**item, "parts": parts or [{"name": "name", "kind": "text"}]}
+    return {"root": raw.get("root"), "guard": raw.get("guard"), "interactive": raw.get("interactive", True),
+            "clients": clients, "listingTtlSeconds": raw.get("listingTtlSeconds", 60), "pools": pools,
+            "types": types, "resources": raw.get("resources") or [], "errors": []}
 
 
-def invalidate_readiness(state: dict[str, Any], resources: list[dict[str, Any]]) -> None:
-    for room in state["rooms"]:
-        barrier = room.get("barrier")
-        if barrier is None or barrier["frozen"]:
-            continue
-        if any(wanted["mode"] == "exclusive" and test_overlap(wanted, scope)
-               for wanted in resources for scope in barrier["resources"]):
-            barrier["ready"] = []
-            barrier["dirty"] = True
+def load_registry(path: str | None) -> dict[str, Any]:
+    """The host registry through ``ledger_registry`` when it exists, else a minimal reader."""
+    try:
+        import ledger_registry
+    except ImportError:
+        ledger_registry = None  # type: ignore[assignment]
+    if ledger_registry is not None:
+        try:
+            return ledger_registry.load(path)
+        except RoomError:
+            raise
+        except Exception as error:  # a malformed registry must not look like an empty one
+            fail("Invalid", f"Cannot load the host registry: {error}")
+    chosen = path or os.environ.get("RESOURCE_COORDINATION_REGISTRY") or "~/.config/agents-local/resource-coordination/registry.json"
+    return _load_registry_file(pathlib.Path(os.path.expanduser(chosen)))
 
 
-def get_claim_ids_for_cohort(state: dict[str, Any], room: dict[str, Any]) -> list[str]:
-    barrier = room["barrier"]
-    ids: list[str] = []
-    for claim in state["claims"]:
-        if claim["kind"] != "manual" or claim["roomId"] != room["id"] or claim["owner"] not in barrier["cohort"] or claim["suspendedBy"] is not None:
-            continue
-        if all(any(resource["kind"] == scope["kind"] and (
-                resource["identity"].casefold() == scope["identity"].casefold()
-                or (resource["kind"] == "path" and resource["identity"].casefold().startswith(scope["identity"].rstrip("\\/").casefold() + os.sep.casefold()))
-            ) for scope in barrier["resources"]) for resource in claim["resources"]):
-            ids.append(claim["id"])
-    return ids
+class Blocked:
+    """An acquisition that cannot proceed yet; a ``wait`` turns it into a queued request."""
+
+    def __init__(self, code: str, message: str, data: Any = None) -> None:
+        self.code = code
+        self.message = message
+        self.data = data
 
 
-def add_simple_action(state: dict[str, Any], action: str, request: dict[str, Any], owner: str,
-                      current_boot: str) -> Any:
-    boot_mismatch = not _same_boot(state["boot"], current_boot)
-    if action == "inspect":
-        return {"state": state, "bootMismatch": boot_mismatch,
-                "recoveryRequired": state.get("operation") is not None or state["runtime"]["status"] == "faulted" or boot_mismatch}
+def _parse_wait(value: Any) -> tuple[float, float] | None:
+    if value is None or value is False:
+        return None
+    options = {} if value is True else require_map(value, "wait")
+    timeout_ms = options.get("timeoutMs", 300000)
+    poll_ms = options.get("pollMs", 250)
+    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 0 <= timeout_ms <= 86_400_000:
+        fail("Invalid", "wait.timeoutMs must be an integer from 0 to 86400000.")
+    if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 50 <= poll_ms <= 5000:
+        fail("Invalid", "wait.pollMs must be an integer from 50 to 5000.")
+    return timeout_ms / 1000, poll_ms / 1000
 
-    recovery_join = action == "join" and request.get("recoverBoot") is True
-    if action == "join" and "recoverBoot" in request and not isinstance(request["recoverBoot"], bool):
-        fail("Invalid", "recoverBoot must be a boolean.")
-    if recovery_join:
-        if not boot_mismatch or owner or "roomId" in request or "roomKey" in request:
-            fail("Invalid", "recoverBoot requires a boot mismatch and a new session and room.")
-        runtime = state["runtime"]
-        if (any(not session["left"] for session in state["sessions"]) or state["claims"] or state["requests"]
-                or state["operation"] is not None or runtime["status"] != "stopped" or runtime["owned"]
-                or runtime["targetId"] is not None or runtime["uses"] or runtime["participants"]
-                or runtime["turn"] is not None
-                or any((room.get("barrier") or {}).get("frozen") for room in state["rooms"])):
-            fail("Boot", "Recovery-only join requires no live owners or reservations. Resume the recorded owner to reconcile.", 5)
-    if action not in ("release-use", "release", "cancel", "message") and boot_mismatch and not recovery_join:
-        fail("Boot", "Boot identity changed. Explicit reconciliation is required before work resumes.", 5)
-    if action != "join":
-        get_session(state, owner)
 
-    if action == "join":
+class Ledger:
+    """The schema 3 engine. ``call`` returns an action's data or raises ``RoomError``."""
+
+    def __init__(self, root: Any, registry: dict[str, Any] | None = None, *, processes: Any = None,
+                 listing_runner: Any = None, clock: Any = None, sleep: Any = None, boot: Any = None,
+                 caller: dict[str, Any] | None = None) -> None:
+        self.registry = normalise_registry(registry)
+        self.processes = processes or ledger_proc.SystemProcesses()
+        self.listing_runner = listing_runner or ledger_proc.run_listing
+        self.clock = clock or time.time
+        self.sleep = sleep or time.sleep
+        self._boot = boot
+        self.caller = dict(caller or {"pid": os.getpid()})
+        resolved = _canonical_path(os.path.normpath(os.path.expanduser(str(root))))
+        if str(resolved) == resolved.anchor:
+            fail("Path", "A filesystem root is not a coordination directory.")
+        resolved.mkdir(parents=True, exist_ok=True)
+        self.root = _canonical_path(str(resolved), must_exist=True)
+        self.host = _host_identity()
+        self.contains: dict[str, list[str]] = {}
+        for item in self.registry["resources"]:
+            if isinstance(item, dict) and item.get("key") and item.get("contains"):
+                try:
+                    self.contains[ledger_keys.canonical(item["key"])] = [
+                        ledger_keys.canonical(child) for child in item["contains"]]
+                except ledger_keys.KeyFormatError:
+                    continue
+
+    # ------------------------------------------------------------------ plumbing
+
+    def _now(self) -> str:
+        return iso(self.clock())
+
+    def current_boot(self) -> str:
+        boot = self._boot() if callable(self._boot) else self._boot
+        return str(boot) if boot is not None else ledger_proc.boot_id()
+
+    def caller_identity(self) -> dict[str, Any]:
+        pid = self.caller["pid"]
+        return {"pid": pid, "started": self.caller.get("started", self.processes.started(pid))}
+
+    @contextlib.contextmanager
+    def txn(self, action: str, owner: str = "", *, write: bool = True) -> Iterator[dict[str, Any]]:
+        """A locked transaction. The sweep is saved even when the action itself fails.
+
+        Without that, a refused call would leave a dead session's claims looking
+        held to a guard that reads the snapshot directly.
+        """
+        started = self.processes.started(os.getpid()) if write else None
+        store = RoomStore(self.root, self.host, self.current_boot(), action, owner, started)
+        refused: RoomError | None = None
+        with store.transaction(read_only=not write) as state:
+            swept_changes = False
+            if write:
+                before = compact_json(state)
+                self._sweep(state)
+                swept = copy.deepcopy(state)
+                swept_changes = compact_json(state) != before
+            try:
+                yield state
+            except RoomError as error:
+                if not swept_changes:
+                    raise
+                state.clear()
+                state.update(swept)
+                refused = error
+        if refused is not None:
+            raise refused
+
+    def session(self, state: dict[str, Any], owner: str) -> dict[str, Any]:
+        found = get_session(state, owner)
+        found["seen"] = self._now()
+        return found
+
+    def call(self, action: str, request: dict[str, Any] | None = None) -> Any:
+        if action not in ACTIONS:
+            fail("Invalid", f"Unknown action: {action}")
+        request = require_map({} if request is None else request, "Request")
+        owner = text(request, "sessionId") if "sessionId" in request else ""
+        if action not in ("join", "inspect") and not owner:
+            fail("Invalid", "sessionId is required.")
+        handler = getattr(self, "_do_" + action.replace("-", "_"))
+        try:
+            return handler(request, owner)
+        except ledger_keys.KeyFormatError as error:
+            fail("Invalid", str(error))
+
+    # ------------------------------------------------------------------ liveness and sweep
+
+    def session_alive(self, session: dict[str, Any], boot_changed: bool, cache: dict[Any, bool] | None = None) -> bool:
+        if session["left"] or boot_changed:
+            return False
+        client = session["client"]
+        if client is None:
+            return True
+        return self._alive(client["pid"], client.get("started"), cache)
+
+    def _alive(self, pid: int, started: Any, cache: dict[Any, bool] | None = None) -> bool:
+        if cache is None:
+            return self.processes.alive(pid, started)
+        key = (pid, started)
+        if key not in cache:
+            cache[key] = self.processes.alive(pid, started)
+        return cache[key]
+
+    def _runner_alive(self, claim: dict[str, Any], cache: dict[Any, bool] | None = None) -> bool:
+        runner = claim["runner"]
+        return (claim["kind"] == "run" and runner is not None
+                and self._alive(runner["pid"], runner.get("started"), cache))
+
+    def _survivors(self, session: dict[str, Any]) -> bool:
+        """Whether processes of a dead client still run.
+
+        The first look records them; later looks follow only those, so a process
+        that reuses the client's PID cannot add to the set.
+        """
+        client = session["client"]
+        if client is None:
+            return False
+        table = self.processes.table()
+        known = session.get("survivors")
+        if known is None:
+            found = ledger_proc.live_descendants(self.processes, client["pid"], client.get("started"), table)
+        else:
+            alive: dict[int, Any] = {}
+            for pid, started, exe in known:
+                if pid in table and table[pid][1] == exe and self.processes.alive(pid, started):
+                    alive[pid] = (pid, started, exe)
+                    for item in ledger_proc.live_descendants(self.processes, pid, started, table):
+                        alive[item[0]] = item
+            found = list(alive.values())
+        session["survivors"] = [list(item) for item in found]
+        return any(ledger_proc.counts_as_survivor(item[2]) for item in found)
+
+    def _sweep(self, state: dict[str, Any]) -> None:
+        at = self._now()
+        boot = self.current_boot()
+        boot_changed = state["boot"] != boot
+        cache: dict[Any, bool] = {}
+        by_id = {item["id"]: item for item in state["sessions"]}
+        for claim in list(state["claims"]):
+            if (claim["kind"] == "run" and claim["state"] in ("held", "orphaned") and claim["runner"]
+                    and (boot_changed or not self._runner_alive(claim, cache))):
+                owner = by_id.get(claim["owner"])
+                if (owner is None or owner["left"]) and not is_exclusive(claim):
+                    self._drop_claims(state, [claim["id"]], at, "run ended")
+                else:
+                    self._to_attention(state, claim, "run interrupted", at)
+        for session in state["sessions"]:
+            if not session["left"] and not self.session_alive(session, boot_changed, cache):
+                self._depart(state, session, dead=True, at=at)
+                self._orphan_claims(state, session, boot_changed, at)
+        survived: dict[str, bool] = {}
+        for claim in list(state["claims"]):
+            if not claim["busy"]:
+                continue
+            still = not boot_changed and self._runner_alive(claim, cache)
+            owner = by_id.get(claim["owner"])
+            if not still and not boot_changed and owner is not None and "survivors" in owner:
+                if owner["id"] not in survived:
+                    survived[owner["id"]] = self._survivors(owner)
+                still = survived[owner["id"]]
+            if not still:
+                claim["busy"] = False
+                if not is_exclusive(claim):
+                    self._drop_claims(state, [claim["id"]], at, "busy ended")
+        state["requests"] = [
+            item for item in state["requests"]
+            if not boot_changed and self._alive(item["waiter"]["pid"], item["waiter"].get("started"), cache)]
+        self._drop_empty(state, at)
+        self._prune_barriers(state)
+        self._prune(state)
+        state["boot"] = boot
+
+    def _drop_empty(self, state: dict[str, Any], at: str) -> None:
+        """A departed session's claim over no resources protects nothing once its script has ended."""
+        gone = {item["id"] for item in state["sessions"] if item["left"]}
+        self._drop_claims(state, [claim["id"] for claim in state["claims"]
+                                  if claim["owner"] in gone and not claim["resources"]
+                                  and not self._runner_alive(claim)], at, "nothing held")
+
+    def _prune(self, state: dict[str, Any]) -> None:
+        """Forget what has been unused for the retention period, so writes stay fast."""
+        now = self.clock()
+        at = iso(now)
+
+        def expired(stamp: str) -> bool:
+            return now - epoch_of(stamp) >= RETENTION_SECONDS
+
+        claimed_rooms = {claim["roomId"] for claim in state["claims"]}
+        claimed_rooms.update(item["roomId"] for item in state["requests"])
+        rooms = []
+        for room in state["rooms"]:
+            frozen = room["barrier"] is not None and room["barrier"]["frozen"]
+            if room["members"] or room["id"] in claimed_rooms or frozen:
+                room.pop("emptySince", None)
+            elif expired(room.setdefault("emptySince", at)):
+                continue
+            rooms.append(room)
+        state["rooms"] = rooms
+        kept_rooms = {room["id"] for room in rooms}
+        state["records"] = [item for item in state["records"] if item["roomId"] in kept_rooms]
+        state["messages"] = [item for item in state["messages"]
+                             if item["roomId"] is None or item["roomId"] in kept_rooms][-MESSAGE_LIMIT:]
+        excess = len(state["records"]) - RECORD_LIMIT
+        if excess > 0:
+            idle = {room["id"] for room in rooms if not room["members"]}
+            gone = {item["id"] for item in [r for r in state["records"] if r["roomId"] in idle][:excess]}
+            state["records"] = [item for item in state["records"] if item["id"] not in gone]
+
+        used = {claim["owner"] for claim in state["claims"]}
+        used.update(item["owner"] for item in state["requests"])
+        used.update(item["startedBy"] for item in state["instances"])
+        for room in rooms:
+            barrier = room["barrier"]
+            if barrier is not None:
+                used.update(barrier["cohort"], barrier["ready"], [barrier["owner"]])
+        state["sessions"] = [
+            item for item in state["sessions"]
+            if not item["left"] or item["id"] in used or not expired(item.get("leftAt") or item["seen"])]
+
+    def _drop_claims(self, state: dict[str, Any], ids: list[str], at: str, why: str) -> None:
+        gone = set(ids)
+        for claim in state["claims"]:
+            if claim["id"] in gone:
+                add_history(state, at, "claim-released", claimId=claim["id"], owner=claim["owner"], why=why)
+        state["claims"] = [claim for claim in state["claims"] if claim["id"] not in gone]
+
+    @staticmethod
+    def _prune_barriers(state: dict[str, Any]) -> None:
+        live = {claim["id"] for claim in state["claims"]}
+        for room in state["rooms"]:
+            barrier = room["barrier"]
+            if barrier is not None:
+                barrier["participantClaimIds"] = [item for item in barrier["participantClaimIds"] if item in live]
+
+    def add_note(self, state: dict[str, Any], resources: list[dict[str, Any]], owner: str, body: str, at: str) -> None:
+        for item in resources:
+            if item["kind"] == "key":
+                entries = state["notes"].setdefault(item["identity"], [])
+                entries.append({"by": owner, "at": at, "text": body})
+                del entries[:-NOTE_LIMIT]
+
+    def _to_attention(self, state: dict[str, Any], claim: dict[str, Any], note: str, at: str) -> None:
+        claim["resources"] = [item for item in claim["resources"] if item["mode"] == "exclusive"]
+        claim.update(state="attention", pool=None, runner=None, note=note)
+        add_history(state, at, "claim-attention", claimId=claim["id"], note=note)
+
+    def _depart(self, state: dict[str, Any], session: dict[str, Any], *, dead: bool, at: str) -> None:
+        sid = session["id"]
+        session.update(left=True, leftAt=at)
+        state["requests"] = [item for item in state["requests"] if item["owner"] != sid]
+        for room in state["rooms"]:
+            room["members"] = [member for member in room["members"] if member != sid]
+            barrier = room["barrier"]
+            if barrier is None:
+                continue
+            if sid in barrier["cohort"]:
+                barrier["cohort"].remove(sid)
+                barrier["ready"] = [member for member in barrier["ready"] if member != sid]
+                if not barrier["frozen"]:
+                    barrier["dirty"] = True
+            if barrier["owner"] == sid:
+                if not barrier["frozen"]:
+                    room["barrier"] = None
+                    room["generation"] += 1
+                elif not dead:
+                    self._thaw(state, room, at)
+
+    def _orphan_claims(self, state: dict[str, Any], session: dict[str, Any], boot_changed: bool, at: str) -> None:
+        owned = [claim for claim in state["claims"]
+                 if claim["owner"] == session["id"] and claim["state"] in ("held", "attention")]
+        if not owned:
+            return
+        survived = not boot_changed and self._survivors(session)
+        released = []
+        for claim in owned:
+            running = not boot_changed and self._runner_alive(claim)
+            busy = survived or running
+            if claim["state"] == "attention":
+                claim["busy"] = busy
+            elif is_exclusive(claim):
+                claim.update(state="orphaned", busy=busy, pool=claim["pool"] if running else None)
+                add_history(state, at, "claim-orphaned", claimId=claim["id"], owner=session["id"])
+            elif busy:
+                claim["busy"] = True
+            else:
+                released.append(claim["id"])
+        self._drop_claims(state, released, at, "owner died")
+
+    def _thaw(self, state: dict[str, Any], room: dict[str, Any], at: str) -> None:
+        barrier = room["barrier"]
+        for claim in state["claims"]:
+            if claim["id"] in barrier["participantClaimIds"]:
+                claim["suspendedBy"] = None
+        if barrier["claimId"]:
+            self._drop_claims(state, [barrier["claimId"]], at, "thawed")
+        room["generation"] += 1
+        room["barrier"] = None
+
+    # ------------------------------------------------------------------ conflicts
+
+    def expand(self, resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.contains:
+            return resources
+        result = []
+        for item in resources:
+            result.append(item)
+            if item["kind"] == "key":
+                for child in ledger_keys.expand_contains([item["identity"]], self.contains)[1:]:
+                    result.append({"kind": "key", "identity": child, "mode": item["mode"]})
+        return result
+
+    def conflicts(self, first: list[dict[str, Any]], second: list[dict[str, Any]]) -> bool:
+        for left in self.expand(first):
+            for right in self.expand(second):
+                if left["kind"] != right["kind"] or "exclusive" not in (left["mode"], right["mode"]):
+                    continue
+                if left["kind"] == "key":
+                    if ledger_keys.overlaps(left["identity"], right["identity"]):
+                        return True
+                elif _path_overlap(left["identity"], right["identity"]):
+                    return True
+        return False
+
+    def covers(self, held: list[dict[str, Any]], wanted: dict[str, Any]) -> bool:
+        """True when ``held`` already gives the access ``wanted`` asks for."""
+        for item in self.expand(held):
+            if item["kind"] != wanted["kind"] or (wanted["mode"] == "exclusive" and item["mode"] != "exclusive"):
+                continue
+            if item["kind"] == "key" and ledger_keys.covers(item["identity"], wanted["identity"]):
+                return True
+            if item["kind"] == "path" and _path_covers(item["identity"], wanted["identity"]):
+                return True
+        return False
+
+    def claims_covering_key(self, state: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        probe = {"kind": "key", "identity": key, "mode": "shared"}
+        return [claim for claim in state["claims"] if self.covers(claim["resources"], probe)]
+
+    def blockers(self, state: dict[str, Any], resources: list[dict[str, Any]], *, owner: str | None = None,
+                 skip: Any = ()) -> list[dict[str, Any]]:
+        return [claim for claim in state["claims"]
+                if claim["id"] not in skip and claim["owner"] != owner and self.conflicts(claim["resources"], resources)]
+
+    @staticmethod
+    def abandoned(state: dict[str, Any], claim: dict[str, Any]) -> bool:
+        """True when only adoption can clear the claim, so waiting for it is pointless."""
+        if claim["state"] == "orphaned":
+            return True
+        return (claim["state"] == "attention" and not claim["busy"]
+                and any(item["id"] == claim["owner"] and item["left"] for item in state["sessions"]))
+
+    def raise_blockers(self, state: dict[str, Any], blockers: list[dict[str, Any]], subject: str) -> None:
+        for claim in blockers:
+            if self.abandoned(state, claim):
+                fail("Orphaned", f"{subject} conflicts with abandoned claim {claim['id']}; adopt it (or wait for its "
+                     "processes to end) instead of waiting.", data={"claimId": claim["id"], "busy": claim["busy"]})
+        claim = blockers[0]
+        fail("Conflict", f"{subject} conflicts with claim {claim['id']}, owner {claim['owner']}, room {claim['roomId']}.")
+
+    def invalidate_readiness(self, state: dict[str, Any], resources: list[dict[str, Any]]) -> None:
+        wanted = [item for item in resources if item["mode"] == "exclusive"]
+        if not wanted:
+            return
+        for room in state["rooms"]:
+            barrier = room["barrier"]
+            if barrier is not None and not barrier["frozen"] and self.conflicts(wanted, barrier["resources"]):
+                barrier["ready"] = []
+                barrier["dirty"] = True
+
+    # ------------------------------------------------------------------ pools
+
+    def pool_info(self, state: dict[str, Any], name: str) -> dict[str, Any]:
+        registered = self.registry["pools"].get(name)
+        if registered is None:
+            fail("Invalid", f"Unknown pool: {name}")
+        override = state["pools"].get(name)
+        size = override["size"] if override and not registered["locked"] else registered["size"]
+        if registered["kind"] == "slot":
+            used = sum(1 for claim in state["claims"] if claim.get("pool") == name)
+        else:
+            used = sum(1 for item in state["instances"] if item["pool"] == name)
+        return {"name": name, "kind": registered["kind"], "size": size, "max": registered["max"],
+                "locked": registered["locked"], "used": used, "free": max(size - used, 0), "over": max(used - size, 0)}
+
+    # ------------------------------------------------------------------ waiting
+
+    def acquire(self, action: str, owner: str, wait: Any, attempt: Any, template: dict[str, Any],
+                *, deadlock_check: bool = False) -> Any:
+        """Run ``attempt`` until it stops returning ``Blocked`` or the optional wait ends.
+
+        ``attempt(state, queued)`` mutates state and returns its result, or returns
+        ``Blocked``. A blocked attempt with a wait becomes one queued request that
+        is re-evaluated, in FIFO order, on every poll.
+        """
+        options = _parse_wait(wait)
+        queued_id = None
+        started = self.clock()
+        try:
+            while True:
+                try:
+                    with self.txn(action, owner) as state:
+                        self.session(state, owner)
+                        queued = next((item for item in state["requests"] if item["id"] == queued_id), None)
+                        if queued_id and queued is None:
+                            fail("Cancelled", "The queued request was cancelled.")
+                        outcome = attempt(state, queued)
+                        if not isinstance(outcome, Blocked):
+                            if queued is not None:
+                                state["requests"].remove(queued)
+                            queued_id = None
+                            add_event(state, action, owner, at=self._now())
+                            return outcome
+                        if options is None:
+                            fail(outcome.code, outcome.message, data=outcome.data)
+                        if options[0] <= 0:
+                            fail("Timeout", outcome.message)
+                        if queued is None:
+                            if any(item["owner"] == owner for item in state["requests"]):
+                                fail("Conflict", "One queued request per session is allowed.")
+                            if deadlock_check and any(
+                                    claim["owner"] == owner and claim["state"] == "held" and claim["kind"] != "freeze"
+                                    and is_exclusive(claim) for claim in state["claims"]):
+                                fail("Conflict", "Waiting while holding exclusive claims can deadlock; release them or "
+                                     "claim everything in one call.")
+                            mine = [claim["resources"] for claim in state["claims"]
+                                    if claim["owner"] == owner and claim["kind"] != "freeze"]
+                            if deadlock_check and any(
+                                    self.conflicts(item["resources"], held)
+                                    for item in state["requests"] for held in mine):
+                                fail("Conflict", "An earlier request waits for a claim you hold, so waiting behind "
+                                     "it can deadlock; release that claim first.")
+                            state["sequence"] += 1
+                            queued = {"id": new_id(), "owner": owner, "sequence": state["sequence"],
+                                      "roomId": template["roomId"], "resources": template["resources"],
+                                      "pool": template["pool"], "waiter": self.caller_identity(), "created": self._now(),
+                                      "deadline": iso(started + options[0])}
+                            state["requests"].append(queued)
+                            queued_id = queued["id"]
+                except LockBusy:
+                    # Contention must not cost a waiter its place; only the deadline ends the wait.
+                    if options is None or options[0] - (self.clock() - started) <= 0.001:
+                        raise
+                    self.sleep(options[1])
+                    continue
+                remaining = options[0] - (self.clock() - started)
+                if remaining <= 0.001:
+                    # If the lock is busy the request goes with this process at the next sweep.
+                    with contextlib.suppress(LockBusy):
+                        self.cancel_requests(owner, [queued_id])
+                    queued_id = None
+                    fail("Timeout", f"Still blocked after {int(options[0] * 1000)}ms: {outcome.message}")
+                self.sleep(min(options[1], remaining))
+        except BaseException:
+            if queued_id:
+                with contextlib.suppress(Exception):
+                    self.cancel_requests(owner, [queued_id])
+            raise
+
+    def cancel_requests(self, owner: str, ids: list[str]) -> None:
+        with self.txn("release", owner) as state:
+            state["requests"] = [item for item in state["requests"] if item["id"] not in ids]
+
+    def earlier_requests(self, state: dict[str, Any], owner: str, queued: dict[str, Any] | None) -> list[dict[str, Any]]:
+        return [item for item in state["requests"] if item["owner"] != owner
+                and (queued is None or item["sequence"] < queued["sequence"])]
+
+    # ------------------------------------------------------------------ inspect
+
+    def view(self, state: dict[str, Any]) -> dict[str, Any]:
+        boot_changed = state["boot"] != self.current_boot()
+        cache: dict[Any, bool] = {}
+        return {
+            "state": state,
+            "alive": {item["id"]: self.session_alive(item, boot_changed, cache) for item in state["sessions"]},
+            "pools": [self.pool_info(state, name) for name in sorted(self.registry["pools"])],
+            "bootChanged": boot_changed,
+        }
+
+    def _do_inspect(self, request: dict[str, Any], owner: str) -> Any:
+        detect = request.get("detect", False)
+        if not isinstance(detect, bool):
+            fail("Invalid", "detect must be a boolean.")
+        if detect:
+            import resource_room_operations as operations
+
+            return operations.detect(self, owner)
+        with self.txn("inspect", owner, write=False) as state:
+            return self.view(state)
+
+    # ------------------------------------------------------------------ sessions
+
+    def _resolve_client(self, request: dict[str, Any]) -> dict[str, Any] | None:
+        if self.processes.is_elevated():
+            fail("Host", "Refusing to join from an elevated process: an elevated CLI cannot be tied to its client "
+                 "and its sessions would never be seen as alive.")
+        explicit = request.get("client")
+        if explicit is None:
+            explicit = os.environ.get("RESOURCE_LEDGER_CLIENT_PID", "").strip() or None
+        if explicit is not None:
+            if isinstance(explicit, dict):
+                explicit = explicit.get("pid")
+            try:
+                if isinstance(explicit, bool):
+                    raise ValueError
+                pid = int(explicit)
+            except (TypeError, ValueError):
+                fail("Invalid", "client must be a process ID.")
+            found = ledger_proc.identify(self.processes, pid)
+            if found is None:
+                fail("Invalid", f"Client process {pid} is not running.")
+            return found
+        return ledger_proc.find_client(self.processes, self.caller["pid"], self.registry["clients"])
+
+    def _do_join(self, request: dict[str, Any], owner: str) -> Any:
         if "roomId" in request and "roomKey" in request:
             fail("Invalid", "Select either roomId or roomKey, never both.")
         canonical_key = _iso_key(text(request, "roomKey")) if "roomKey" in request else None
-        if owner:
-            session = get_session(state, owner)
-        else:
-            session = {"id": new_id(), "client": text(request, "client"), "purpose": text(request, "purpose"),
-                       "joined": now(), "left": False}
-            # The harness's own session ID, so guards outside the coordinator can tell
-            # which client session holds access. An explicit value wins over the environment.
+        client = client_session = None
+        purpose = text(request, "purpose") if (not owner or "purpose" in request) else ""
+        if not owner:
+            client = self._resolve_client(request)
             client_session = text(request, "clientSession") if "clientSession" in request else harness_session()
-            if client_session:
-                session["clientSession"] = client_session
-            state["sessions"].append(session)
-            owner = session["id"]
-        room = None
-        if "roomId" in request:
-            room = get_room(state, text(request, "roomId"), "")
-        elif canonical_key is not None:
-            matches = [item for item in state["rooms"] if item.get("roomKey") == canonical_key]
-            if len(matches) == 1:
-                room = matches[0]
-        if room is None:
-            room = {"id": new_id(), "name": text(request, "name"), "owner": owner, "members": [],
-                    "generation": 0, "barrier": None}
-            if canonical_key is not None:
-                room["roomKey"] = canonical_key
-            state["rooms"].append(room)
-        if owner not in room["members"]:
-            room["members"].append(owner)
-        result = {"sessionId": owner, "roomId": room["id"], "roomGeneration": room["generation"],
-                  "roomKey": room.get("roomKey"),
-                  "nextCohortOnly": room.get("barrier") is not None and owner not in room["barrier"]["cohort"]}
-        if recovery_join:
-            result["recoveryOnly"] = True
-        return result
-
-    if action == "record":
-        room = get_room(state, text(request, "roomId"), owner)
-        key = text(request, "key")
-        canonical = _iso_key(key)
-        if any(item["roomId"] == room["id"] and item["canonicalKey"] == canonical for item in state["records"]):
-            fail("Conflict", "Room record key already exists; records are immutable, including for their creator.", 3)
-        value = require_map(required(request, "value"), "value")
-        record = {"id": new_id(), "roomId": room["id"], "owner": owner, "key": key,
-                  "canonicalKey": canonical, "value": value, "created": now()}
-        state["records"].append(record)
-        return record
-
-    if action == "message":
-        room = get_room(state, text(request, "roomId"), owner)
-        data = require_map(request.get("data", {}), "data")
-        message = {"id": new_id(), "roomId": room["id"], "owner": owner, "text": text(request, "text"),
-                   "data": data, "created": now()}
-        state["messages"].append(message)
-        return message
-
-    if action in ("claim", "wait-claim"):
-        room = get_room(state, text(request, "roomId"), owner)
-        if any(item["owner"] == owner for item in state["requests"]):
-            fail("Conflict", "Do not acquire claims while your runtime request is queued.", 3)
-        resources = convert_resources(required(request, "resources"))
-        assert_claims_available(state, resources, waitable=action == "wait-claim")
-        invalidate_readiness(state, resources)
-        return add_claim(state, owner, room["id"], "manual", resources)
-
-    if action == "release":
-        ident = text(request, "claimId")
-        matches = [item for item in state["claims"] if item["id"] == ident]
-        if len(matches) != 1:
-            fail("Invalid", "Unknown claim.")
-        claim = matches[0]
-        if claim["owner"] != owner or claim["kind"] != "manual":
-            fail("Owner", "Only the owning session can release a manual claim. Runtime/operation/barrier claims have dedicated transitions.", 4)
-        if claim["suspendedBy"] is not None:
-            fail("Busy", "This edit claim is suspended by a frozen barrier; thaw before release or further editing.", 6)
-        state["claims"] = [item for item in state["claims"] if item["id"] != ident]
-        return {"released": ident}
-
-    if action == "cohort":
-        room = get_room(state, text(request, "roomId"), owner)
-        assert_idle_operation(state)
-        if room.get("barrier") is not None and room["owner"] != owner:
-            fail("Owner", "An existing candidate remains owned by its captain until thaw; leadership is acquired only at a candidate boundary.", 4)
-        assert_generation(room["generation"], required(request, "expectedGeneration"))
-        if state["runtime"].get("turn") is not None and state["runtime"]["turn"]["roomId"] == room["id"]:
-            fail("Busy", "Release the prepared turn before redefining its candidate.", 6)
-        if room.get("barrier") is not None and room["barrier"]["frozen"]:
-            fail("Conflict", "Thaw before changing the cohort/candidate.", 3)
-        cohort = required(request, "cohort")
-        if not isinstance(cohort, list) or not cohort or len(set(cohort)) != len(cohort):
-            fail("Invalid", "cohort must be an explicit, nonempty, unique session ID array.")
-        if any(not isinstance(member, str) or member not in room["members"] for member in cohort):
-            fail("Invalid", "Every cohort participant must already be a room member.")
-        resources = convert_resources(required(request, "resources"), exclusive=True)
-        assert_no_state_overlap(state, resources)
-        room["owner"] = owner
-        room["generation"] += 1
-        room["barrier"] = {"generation": room["generation"], "candidate": text(request, "candidate"),
-                           "cohort": cohort, "resources": resources, "ready": [], "dirty": False,
-                           "frozen": False, "owner": owner, "claimId": None, "participantClaimIds": []}
-        return room["barrier"]
-
-    if action in ("ready", "unready", "freeze", "thaw"):
-        room = get_room(state, text(request, "roomId"), owner)
-        barrier = room.get("barrier")
-        if barrier is None:
-            fail("Invalid", "Define an explicit cohort first.")
-        assert_generation(barrier["generation"], required(request, "generation"))
-        if text(request, "candidate") != barrier["candidate"]:
-            fail("Generation", "Candidate mismatch.", 3)
-        if action in ("ready", "unready"):
-            if barrier["frozen"]:
-                fail("Conflict", "Frozen participants cannot change readiness.", 3)
-            if owner not in barrier["cohort"]:
-                fail("Owner", "Late joiners must wait for the next cohort generation.", 4)
-            if action == "ready":
-                if barrier["dirty"]:
-                    fail("Generation", "An exclusive claim invalidated the candidate. Define a new cohort generation.", 3)
-                except_ids = get_claim_ids_for_cohort(state, room)
-                turn = state["runtime"].get("turn")
-                if turn is not None and turn["roomId"] == room["id"]:
-                    except_ids.append(turn["claimId"])
-                assert_claims_available(state, barrier["resources"], except_ids)
-                if owner not in barrier["ready"]:
-                    barrier["ready"].append(owner)
+        room_name = text(request, "name") if "name" in request else None
+        with self.txn("join", owner) as state:
+            at = self._now()
+            if owner:
+                session = self.session(state, owner)
             else:
-                barrier["ready"] = [member for member in barrier["ready"] if member != owner]
-        else:
-            if barrier["owner"] != owner:
-                fail("Owner", "Only the barrier owner may freeze/thaw.", 4)
-            if action == "freeze":
+                session = {"id": new_id(), "purpose": purpose, "clientSession": client_session, "client": client,
+                           "joined": at, "seen": at, "left": False}
+                state["sessions"].append(session)
+                owner = session["id"]
+            room = None
+            if "roomId" in request:
+                room = get_room(state, text(request, "roomId"))
+            elif canonical_key is not None:
+                room = next((item for item in state["rooms"] if item["key"] == canonical_key), None)
+            if room is None:
+                room = {"id": new_id(), "key": canonical_key, "name": room_name or canonical_key or purpose,
+                        "owner": owner, "members": [], "generation": 0, "barrier": None, "created": at}
+                state["rooms"].append(room)
+            if owner not in room["members"]:
+                room["members"].append(owner)
+            add_event(state, "join", owner, at=at)
+            return {"sessionId": owner, "roomId": room["id"], "roomGeneration": room["generation"],
+                    "roomKey": room["key"], "client": session["client"],
+                    "nextCohortOnly": room["barrier"] is not None and owner not in room["barrier"]["cohort"]}
+
+    def _do_leave(self, request: dict[str, Any], owner: str) -> Any:
+        with self.txn("leave", owner) as state:
+            at = self._now()
+            session = next((item for item in state["sessions"] if item["id"] == owner), None)
+            if session is not None and not session["left"]:
+                self._depart(state, session, dead=False, at=at)
+                released = []
+                for claim in state["claims"]:
+                    if claim["owner"] != owner:
+                        continue
+                    if self._runner_alive(claim):
+                        claim["busy"] = True
+                        if claim["state"] == "held" and is_exclusive(claim):
+                            claim["state"] = "orphaned"
+                    elif claim["state"] == "held":
+                        released.append(claim["id"])
+                    elif claim["state"] == "attention":
+                        claim.update(state="orphaned", busy=False, pool=None, needsRepair=True)
+                self._drop_claims(state, released, at, "left")
+                self._drop_empty(state, at)
+                self._prune_barriers(state)
+                add_event(state, "leave", owner, at=at)
+            return {"sessionId": owner, "left": True}
+
+    # ------------------------------------------------------------------ records and messages
+
+    def _do_record(self, request: dict[str, Any], owner: str) -> Any:
+        with self.txn("record", owner) as state:
+            self.session(state, owner)
+            room = get_room(state, text(request, "roomId"), owner)
+            key = text(request, "key")
+            canonical = _iso_key(key)
+            if any(item["roomId"] == room["id"] and item["canonicalKey"] == canonical for item in state["records"]):
+                fail("Conflict", "Room record key already exists; records are immutable, including for their creator.")
+            record = {"id": new_id(), "roomId": room["id"], "owner": owner, "key": key, "canonicalKey": canonical,
+                      "value": require_map(required(request, "value"), "value"), "created": self._now()}
+            state["records"].append(record)
+            add_event(state, "record", owner, at=record["created"])
+            return record
+
+    def _do_message(self, request: dict[str, Any], owner: str) -> Any:
+        with self.txn("message", owner) as state:
+            self.session(state, owner)
+            room_id = request.get("roomId")
+            room = None if room_id is None else get_room(state, text(request, "roomId"), owner)
+            message = {"id": new_id(), "roomId": room["id"] if room else None, "owner": owner,
+                       "text": text(request, "text"), "data": require_map(request.get("data", {}), "data"),
+                       "created": self._now()}
+            state["messages"].append(message)
+            add_event(state, "message", owner, at=message["created"])
+            return message
+
+    # ------------------------------------------------------------------ claims
+
+    def _do_claim(self, request: dict[str, Any], owner: str) -> Any:
+        room_id = text(request, "roomId")
+        resources = convert_resources(required(request, "resources"), types=self.registry["types"])
+        purpose = request.get("purpose")
+        if purpose is not None and not isinstance(purpose, str):
+            fail("Invalid", "purpose must be a string.")
+
+        def attempt(state: dict[str, Any], queued: dict[str, Any] | None) -> Any:
+            room = get_room(state, room_id, owner)
+            assert_no_state_overlap(state, resources)
+            blockers = self.blockers(state, resources, owner=owner)
+            if blockers:
+                if any(self.abandoned(state, item) for item in blockers):
+                    self.raise_blockers(state, blockers, "Claim")
+                return Blocked("Conflict", f"Resources conflict with claim {blockers[0]['id']}, owner "
+                               f"{blockers[0]['owner']}, room {blockers[0]['roomId']}.")
+            ahead = [item for item in self.earlier_requests(state, owner, queued)
+                     if self.conflicts(item["resources"], resources)]
+            if ahead:
+                return Blocked("Busy", f"Resources are queued for by an earlier request ({ahead[0]['id']}).")
+            self.invalidate_readiness(state, resources)
+            claim = self.new_claim(state, owner, room["id"], "claim", resources, purpose)
+            return {"claimId": claim["id"], "claim": claim}
+
+        template = {"roomId": room_id, "resources": resources, "pool": None}
+        return self.acquire("claim", owner, request.get("wait"), attempt, template, deadlock_check=True)
+
+    def new_claim(self, state: dict[str, Any], owner: str, room_id: str | None, kind: str,
+                  resources: list[dict[str, Any]], purpose: str | None = None, **extra: Any) -> dict[str, Any]:
+        claim = {"id": new_id(), "owner": owner, "roomId": room_id, "kind": kind, "resources": resources,
+                 "purpose": purpose, "created": self._now(), "state": "held", "busy": False, "runner": None,
+                 "note": None, "suspendedBy": None, "pool": None, **extra}
+        state["claims"].append(claim)
+        return claim
+
+    def _do_release(self, request: dict[str, Any], owner: str) -> Any:
+        claim_ids = list(request.get("claimIds") or ([request["claimId"]] if "claimId" in request else []))
+        request_ids = list(request.get("requestIds") or ([request["requestId"]] if "requestId" in request else []))
+        if not claim_ids and not request_ids:
+            fail("Invalid", "Provide claimIds and/or requestIds.")
+        if any(not isinstance(item, str) for item in claim_ids + request_ids):
+            fail("Invalid", "claimIds and requestIds must be arrays of strings.")
+        resolved = request.get("resolved")
+        if resolved is not None and (not isinstance(resolved, str) or not resolved.strip()):
+            fail("Invalid", "resolved must say what was checked or repaired.")
+        with self.txn("release", owner) as state:
+            self.session(state, owner)
+            for ident in claim_ids:
+                claim = next((item for item in state["claims"] if item["id"] == ident), None)
+                if claim is None:
+                    fail("Invalid", f"Unknown claim {ident}.")
+                if claim["owner"] != owner:
+                    fail("Owner", "Only the owning session can release a claim.")
+                if claim["kind"] == "freeze":
+                    fail("Barrier", "A freeze claim is released by thaw, never directly.")
+                if self._runner_alive(claim):
+                    fail("Busy", "Its run script is still running; the claim is settled when the run ends.")
+                if claim["state"] == "attention" and resolved is None:
+                    fail("Conflict", "This claim needs attention; repair what its note describes, then release it "
+                         "with resolved: what you checked or repaired.")
+                if claim["suspendedBy"] is not None:
+                    fail("Busy", "This claim is suspended by a frozen barrier; thaw before release.")
+            for ident in request_ids:
+                queued = next((item for item in state["requests"] if item["id"] == ident), None)
+                if queued is None:
+                    fail("Invalid", f"Unknown request {ident}.")
+                if queued["owner"] != owner:
+                    fail("Owner", "Only the requester can cancel a request.")
+            at = self._now()
+            for claim in state["claims"]:
+                if claim["id"] in claim_ids and claim["state"] == "attention":
+                    self.add_note(state, claim["resources"], owner, f"resolved: {resolved}", at)
+            self._drop_claims(state, claim_ids, at, "released")
+            state["requests"] = [item for item in state["requests"] if item["id"] not in request_ids]
+            self._prune_barriers(state)
+            add_event(state, "release", owner, at=at)
+            return {"released": claim_ids, "cancelled": request_ids}
+
+    # ------------------------------------------------------------------ barriers
+
+    def _scope_covers(self, scopes: list[dict[str, Any]], resource: dict[str, Any]) -> bool:
+        return any(
+            scope["kind"] == resource["kind"] and (
+                ledger_keys.covers(scope["identity"], resource["identity"]) if scope["kind"] == "key"
+                else _path_covers(scope["identity"], resource["identity"]))
+            for scope in scopes)
+
+    def _cohort_claim_ids(self, state: dict[str, Any], room: dict[str, Any]) -> list[str]:
+        barrier = room["barrier"]
+        return [claim["id"] for claim in state["claims"]
+                if claim["kind"] == "claim" and claim["state"] == "held" and claim["roomId"] == room["id"]
+                and claim["owner"] in barrier["cohort"] and claim["suspendedBy"] is None
+                and all(self._scope_covers(barrier["resources"], item) for item in claim["resources"])]
+
+    def _assert_available(self, state: dict[str, Any], resources: list[dict[str, Any]], skip: list[str]) -> None:
+        assert_no_state_overlap(state, resources)
+        blockers = self.blockers(state, resources, skip=skip)
+        if blockers:
+            self.raise_blockers(state, blockers, "The candidate's resources")
+
+    def _do_cohort(self, request: dict[str, Any], owner: str) -> Any:
+        with self.txn("cohort", owner) as state:
+            self.session(state, owner)
+            room = get_room(state, text(request, "roomId"), owner)
+            if room["barrier"] is not None and room["owner"] != owner:
+                fail("Owner", "An existing candidate remains owned by its captain until thaw.")
+            assert_generation(room["generation"], required(request, "expectedGeneration"))
+            if room["barrier"] is not None and room["barrier"]["frozen"]:
+                fail("Conflict", "Thaw before changing the cohort/candidate.")
+            cohort = required(request, "cohort")
+            if not isinstance(cohort, list) or not cohort or len(set(cohort)) != len(cohort):
+                fail("Invalid", "cohort must be an explicit, nonempty, unique session ID array.")
+            if any(not isinstance(member, str) or member not in room["members"] for member in cohort):
+                fail("Invalid", "Every cohort participant must already be a room member.")
+            resources = convert_resources(required(request, "resources"), exclusive=True, types=self.registry["types"])
+            assert_no_state_overlap(state, resources)
+            room["owner"] = owner
+            room["generation"] += 1
+            room["barrier"] = {"generation": room["generation"], "candidate": text(request, "candidate"),
+                               "cohort": cohort, "resources": resources, "ready": [], "dirty": False,
+                               "frozen": False, "owner": owner, "claimId": None, "participantClaimIds": []}
+            add_event(state, "cohort", owner, at=self._now())
+            return room["barrier"]
+
+    def _barrier_action(self, action: str, request: dict[str, Any], owner: str) -> Any:
+        with self.txn(action, owner) as state:
+            self.session(state, owner)
+            room = get_room(state, text(request, "roomId"), owner)
+            barrier = room["barrier"]
+            if barrier is None:
+                fail("Invalid", "Define an explicit cohort first.")
+            assert_generation(barrier["generation"], required(request, "generation"))
+            if text(request, "candidate") != barrier["candidate"]:
+                fail("Generation", "Candidate mismatch.")
+            if action in ("ready", "unready"):
+                if barrier["frozen"]:
+                    fail("Conflict", "Frozen participants cannot change readiness.")
+                if owner not in barrier["cohort"]:
+                    fail("Owner", "Late joiners must wait for the next cohort generation.")
+                if action == "ready":
+                    if barrier["dirty"]:
+                        fail("Generation", "An exclusive claim invalidated the candidate. Define a new cohort generation.")
+                    self._assert_available(state, barrier["resources"], self._cohort_claim_ids(state, room))
+                    if owner not in barrier["ready"]:
+                        barrier["ready"].append(owner)
+                else:
+                    barrier["ready"] = [member for member in barrier["ready"] if member != owner]
+            elif barrier["owner"] != owner:
+                fail("Owner", "Only the barrier owner may freeze/thaw.")
+            elif action == "freeze":
                 if barrier["frozen"] or barrier["dirty"] or any(member not in barrier["ready"] for member in barrier["cohort"]):
-                    fail("Barrier", "The exact cohort/candidate must be ready and unfrozen.", 3)
+                    fail("Barrier", "The exact cohort/candidate must be ready and unfrozen.")
                 if any(item["owner"] == owner for item in state["requests"]):
-                    fail("Conflict", "Complete/cancel runtime requests before freezing claims.", 3)
-                participant_ids = get_claim_ids_for_cohort(state, room)
-                except_ids = list(participant_ids)
-                turn = state["runtime"].get("turn")
-                if turn is not None and turn["roomId"] == room["id"]:
-                    get_owned_turn(state, request, owner)
-                    get_turn_barrier(state, turn)
-                    except_ids.append(turn["claimId"])
-                assert_claims_available(state, barrier["resources"], except_ids)
-                claim = add_claim(state, owner, room["id"], "freeze", barrier["resources"])
-                barrier["claimId"] = claim["id"]
-                barrier["participantClaimIds"] = participant_ids
+                    fail("Conflict", "Cancel queued requests before freezing claims.")
+                participants = self._cohort_claim_ids(state, room)
+                self._assert_available(state, barrier["resources"], participants)
+                claim = self.new_claim(state, owner, room["id"], "freeze", barrier["resources"])
+                barrier.update(claimId=claim["id"], participantClaimIds=participants, frozen=True)
                 for held in state["claims"]:
-                    if held["id"] in participant_ids:
+                    if held["id"] in participants:
                         held["suspendedBy"] = {"roomId": room["id"], "generation": barrier["generation"],
                                                "freezeClaimId": claim["id"]}
-                barrier["frozen"] = True
             else:
                 if not barrier["frozen"]:
-                    fail("Barrier", "The barrier is not frozen.", 3)
-                operation = state.get("operation")
-                if operation is not None and operation.get("barrier") and operation["barrier"]["roomId"] == room["id"]:
-                    fail("Busy", "The frozen operation must finish/recover before thaw.", 6)
-                turn = state["runtime"].get("turn")
-                if turn is not None and turn["roomId"] == room["id"]:
-                    get_owned_turn(state, request, owner)
-                    if state["runtime"]["targetId"] or state["runtime"]["status"] != "stopped":
-                        fail("Busy", "Park/reconcile the prepared runtime before restoring participant writes.", 6)
-                restored = [held["resources"] for held in state["claims"] if held["id"] in barrier["participantClaimIds"]]
-                except_ids = [barrier["claimId"], *barrier["participantClaimIds"]]
-                if turn is not None and turn["roomId"] == room["id"]:
-                    except_ids.append(turn["claimId"])
-                assert_claims_available(state, [item for group in restored for item in group], except_ids)
-                for held in state["claims"]:
-                    if held["id"] in barrier["participantClaimIds"]:
-                        held["suspendedBy"] = None
-                state["claims"] = [held for held in state["claims"] if held["id"] != barrier["claimId"]]
-                room["generation"] += 1
-                room["barrier"] = None
-        return {"roomId": room["id"], "generation": room["generation"], "barrier": room.get("barrier")}
+                    fail("Barrier", "The barrier is not frozen.")
+                self._thaw(state, room, self._now())
+            add_event(state, action, owner, at=self._now())
+            return {"roomId": room["id"], "generation": room["generation"], "barrier": room["barrier"]}
 
-    if action == "register-adapter":
-        assert_idle_operation(state)
-        name = text(request, "name")
-        assert_id(name)
-        if any(item["name"].casefold() == name.casefold() for item in state["adapters"]):
-            fail("Adapter", "Adapter name already registered; replacement is never implicit.", 3)
-        path = _canonical_path(text(request, "path"), must_exist=True, file=True)
-        if path.suffix.casefold() != ".py":
-            fail("Adapter", "Register a local Python adapter (.py).")
-        sha = text(request, "sha256").upper()
-        if not re.fullmatch(r"[A-F0-9]{64}", sha) or hashlib.sha256(path.read_bytes()).hexdigest().upper() != sha:
-            fail("Adapter", "Registration SHA256 does not match the adapter.")
-        adapter = {"name": name, "path": str(path), "sha256": sha, "owner": owner}
-        state["adapters"].append(adapter)
-        return adapter
+    def _do_ready(self, request: dict[str, Any], owner: str) -> Any:
+        return self._barrier_action("ready", request, owner)
 
-    if action == "register-target":
-        assert_idle_operation(state)
-        descriptor = new_descriptor(state, required(request, "target"), owner)
-        if any(item["id"].casefold() == descriptor["id"].casefold() for item in state["targets"]):
-            fail("Descriptor", "Target ID already registered. Use explicit stopped supersession; no implicit replacement.", 3)
-        if state["runtime"].get("turn") is not None:
-            fail("Busy", "Do not extend inventory during a reserved candidate; use exact descriptor supersession.", 6)
-        state["targetGeneration"] = descriptor["generation"]
-        state["targets"].append(descriptor)
-        return descriptor
+    def _do_unready(self, request: dict[str, Any], owner: str) -> Any:
+        return self._barrier_action("unready", request, owner)
 
-    if action == "request":
-        assert_idle_operation(state)
-        room = get_room(state, text(request, "roomId"), owner)
-        assert_no_reservations(state, owner)
-        if any(item["owner"] == owner for item in state["requests"]):
-            fail("Queue", "One outstanding runtime request per session is allowed.", 3)
-        target = get_target(state, text(request, "targetId"))
-        assert_target_version(target, request)
-        state["sequence"] += 1
-        queued = {"id": new_id(), "sequence": state["sequence"], "owner": owner, "roomId": room["id"],
-                  "targetId": target["id"], "fingerprint": target["fingerprint"],
-                  "descriptorGeneration": target["generation"], "purpose": text(request, "purpose"), "created": now()}
-        if "barrierGeneration" in request:
-            barrier = room.get("barrier")
-            if barrier is None or barrier["owner"] != owner or barrier["frozen"] or barrier["dirty"]:
-                fail("Barrier", "Candidate requests require your own clean, unfrozen cohort.", 3)
-            assert_generation(barrier["generation"], request["barrierGeneration"])
-            if text(request, "candidate") != barrier["candidate"]:
-                fail("Generation", "Candidate mismatch.", 3)
-            queued["barrierGeneration"] = barrier["generation"]
-            queued["candidate"] = barrier["candidate"]
-        state["requests"].append(queued)
-        return queued
+    def _do_freeze(self, request: dict[str, Any], owner: str) -> Any:
+        return self._barrier_action("freeze", request, owner)
 
-    if action == "cancel":
-        ident = text(request, "requestId")
-        matches = [item for item in state["requests"] if item["id"] == ident]
-        if len(matches) != 1:
-            fail("Invalid", "Unknown pending request.")
-        if matches[0]["owner"] != owner:
-            fail("Owner", "Only the requester may cancel.", 4)
-        if state.get("operation") is not None and state["operation"].get("requestId") == ident:
-            fail("Busy", "An owned transition must finish/recover before cancellation.", 6)
-        state["requests"] = [item for item in state["requests"] if item["id"] != ident]
-        return {"cancelled": ident}
+    def _do_thaw(self, request: dict[str, Any], owner: str) -> Any:
+        return self._barrier_action("thaw", request, owner)
 
-    if action == "release-use":
-        ident = text(request, "useId")
-        matches = [item for item in state["runtime"]["uses"] if item["id"] == ident]
-        if len(matches) != 1:
-            fail("Invalid", "Unknown runtime use.")
-        if matches[0]["owner"] != owner:
-            fail("Owner", "Only the owning session may release a runtime use.", 4)
-        state["runtime"]["uses"] = [item for item in state["runtime"]["uses"] if item["id"] != ident]
-        return {"released": ident, "runtimeGeneration": state["runtime"]["generation"]}
+    # ------------------------------------------------------------------ pool, instance and run actions
 
-    if action == "release-turn":
-        assert_idle_operation(state)
-        turn = get_owned_turn(state, request, owner)
-        room = get_room(state, turn["roomId"], owner)
-        if (state["runtime"]["targetId"] or state["runtime"]["uses"]
-                or (room.get("barrier") is not None and room["barrier"]["frozen"])):
-            fail("Busy", "Park and thaw before releasing the prepared turn; an unfrozen stopped turn may be cancelled directly.", 6)
-        state["claims"] = [item for item in state["claims"] if item["id"] != turn["claimId"]]
-        state["runtime"]["turn"] = None
-        return {"released": turn["id"]}
+    def _do_start(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
 
-    if action == "leave":
-        if (any(item["owner"] == owner and item["kind"] != "runtime" for item in state["claims"])
-                or any(item["owner"] == owner for item in state["requests"])
-                or any(item["owner"] == owner for item in state["runtime"]["uses"])
-                or (state.get("operation") is not None and state["operation"]["owner"] == owner)):
-            fail("Conflict", "Release owned claims/uses, cancel requests and finish/recover operations before leaving.", 3)
-        for room in state["rooms"]:
-            barrier = room.get("barrier")
-            if barrier is not None and (owner in barrier["cohort"] or owner == barrier["owner"]):
-                fail("Barrier", "Cohort participants must finish and thaw before leaving.", 3)
-        if state["runtime"]["targetId"] and owner in state["runtime"]["participants"]:
-            if not any(not session["left"] and session["id"] != owner and session["id"] in state["runtime"]["participants"] for session in state["sessions"]):
-                fail("ParkRequired", "The last runtime participant must park before departing.", 3)
-        session = get_session(state, owner)
-        session["left"] = True
-        for room in state["rooms"]:
-            room["members"] = [member for member in room["members"] if member != owner]
-        return {"sessionId": owner, "left": True}
+        return operations.start(self, request, owner)
 
-    fail("Invalid", f"Unsupported action: {action}")
+    def _do_stopped(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
+
+        return operations.stopped(self, request, owner)
+
+    def _do_adopt(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
+
+        return operations.adopt(self, request, owner)
+
+    def _do_note(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
+
+        return operations.note(self, request, owner)
+
+    def _do_set_policy(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
+
+        return operations.set_policy(self, request, owner)
+
+    def _do_run(self, request: dict[str, Any], owner: str) -> Any:
+        import resource_room_operations as operations
+
+        return operations.run(self, request, owner)
 
 
-def assert_idle_operation(state: dict[str, Any]) -> None:
-    if state.get("operation") is not None or state["runtime"]["status"] == "faulted":
-        fail("Fault", "An operation/fault still owns the machine. Inspect and explicitly recover it; no timeout releases ownership.", 5)
+# ---------------------------------------------------------------------- command line
 
-
-def get_target(state: dict[str, Any], ident: str) -> dict[str, Any]:
-    assert_target_id(ident)
-    found = [item for item in state["targets"] if item["id"].casefold() == ident.casefold()]
-    if len(found) != 1:
-        fail("Descriptor", f"Target is not registered: {ident}")
-    return found[0]
-
-
-def get_adapter(state: dict[str, Any], name: str) -> dict[str, Any]:
-    found = [item for item in state["adapters"] if item["name"].casefold() == name.casefold()]
-    if len(found) != 1:
-        fail("Adapter", f"Adapter is not registered: {name}", 5)
-    adapter = found[0]
-    path = _canonical_path(adapter["path"], must_exist=True, file=True)
-    if path.suffix.casefold() != ".py":
-        fail("Adapter", "This release requires Python adapters. Reconcile legacy registrations before upgrading.", 5)
-    try:
-        actual = hashlib.sha256(path.read_bytes()).hexdigest().upper()
-    except OSError as error:
-        fail("Adapter", f"Cannot read pinned adapter: {error}", 5)
-    if actual != adapter["sha256"]:
-        fail("Adapter", f"Pinned adapter changed: {name}. Register a new adapter name/path; never silently replace a pin.", 5)
-    return adapter
-
-
-def new_descriptor(state: dict[str, Any], target: Any, owner: str) -> dict[str, Any]:
-    target = require_map(target, "target")
-    for field in ("id", "fingerprint", "adapter", "resources", "config", "state"):
-        required(target, field)
-    ident = text(target, "id")
-    assert_target_id(ident)
-    config = require_map(target["config"], "target.config")
-    initial_state = require_map(target["state"], "target.state")
-    if initial_state:
-        fail("Descriptor", "Initial state must be empty; use explicit inventory/adoption, not injected identities.")
-    adapter_name = text(target, "adapter")
-    get_adapter(state, adapter_name)
-    descriptor = {"id": ident, "fingerprint": text(target, "fingerprint"), "adapter": adapter_name,
-                  "resources": convert_resources(target["resources"]), "config": config, "state": {},
-                  "generation": state["targetGeneration"] + 1, "owner": owner, "lastInspection": None}
-    assert_no_state_overlap(state, descriptor["resources"])
-    return descriptor
-
-
-def assert_target_version(target: dict[str, Any], request: dict[str, Any]) -> None:
-    if text(request, "fingerprint") != target["fingerprint"]:
-        fail("Generation", "Target fingerprint does not match the registered descriptor.", 3)
-    assert_generation(target["generation"], required(request, "descriptorGeneration"))
-
-
-def assert_no_reservations(state: dict[str, Any], owner: str) -> None:
-    if any(item["owner"] == owner and item["kind"] in ("manual", "freeze", "operation", "turn") for item in state["claims"]):
-        fail("Conflict", "Release manual/freeze claims before queueing runtime work; never wait while holding reservations.", 3)
-    if any(item["owner"] == owner for item in state["runtime"]["uses"]):
-        fail("Conflict", "Release existing runtime uses before queueing another request.", 3)
-
-
-def get_owned_turn(state: dict[str, Any], request: dict[str, Any], owner: str) -> dict[str, Any]:
-    turn = state["runtime"].get("turn")
-    if turn is None or turn["owner"] != owner or turn["id"] != text(request, "turnId"):
-        fail("Owner", "Only the exact prepared-turn owner/token may act within its reservation.", 4)
-    assert_generation(turn["generation"], required(request, "turnGeneration"))
-    return turn
-
-
-def get_turn_barrier(state: dict[str, Any], turn: dict[str, Any], *, frozen: bool = False) -> dict[str, Any]:
-    room = get_room(state, turn["roomId"], turn["owner"])
-    barrier = room.get("barrier")
-    if (barrier is None or barrier["generation"] != turn["barrierGeneration"] or barrier["candidate"] != turn["candidate"]
-            or barrier["dirty"] or (frozen and not barrier["frozen"])):
-        fail("Barrier", "The exact prepared candidate barrier is required.", 3)
-    return barrier
+def resolve_root(explicit: str | None, registry: dict[str, Any]) -> str:
+    return explicit or os.environ.get("RESOURCE_LEDGER_ROOT") or registry.get("root") or DEFAULT_ROOT
 
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="Cross-platform shared resource coordinator")
-    parser.add_argument("--root", default=str(pathlib.Path.home() / ".resource-rooms"))
+    parser = argparse.ArgumentParser(description="Resource ledger for cooperating agent sessions")
+    parser.add_argument("--root")
+    parser.add_argument("--registry")
     parser.add_argument("--action", required=True)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--request-file")
     group.add_argument("--request-json", default="{}")
     args = parser.parse_args(argv)
     try:
-        request = json.loads(pathlib.Path(args.request_file).read_text(encoding="utf-8")) if args.request_file else json.loads(args.request_json)
+        request = (json.loads(pathlib.Path(args.request_file).read_text(encoding="utf-8")) if args.request_file
+                   else json.loads(args.request_json))
         request = require_map(request, "Request")
-        action = args.action
-        valid = {
-            "inspect", "join", "record", "message", "claim", "wait-claim", "release", "cohort", "ready",
-            "unready", "freeze", "thaw", "register-adapter", "register-target", "supersede-target", "rebind-adapter", "request",
-            "prepare", "activate", "release-use", "release-turn", "cancel", "park", "run", "leave", "recover",
-        }
-        if action not in valid:
-            fail("Invalid", f"Unknown action: {action}")
-        root = _canonical_path(args.root)
-        if str(root) == root.anchor:
-            fail("Path", "A filesystem root is not a coordination directory.")
-        root.mkdir(parents=True, exist_ok=True)
-        root = _canonical_path(str(root), must_exist=True)
-        owner = text(request, "sessionId") if "sessionId" in request else ""
-        if action not in ("join", "inspect") and not owner:
-            fail("Invalid", "sessionId is required.")
-        host, boot = _host_identity()
-        store = RoomStore(root, host, boot, action, owner)
-        with store.transaction(read_only=True):
-            pass
-        if action == "wait-claim":
-            data = wait_claim(store, request, owner)
-        elif action in ("activate", "prepare", "park"):
-            data = activate_or_park(store, request, owner, prepare=action == "prepare", park=action == "park")
-        elif action == "supersede-target":
-            data = supersede_target(store, request, owner)
-        elif action == "rebind-adapter":
-            from resource_room_operations import rebind_adapter
-
-            data = rebind_adapter(store, request, owner)
-        elif action == "run":
-            data = run_room_script(store, request, owner)
-        elif action == "recover":
-            data = recover_room(store, request, owner)
-        elif action == "leave":
-            try:
-                data = simple_transaction(store, action, request, owner)
-            except RoomError as error:
-                if error.code != "ParkRequired":
-                    raise
-                with store.transaction(read_only=True) as (state, _):
-                    generation = state["runtime"]["generation"]
-                activate_or_park(store, {"runtimeGeneration": generation}, owner, park=True)
-                data = simple_transaction(store, action, request, owner)
-        else:
-            data = simple_transaction(store, action, request, owner)
-        print(compact_json({"ok": True, "action": action, "data": data}))
+        if args.action not in ACTIONS:
+            fail("Invalid", f"Unknown action: {args.action}")
+        registry = load_registry(args.registry)
+        data = Ledger(resolve_root(args.root, registry), registry).call(args.action, request)
+        print(compact_json({"ok": True, "action": args.action, "data": data}))
         return 0
     except RoomError as error:
-        print(compact_json({"ok": False, "code": error.code, "message": str(error)}))
+        body: dict[str, Any] = {"ok": False, "code": error.code, "message": str(error)}
+        if error.data is not None:
+            body["data"] = error.data
+        print(compact_json(body))
         return error.exit_code
     except (json.JSONDecodeError, OSError, UnicodeError) as error:
         print(compact_json({"ok": False, "code": "Invalid", "message": str(error)}))
         return 2
 
 
-def simple_transaction(store: RoomStore, action: str, request: dict[str, Any], owner: str) -> Any:
-    with store.transaction(read_only=action == "inspect") as (state, _):
-        result = add_simple_action(state, action, request, owner, store.boot)
-        if action != "inspect":
-            add_room_event(state, action, owner)
-        return result
-
-
-def wait_claim(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
-    timeout_ms = request.get("timeoutMs", 300000)
-    poll_ms = request.get("pollMs", 1000)
-    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 0 <= timeout_ms <= 86_400_000:
-        fail("Invalid", "timeoutMs must be an integer from 0 to 86400000.")
-    if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 10 <= poll_ms <= 5000:
-        fail("Invalid", "pollMs must be an integer from 10 to 5000.")
-    started = time.monotonic()
-    attempts = 0
-    while True:
-        attempts += 1
-        try:
-            with store.transaction() as (state, _):
-                claim = add_simple_action(state, "wait-claim", request, owner, store.boot)
-                add_room_event(state, "claim", owner)
-            return {"claim": claim, "attempts": attempts, "waitedMilliseconds": int((time.monotonic() - started) * 1000)}
-        except RoomError as error:
-            if error.code != "Busy":
-                raise
-            elapsed = (time.monotonic() - started) * 1000
-            if elapsed >= timeout_ms:
-                fail("Timeout", f"Resources remained busy for {int(elapsed)}ms.", 3)
-            time.sleep(min(poll_ms, timeout_ms - elapsed) / 1000)
-
-
-def activate_or_park(*args: Any, **kwargs: Any) -> Any:
-    from resource_room_operations import activate_or_park as implementation
-
-    return implementation(*args, **kwargs)
-
-
-def supersede_target(*args: Any, **kwargs: Any) -> Any:
-    from resource_room_operations import supersede_target as implementation
-
-    return implementation(*args, **kwargs)
-
-
-def run_room_script(*args: Any, **kwargs: Any) -> Any:
-    from resource_room_operations import run_room_script as implementation
-
-    return implementation(*args, **kwargs)
-
-
-def recover_room(*args: Any, **kwargs: Any) -> Any:
-    from resource_room_operations import recover_room as implementation
-
-    return implementation(*args, **kwargs)
-
-
 if __name__ == "__main__":
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     sys.modules.setdefault("resource_room", sys.modules[__name__])
     raise SystemExit(main())

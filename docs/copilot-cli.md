@@ -207,10 +207,12 @@ Copilot CLI uses:
 ~/.copilot/mcp-config.json
 ```
 
-Manage it with `/mcp` or the non-interactive CLI commands, for example:
+Manage it with `/mcp` or the non-interactive CLI commands. This machine routes Copilot CLI through MCPX:
 
 ```bash
-copilot mcp add --transport http <name> <url>
+copilot mcp add --transport http \
+  --header "x-lunar-consumer-tag: copilot-cli" \
+  mcpx http://localhost:9000/mcp
 copilot mcp list
 ```
 
@@ -247,7 +249,7 @@ copilot help config
 copilot help environment
 ```
 
-Expected local wiring once `sync.sh` has run:
+Expected local wiring on this machine:
 
 ```text
 ~/.copilot/copilot-instructions.md -> ~/AI/AGENTS.md
