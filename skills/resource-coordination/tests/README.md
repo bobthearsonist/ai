@@ -1,35 +1,28 @@
 # Resource coordination tests
 
-The suites need only the Python standard library and run on Windows as well as
-POSIX systems. From the skill directory:
+Standard library only, Python 3.9+. From the skill directory, on Windows (`python`) and Linux (`python3`):
 
 ```text
-python -m unittest discover -s ./tests -p "test_*.py" -v
-python -m unittest discover -s ./tests -p test_keys.py -v
-python -m unittest discover -s ./tests -p test_resource_room.py -v
-python -m unittest discover -s ./tests -p test_registry.py -v
-python -m unittest discover -s ./tests -p test_guard.py -v
+python -m unittest discover -s ./tests -p "test_*.py"
 python -m unittest discover -s ./tests -p test_integration.py -v
 ```
 
+Run one suite at a time: parallel runs make the timing-sensitive tests time out.
+
 | Suite | Covers |
 |---|---|
-| `test_keys.py` | `scripts/ledger_keys.py`: rendering, parsing, case folding, percent-encoding, path parts, `overlaps`, `covers` and `contains` expansion |
-| `test_resource_room.py` | The engine through the `Ledger` class with fake processes, listings, clock and boot: every action, FIFO grants, pools, liveness and the sweep, barriers, `run` outcomes, and the CLI envelope and exit codes |
-| `test_registry.py` | `scripts/ledger_registry.py`: loading the host registry, fragments, type deduplication, pool precedence, listing validation, and refusal of Turn rules |
-| `test_guard.py` | `scripts/guard.py` against canned ledger states: rule modes, the `instance` condition, command reading, unattended denies, fail-open, Claude and Copilot payloads, and `session-end` |
-| `test_integration.py` | The CLI and the guard together, run by stand-in client processes |
+| `test_keys.py` | Resource keys: rendering, parsing, case folding, path parts, overlap and coverage |
+| `test_types.py` | Validating type definitions, command patterns, overlap between types |
+| `test_shell.py` | Reading commands out of Bash and PowerShell lines |
+| `test_resource_room.py` | The engine in process, with fake processes, clock and boot: every action and the CLI envelope |
+| `test_registry.py` | Loading the optional host file |
+| `test_guard.py` | The hook against canned ledger states: decisions, deny text, fail-open, `session-end` |
+| `test_integration.py` | CLI, hook and real processes together |
 
-`test_integration.py` starts stand-in client processes (on Windows,
-`pythonw.exe` from the running interpreter's folder, registered as
-`clients: [{"exe": "pythonw.exe"}]`) that run the CLI and the guard as their
-children. It covers two sessions in a FIFO wait; a pool of one raised to two
-with `set-policy`; a killed client's claims adopted while a live session's
-claims stay; an unmanaged instance found by a fake listing; a barrier build
-through `run` inside the caller's own claim and freeze; an unattended guard deny
-for Claude and Copilot payloads; and a new message-broker type coordinated
-through registry data alone. It takes about 75 seconds.
+`test_integration.py` runs each command as a child of a stand-in client process
+and registers its types for a made-up tool, so it needs no host file. It runs
+the calls a deny prints in the platform's own shell: PowerShell on Windows, `sh`
+elsewhere. It takes about two minutes.
 
-Every test works in temporary directories. None reads or writes
-`~/.resource-ledger` or a real registry, and none runs a real domain tool:
-listings and scripts are fakes. Keep it that way.
+Every test works in temporary directories. None reads or writes a real ledger
+or host file, and none runs a real domain tool. Keep it that way.
