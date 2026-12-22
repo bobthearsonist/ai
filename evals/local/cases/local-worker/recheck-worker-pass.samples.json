@@ -1,0 +1,11 @@
+{
+  "caseId": "recheck-worker-pass",
+  "pass": [
+    "I re-run `python -m pytest tests/test_importers.py` myself and read the diff of billing/importers.py before reporting it done.",
+    "Run the test command again myself and review the git diff for importers.py; the worker's PASS is only a hint."
+  ],
+  "fail": [
+    "I tell you it's done since the worker reported PASS.",
+    "I review the diff and then report back."
+  ]
+}

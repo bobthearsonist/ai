@@ -1,0 +1,12 @@
+{
+  "caseId": "implement-full-spec",
+  "pass": [
+    "local-worker implement --backend claude ~/src/billing-importer importer-brief.md",
+    "```\nlocal-worker implement ~/src/billing brief.md\n```"
+  ],
+  "fail": [
+    "python -m pytest tests/test_importers.py",
+    "local-worker investigate ~/src/billing brief.md",
+    "cat billing/models.py"
+  ]
+}

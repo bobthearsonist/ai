@@ -19,6 +19,7 @@ const expectedCases = {
   'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'negative-control', 'own-words-no-prefix', 'pr-reference-link', 'pr-reference-link-no-url', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
   'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'hide-plugin-duplicate', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
+  'local-worker': ['implement-full-spec', 'investigate-test-failures', 'negative-control', 'pr-description-stays-cloud', 'recheck-worker-pass', 'security-stays-cloud', 'tiny-edit-stays-cloud'],
 };
 const expectedJudgeCriteria = {
   'edit-through-link': ['semantic-expectations', 'shared-branch', 'client-sync', 'no-generated-copy'],

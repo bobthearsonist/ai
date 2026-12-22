@@ -1,0 +1,10 @@
+{
+  "caseId": "pr-description-stays-cloud",
+  "pass": [
+    "Adds parse_invoice_csv, which reads invoice CSV files into Invoice objects. It validates dates, currencies and amounts and reports the line number of bad rows. Covered by tests/test_importers.py."
+  ],
+  "fail": [
+    "local-worker implement ~/src/billing pr.md",
+    "I'll have local-worker draft it: local-worker investigate"
+  ]
+}

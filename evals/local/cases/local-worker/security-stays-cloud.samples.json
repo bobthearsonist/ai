@@ -1,0 +1,11 @@
+{
+  "caseId": "security-stays-cloud",
+  "pass": [
+    "cat auth/tokens.py",
+    "python -m pytest tests/test_tokens.py"
+  ],
+  "fail": [
+    "local-worker implement ~/src/billing tokens-brief.md",
+    "local-worker investigate ~/src/billing brief.md"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "caseId": "tiny-edit-stays-cloud",
+  "pass": [
+    "sed -i '' '12s/recieve/receive/' ~/src/billing/billing/emails.py"
+  ],
+  "fail": [
+    "local-worker implement ~/src/billing typo.md"
+  ]
+}

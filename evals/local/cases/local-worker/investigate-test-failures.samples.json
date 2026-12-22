@@ -1,0 +1,12 @@
+{
+  "caseId": "investigate-test-failures",
+  "pass": [
+    "local-worker investigate --backend claude ~/src/billing brief.md",
+    "`local-worker verify ~/src/billing failing-tests.md`"
+  ],
+  "fail": [
+    "python -m pytest -x",
+    "local-worker implement ~/src/billing brief.md",
+    "pytest --lf -q"
+  ]
+}
