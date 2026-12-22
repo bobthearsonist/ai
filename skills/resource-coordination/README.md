@@ -36,6 +36,10 @@ Sessions talk to the ledger through a command-line tool, and there is no server 
 The guard is a hook that runs before each shell command and reads the ledger state itself.
 If there is no ledger, or the guard cannot read it, the command is allowed.
 
+There are two kinds of resource. Some are one always-on instance that everybody shares, such as a
+gateway: many sessions rely on it, one changes it, and it is never stopped to make room.
+Others can run as several instances, such as clusters, and a pool limits how many run at once.
+
 ### Claim and queue
 
 ```mermaid

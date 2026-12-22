@@ -17,7 +17,7 @@ import ledger_shell
 
 MAX_DEFINITION = 4096  # bytes of JSON
 MAX_NAMES = 64         # instances one command may name before it counts as naming them all
-FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "listing"}
+FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "listing", "shared"}
 PART_FIELDS = {"name", "kind", "about"}
 PART_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 POOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -255,9 +255,14 @@ class Type:
             named = {slot.part for slot in pattern.slots} - {IGNORED}
             if named and named != set(names):
                 raise DefinitionError(f"starts: {pattern.source!r} must name every part: `start` records one instance")
+        self.shared = raw.get("shared", False)
+        if not isinstance(self.shared, bool):
+            raise DefinitionError("shared must be true or false")
+        if self.shared and (self.pool or self.starts):
+            raise DefinitionError("a shared type is one always-on instance, so it takes no pool and no starts")
         self.data = {"type": self.name, "about": self.about, "parts": self.parts, "pool": self.pool,
                      "guard": [p.source for p in self.guard], "starts": [p.source for p in self.starts],
-                     "listing": self.listing}
+                     "listing": self.listing, **({"shared": True} if self.shared else {})}
         _limit(self.data)
 
     def overlap(self, other: "Type") -> tuple[str, str] | None:

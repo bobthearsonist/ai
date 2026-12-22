@@ -4,6 +4,22 @@ A type says what kind of resource exists, how to name one and which commands
 change it. It is stored for the whole ledger root, outlives the session that
 registered it, and is inert: the ledger never runs anything in it.
 
+## Two kinds of resource
+
+- **One always-on instance that everybody shares**, such as a gateway, a database
+  server or the network. Register it with `"shared": true`. Many sessions rely on it
+  at once, one changes it under an exclusive claim, and it is never stopped to make
+  room, so it takes no `pool` and no `starts`:
+
+  ```json
+  {"type": "gateway", "about": "The API gateway container", "shared": true,
+   "guard": ["docker restart|stop gateway-<name>"]}
+  ```
+
+- **Something that can run as several instances**, such as stacks or clusters. A
+  `pool` limits how many run at once, and each is recorded with `start` and
+  `stopped`, like the sandboxes below.
+
 ## Register
 
 `labctl` is a made-up tool that runs named sandboxes:
@@ -32,6 +48,7 @@ Then claim `sandbox:demo`, `start` it and run `labctl up demo`; another session'
 | `pool` | The pool that limits how many run at once |
 | `guard` | Patterns of commands that change an instance |
 | `starts` | Patterns of commands that start one |
+| `shared` | `true` for one always-on instance that everybody shares. A deny then also asks to warn the other sessions. Default `false` |
 | `listing` | Text telling agents how to see what is running |
 
 A definition is at most 4 KB, counted with its defaults filled in; a `distinctFrom`

@@ -75,6 +75,14 @@ class DefinitionTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 8)
         self.assertTrue(needs[1].keys[0].replace("%2F", "\\").endswith("tests\\gone\\gone"), needs[1].keys)
 
+    def test_a_shared_type_takes_no_pool_and_no_starts(self):
+        raw = {"type": "gateway", "about": "The gateway", "guard": ["gwctl restart <name>"]}
+        self.assertTrue(ledger_types.Type({**raw, "shared": True}).data["shared"])
+        self.assertEqual(ledger_types.Type({**raw, "shared": False}).data, ledger_types.Type(raw).data)
+        for extra in ({"shared": True, "pool": "p"}, {"shared": True, "starts": ["gwctl up <name>"]}, {"shared": "yes"}):
+            with self.assertRaisesRegex(ledger_types.DefinitionError, "shared"):
+                ledger_types.Type({**raw, **extra})
+
     def test_the_size_limit_counts_what_is_stored(self):
         raw = {"type": "big", "about": ""}
         raw["about"] = "x" * (ledger_types.MAX_DEFINITION - len(json.dumps(raw)))
