@@ -194,6 +194,9 @@ don't know which words the author used.
 
 This includes searches you start partway through a task, not only ones the user asks for.
 
+An index tool may have to be loaded before you can call it. For a topic, load it and wait: don't send a
+grep in the same turn to save time. Read what the index returns, then grep only for what is missing.
+
 See which semantic indexes you have: check your tool list, including tools that are not loaded yet,
 and read what each one covers. Use the one that covers what you're searching; if none does, use grep.
 Open the source file before relying on a passage. A poor result doesn't prove something is absent, so
