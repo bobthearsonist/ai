@@ -52,6 +52,11 @@ If you changed docs only, read the rendered Markdown and verify links point at e
 
 ### Skill evaluations
 
+Keep behavioral cases and synthetic fixtures under `evals/local/cases/`, outside
+distributed skills. The [local evaluation guide](evals/README.md) documents
+validation, dry-run selection, source snapshots, result reporting and the
+blocking deterministic correctness, safety, discovery and regression policy.
+
 Use isolated real client sessions rather than global synced skills or personal
 configuration. Use the real clients' supported login/provider-authentication
 flows, not hosted evaluation gateways or raw API calls in place of a client.

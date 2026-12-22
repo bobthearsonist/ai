@@ -114,6 +114,14 @@ mcp_servers:
     auto_approve:
       - "*"  # read-only by design (server exposes no write tools) -> mcp__mcpx__monarch-money__*
 
+  sonarqube:
+    description: >-
+      SonarQube / SonarCloud code quality — issues & quality gates.
+      Reached via mcpx as a standalone streamable-HTTP container
+      (mcps/sonarqube). Token via SONARQUBE_TOKEN env (not stored here). -> mcp__mcpx__sonarqube__*
+    auto_approve:
+      - "*"  # includes change_sonar_issue_status (write) — gated by bare mcp__mcpx allow
+
   amazon-orders:
     description: >-
       Amazon order history, tracking, invoices, transactions. Reached via the
@@ -261,6 +269,7 @@ tools:
   todo_write: allow
   notebook_edit: ask
   external_directory: allow
+  enter_worktree: allow  # Claude Code EnterWorktree: switch the session into a git worktree
 
 # =============================================================================
 # COMMAND PERMISSIONS
@@ -326,7 +335,7 @@ commands:
     - "del*"
     - "rd*"
     - "mv*"  # not-claude
-    - "move*"
+    - "move*"  # not-claude
     - "cp*"     # not-claude
     - "copy*"
     - "mkdir*"  # not-claude
