@@ -1,7 +1,7 @@
 """Canonical resource keys for the resource ledger.
 
 A key identity is ``type:`` followed by parts joined by ``/``. The bare ``type:``
-is the type root and covers every instance of the type. Parts are case-folded and
+is the type root and covers every instance of the type. Parts are trimmed, case-folded and
 percent-encode ``%``, ``/`` and control characters, so a part value may itself
 contain slashes (an image repository, a folder path) without creating a deeper
 key. Both the engine and the guard import this module so that conflicts and
@@ -57,10 +57,11 @@ def part_value(value: object, kind: str = "text") -> str:
         if os.name == "nt":
             # Git Bash spells C:\x as /c/x; both must give the same key.
             value = _MSYS_DRIVE.sub(r"\1:/", value)
-        value = os.path.normcase(os.path.abspath(os.path.expanduser(value)))
+        # One folder reached through a link or a short name must not get a second key.
+        value = os.path.normcase(os.path.realpath(os.path.expanduser(value)))
     elif kind != "text":
         raise KeyFormatError(f"Unknown key part kind {kind!r}.")
-    return _encode(value.casefold())
+    return _encode(value.strip().casefold())
 
 
 def type_name(value: object) -> str:
@@ -85,9 +86,9 @@ def parse(identity: object) -> tuple[str, list[str]]:
 
 
 def canonical(identity: object) -> str:
-    """Case-fold an identity and normalise its percent-escapes."""
+    """Trim and case-fold an identity's parts and normalise their percent-escapes."""
     kind, parts = parse(identity)
-    return kind + ":" + "/".join(_encode(_decode(part).casefold()) for part in parts)
+    return kind + ":" + "/".join(part_value(_decode(part)) for part in parts)
 
 
 def check_paths(identity: str, type_def: Mapping) -> None:
