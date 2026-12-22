@@ -1,5 +1,7 @@
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -32,8 +34,26 @@ class KeyTests(unittest.TestCase):
 
     def test_path_part_is_absolute_and_normalised(self):
         identity = keys.render(FLEET, {"apphost": "."})
-        expected = keys.part_value(os.path.normcase(os.path.abspath(".")))
+        expected = keys.part_value(os.path.normcase(os.path.realpath(".")))
         self.assertEqual(identity, "aspire-fleet:" + expected)
+
+    def test_a_linked_folder_and_its_target_give_one_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            real, link = Path(folder, "real"), Path(folder, "link")
+            real.mkdir()
+            if os.name == "nt":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+            else:
+                link.symlink_to(real)
+            try:
+                self.assertEqual(keys.part_value(str(link), "path"), keys.part_value(str(real), "path"))
+            finally:
+                os.rmdir(link) if os.name == "nt" else link.unlink()
+
+    def test_spaces_around_a_name_do_not_make_another_key(self):
+        self.assertEqual(keys.canonical("k3d-cluster: Spine "), keys.render(CLUSTER, ["spine"]))
+        with self.assertRaises(keys.KeyFormatError):
+            keys.canonical("k3d-cluster: ")
 
     @unittest.skipUnless(os.name == "nt", "Git Bash paths exist only on Windows")
     def test_git_bash_and_windows_paths_give_one_key(self):
