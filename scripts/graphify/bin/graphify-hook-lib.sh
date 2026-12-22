@@ -234,9 +234,10 @@ graphify_after_rebuild() {
         return 0
     fi
     [ -z "$3" ] || graphify_queue_pending "$2" "$3" > /dev/null
-    graphify_request_incremental "$2" "retry after a rebuild that ended with status $1"
+    # 2 is a usage error: nothing ran, so there is nothing to redo.
+    [ "$1" -eq 2 ] || graphify_request_incremental "$2" "retry after a rebuild that ended with status $1"
     case "$1" in
-        1|2|124) ;;
+        1|2|124|130|143) ;;
         75) graphify_pause_rebuilds "$4" "rebuild failed at the memory cap (GRAPHIFY_JOB_MEMORY_MB)" ;;
         *) graphify_pause_rebuilds "$4" "rebuild crashed with status $1, possibly at the memory cap" ;;
     esac
