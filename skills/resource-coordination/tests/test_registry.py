@@ -45,7 +45,7 @@ class HostFileTest(unittest.TestCase):
         self.assertEqual(host["clients"], [{"exe": "claude.exe", "cmdline": None},
                                            {"exe": "node.exe", "cmdline": "copilot"}])
         self.assertEqual(host["pools"], {
-            "local-stack": {"kind": "instance", "size": 1, "max": 4, "locked": True},
+            "local-stack": {"kind": None, "size": 1, "max": 4, "locked": True},
             "heavy-build": {"kind": "slot", "size": None, "max": None, "locked": False}})
         self.assertEqual(host["shadow"], {"compare": ["python3", "other.py"]})
         self.assertEqual(host["warnings"], [])

@@ -58,7 +58,9 @@ class GuardTestCase(unittest.TestCase):
             self.env.pop(name, None)
         for patcher in (mock.patch.dict(os.environ, self.env, clear=True),
                         mock.patch.object(tempfile, "tempdir", str(self.tmp)),
-                        mock.patch.object(guard, "DEFAULT_LOG", self.log)):
+                        mock.patch.object(guard, "DEFAULT_LOG", self.log),
+                        # The snapshots written here hold only what the guard reads itself.
+                        mock.patch.object(guard, "engine_refusal", lambda root: None)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -278,6 +280,12 @@ class PrintedCommandTest(GuardTestCase):
         self.assertNotIn("join", requests)
         self.assertEqual((requests["claim"]["sessionId"], requests["claim"]["roomId"]), ("S2", "R9"))
 
+    def test_start_is_printed_for_the_session_that_holds_the_claim(self):
+        self.snapshot(CLUSTER, sessions=[session("S1"), session("S2")], claims=[claim("k3s:dev", "S2")],
+                      rooms=[{"id": "R1", "members": ["S1"]}, {"id": "R2", "members": ["S2"]}])
+        requests = self.requests(self.denied("k3d cluster start dev"))
+        self.assertEqual(requests["start"], {"sessionId": "S2", "roomId": "R2", "instance": "k3s:dev"})
+
     def test_unnamed_instance_joins_on_the_type_root(self):
         self.snapshot(CLUSTER, sessions=[])
         requests = self.requests(self.denied("k3d cluster delete --all"))
@@ -436,15 +444,6 @@ class CommandTest(GuardTestCase):
             self.assertEqual(guard.session_end({"session_id": "c-1"}), ["leave S1: shadow"])
         run.assert_not_called()
 
-    def test_hook_process_reads_utf8_and_prints_the_decision(self):
-        self.snapshot(CLUSTER)
-        payload = {"session_id": "c-1", "tool_name": "Bash", "tool_input": {"command": "k3d cluster delete caf\u00e9"}}
-        env = {k: v for k, v in self.env.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
-        done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], env=env, capture_output=True, timeout=30,
-                              input=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("k3s:caf\u00e9", json.loads(done.stdout)["permissionDecisionReason"])
-
 
 class EngineTest(GuardTestCase):
     """The guard's printed calls and session-end against the real coordinator."""
@@ -456,6 +455,16 @@ class EngineTest(GuardTestCase):
         answer = json.loads(done.stdout)
         self.assertTrue(answer["ok"], answer)
         return answer["data"]
+
+    def test_hook_process_reads_utf8_and_prints_the_decision(self):
+        owner = self.room("join", {"purpose": "registrar", "clientSession": "c-0", "roomKey": "setup"})
+        self.room("register", {"sessionId": owner["sessionId"], "definition": CLUSTER})
+        payload = {"session_id": "c-1", "tool_name": "Bash", "tool_input": {"command": "k3d cluster delete caf\u00e9"}}
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+        done = subprocess.run([sys.executable, str(GUARD), "pre-tool"], env=env, capture_output=True, timeout=30,
+                              input=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("k3s:caf\u00e9", json.loads(done.stdout)["permissionDecisionReason"])
 
     def test_register_follow_the_printed_calls_and_leave(self):
         owner = self.room("join", {"purpose": "registrar", "clientSession": "c-0", "roomKey": "setup"})
