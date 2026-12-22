@@ -100,7 +100,8 @@ disagreement, then turn shadow off and remove the other hook in one change.
 A change gets past the guard when it is made inside a script, through an alias, by
 an ID no pattern names, from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
-`find -exec`, `wsl`, `ssh`, or text piped into a shell. It does not read the arms
+`find -exec`, `wsl`, `ssh`, a less common wrapper (`doas`, `ionice`), or text
+piped into a shell. It does not read the arms
 of a `case`, a command written after its redirection (`2>log cmd`), nor the folder
 given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

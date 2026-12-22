@@ -295,6 +295,13 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
         lines += ["", advice + ", then run the command again:",
                   *call("claim", purpose=PURPOSE, **({} if holding else {"wait": {"timeoutMs": 60000}}),
                         resources=[{"kind": "key", "identity": key, "mode": "exclusive"} for key in missing])]
+    shared = list(dict.fromkeys(need.type for need, _, _ in unmet if types[need.type].shared))
+    if shared:
+        lines += ["", f"Other sessions may rely on {', '.join(f'`{name}`' for name in shared)} without a claim. Before "
+                      "you run the command, warn them through your client or with this host message, and wait for "
+                      "objections:",
+                  *coordinator_call(root, powershell, "message", sessionId=session, roomId=None,
+                                    text="<what you will change and when>")]
     if unstarted:
         lines += ["", "This command starts an instance. Record it with `start` first (it takes a place in the pool, "
                       "if the type has one), and call `stopped` once it is gone:"]

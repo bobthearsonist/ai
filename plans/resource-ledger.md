@@ -40,7 +40,9 @@ The README opens with these, and every review checks against them.
 
 - Definition: `type` and `about` are required. Optional: `parts`
   (`[{"name", "kind"?: "text"|"path", "about"?}]`, default one text part, `name`),
-  `pool`, `guard`, `starts` (lists of patterns), `listing` (text shown to agents).
+  `pool`, `guard`, `starts` (lists of patterns), `listing` (text shown to agents), `shared`
+  (default false; true means one always-on instance that everybody uses, which takes no
+  `pool` or `starts` and makes a deny ask for a warning to the other sessions).
   At most 4 KB. `ledger_types.Type(raw)` validates it for the engine and the guard.
 
   ```json

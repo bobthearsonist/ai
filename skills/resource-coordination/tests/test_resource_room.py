@@ -1056,6 +1056,21 @@ class TypeTests(LedgerCase):
         self.assertTrue(agent.register(raw, newPool=True)["changed"])
         agent.start("vm:a")
 
+    def test_a_shared_type_is_used_by_many_and_changed_by_one(self):
+        first, second, third = self.agent("first"), self.agent("second"), self.agent("third")
+        raw = definition("gateway")
+        first.register(raw)
+        users = [agent.claim("gateway:main", mode="shared") for agent in (first, second)]
+        first.register(dict(raw, shared=True), expectedGeneration=1, reason="always on")
+        self.fails("Invalid", first.register, dict(raw, shared=True, pool="local-stack"), expectedGeneration=2, reason="x")
+        pooled = definition("vm", pool="local-stack")
+        first.register(pooled)
+        self.fails("Invalid", first.register, dict(pooled, shared=True), expectedGeneration=1, reason="x")
+        first.release(users[0])
+        self.fails("Conflict", third.claim, "gateway:main")
+        second.release(users[1])
+        third.claim("gateway:main")
+
     def test_a_reason_for_an_overlap_can_be_added_later(self):
         agent = self.agent("a")
         one = definition("one", guard=["onectl stop <name>"])

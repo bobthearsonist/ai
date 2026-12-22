@@ -173,6 +173,15 @@ class DecisionTest(GuardTestCase):
                 self.assertIn(text, reason)
         self.assertEqual(self.requests(reason)["release"], {"sessionId": "S1", "claimIds": ["C1"]})
 
+    def test_a_shared_type_asks_to_warn_the_others(self):
+        self.snapshot(CLUSTER, {"type": "gateway", "about": "The gateway", "guard": ["gwctl restart <name>"],
+                                "shared": True})
+        reason = self.denied("gwctl restart main")
+        self.assertIn("rely on `gateway` without a claim", reason)
+        requests = self.requests(reason)
+        self.assertEqual((requests["message"]["roomId"], requests["register"]["definition"]["shared"]), (None, True))
+        self.assertNotIn("without a claim", self.denied("k3d cluster delete dev"))
+
     def test_the_freeze_claim_is_access(self):
         self.snapshot(CLUSTER, claims=[claim("k3s:dev", kind="freeze")])
         self.assertIsNone(self.hook("k3d cluster delete dev"))
@@ -339,7 +348,10 @@ class FailOpenTest(GuardTestCase):
         self.assertIsNone(self.hook("k3d cluster delete dev"))
 
     def test_leftover_host_file_works_and_warns_once(self):
-        self.host(version=2, include=["x/*.json"], ignore=["^ls"], interactive=False, listingTtlSeconds=60,
+        fragment = self.tmp / "resources.json"
+        fragment.write_text(json.dumps({"version": 2, "types": [{"type": "old"}], "resources": [
+            {"key": "old:", "rules": [{"id": "any", "match": "oldctl", "mode": "claim"}]}]}), encoding="utf-8")
+        self.host(version=2, include=[str(fragment)], ignore=["^ls"], interactive=False, listingTtlSeconds=60,
                   clients=[{"exe": "claude.exe"}, {"exe": "node.exe", "cmdline": "copilot"}],
                   pools=[{"name": "local-stack", "size": 1, "max": 4}, {"name": "builds", "kind": "slot", "locked": True}],
                   types=[{"type": "k3s", "parts": [{"name": "name"}], "pool": "local-stack"}],
@@ -348,6 +360,7 @@ class FailOpenTest(GuardTestCase):
         self.assertIn("ignored ignore, include, interactive, listingTtlSeconds, resources, types", self.message("ls"))
         self.assertIsNone(self.hook("ls"))
         self.denied("k3d cluster delete other")
+        self.assertIsNone(self.hook("oldctl stop web"))
 
     def test_malformed_host_file_allows_and_says_so(self):
         self.host_file.write_text("{", encoding="utf-8")

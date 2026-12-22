@@ -85,10 +85,11 @@ one builder, and `run` executes one script under a claim.
 
 ## Always-on services
 
-Some services every session relies on without holding a claim: a gateway, the
-network. Before changing one, take the exclusive claim, warn the other sessions
-through your client's session messaging (or tell the user), and wait for "ready"
-or "hold". Send an all-clear afterwards. Get the user's OK when the change
+Some services every session relies on, often without a claim: a gateway, a
+database server, the network. Register them with `"shared": true`, and never stop
+one to make room. Before changing one, take the exclusive claim, warn the other
+sessions with your client's session messaging or a host `message` (`roomId`
+null), and wait for objections. Send an all-clear afterwards. Get the user's OK when the change
 reaches people, such as a household network or remote users.
 
 ## The guard
