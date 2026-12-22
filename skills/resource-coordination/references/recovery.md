@@ -1,129 +1,97 @@
-# Recovery and ownership
+# Recovery
 
-## First response
+Nothing in the ledger expires by age. A claim ends when its owner releases it,
+when its owner leaves, or when its owner's client process dies. A live session's
+claims are never taken, however long it has been idle; wait in the FIFO or ask
+its owner.
 
-A root is Faulted while `inspect` shows `recoveryRequired` or `bootMismatch`: start
-nothing new.
+## When a session dies
 
-1. `inspect` the same absolute root. Preserve the fault, runtime claims, uses and the
-   current operation's `id`, `generation`, `owner`, `phase`, results and error.
-2. Resume **the recorded owning session ID**; release, cancellation and recovery never
-   take over another session's ownership. If the ID is lost, recover it from inspection
-   and ask the user; never invent a replacement.
-3. Have every runtime-use owner release its own use. Release and cancel work across a
-   boot mismatch; new work does not. Membership never expires by age.
-4. Reconcile exact identities through the trusted adapter or the user. Never remove
-   files, change timestamps or bypass pins to fake an empty slot.
-5. Submit an explicit versioned recovery request; retry a pending activation only
-   after recovery succeeds.
+A session is dead when the client process recorded at `join` is gone, or, for a
+session with no recorded client, when the host has rebooted. The next write to
+the ledger sweeps it:
 
-If every session departed before a reboot there is no live owner to resume. Only when
-inspection shows no live sessions, claims, pending requests, operation, frozen barrier,
-runtime target, ownership, participants, uses or prepared turn, `join` without
-`sessionId`, `roomId` or `roomKey` to create a recovery-only session:
-
-```json
-{"client":"copilot","purpose":"reconcile idle root after reboot","name":"boot recovery","recoverBoot":true}
-```
-
-`recoveryOnly:true` does **not** clear the boot mismatch or authorize work. With that session ID, `recover`
-with `confirm:"RECONCILE"`, `mode:"verify-stopped"` and the inspected
-`runtimeGeneration`; it inspects every registered target and fails if any is running or
-unknown. An idle ledger is not proof that native resources are stopped, and deleting
-the root never bypasses a failed inventory.
-
-`recoveryRequired` is true while any operation exists, even an executing one, and
-`recover` cannot run (exit 6) while the original controller still executes. No
-heartbeat, absent PID or old timestamp grants permission to recover.
-
-## Exact recovery requests
-
-For an existing operation every mode requires:
-
-```json
-{
-  "sessionId":"<operation.owner>",
-  "confirm":"RECONCILE",
-  "operationId":"<operation.id>",
-  "operationGeneration":12,
-  "mode":"verify-stopped"
-}
-```
-
-Without an operation (for example a boot mismatch) supply the current
-`runtimeGeneration` instead, from a nondeparted successful runtime participant.
-**Only the exact recorded owner** may recover an existing operation, and while a
-prepared turn exists must also own that turn. Recovery associates the retained turn and
-barrier even when `operation` is null; only that freeze and its suspended claims are
-exempt.
-
-| Mode | Required proof or behavior |
+| What it had | Becomes |
 |---|---|
-| `verify-stopped` | Read-only Inspect of **every active** registered target and any unresolved replacement must return stopped; content blockers are acceptable proof, never permission to Start |
-| `stop-owned` | Explicitly authorizes scoped Stop only for established runtime- or operation-owned targets with nonempty identity state; merely requested or inspected targets are never owned; it can reconcile a returned partial-start identity while the target's ordinary status is still unknown, but never adopts inventory-only discoveries; all unowned or unknown other inventory blocks before any Stop; every target must inspect stopped afterwards |
-| `adopt` | Also pass `targetId`, `fingerprint`, `descriptorGeneration`; exactly that target must inspect running and ready without blockers and all others stopped; its physical claims are obtained before adoption is recorded |
-| `release-unstarted-run` | Same boot and exact owner and operation token. Only a faulted `run` whose first `Inspect` failed before any result, with no runtime, launch attempt or prepared reservation. It only archives the fault and releases its operation claim: no adapter call, no pin repair, nothing proved stopped, so a pending activation still needs fresh inventory |
+| Shared claim | Released, unless the client's child processes still run |
+| Exclusive `held` claim | `orphaned`; `busy: true` while the client's child processes still run |
+| `attention` claim | Stays `attention` |
+| Waiting request | Cancelled |
+| Cohort membership | Removed; an unfrozen barrier becomes dirty |
+| Its freeze claim | `orphaned`; whoever adopts it owns the barrier and can thaw it |
+| `run` claim whose runner still runs | Kept, `busy`, with its slot, until the script ends |
+| `run` claim whose runner died | `attention`, noted "run interrupted" |
 
-`adopt` inspects the adopted target with `InspectAdopt` and every other target with
-`Inspect`. Its result becomes target state only when the recovery succeeds; a faulted
-recover, or the next recover of an operation whose process died, discards it. An adapter
-that rejects `InspectAdopt` as an unknown action faults the recovery, grants no
-ownership and leaves target state unchanged ([adapter-contract.md](adapter-contract.md)).
+Child processes are those the client started that outlive it, such as a server
+or a build; compiler servers (`VBCSCompiler`, `MSBuild`) and `conhost` do not
+count. They are recorded when the session is first found dead, so a later
+process that reuses the client's process ID does not count.
 
-Recovery never invokes Start. Inventory modes persist every adapter result under a
-**new** operation token and generation: after a failed recovery, which keeps ownership,
-inspect again for the new ID and generation. `operation.ownedTargets` is authoritative
-for an unfinished operation; `previousTarget` and `requestedTarget` are diagnostic
-pointers, never permission to stop anything.
+Departed sessions and empty rooms that nothing refers to are forgotten after 7
+days, along with those rooms' records and messages.
 
-`launchAttempts` records Start intent, not ownership. Ownership comes only from a valid
-Start result with owned runtime state, a completed activation or a **successful**
-adoption; inventory-only discovery and failed adoption never grant it, and every stopped
-inspection revokes it (`runtime.owned:false`). If the controller or adapter died before
-returning owned identities, reconcile the exact resources outside the helper and
-`verify-stopped`, or adopt a ready, verified target; never turn launch intent into a
-force-stop.
+## Claim states
 
-For a failed or interrupted generic `run` not eligible for `release-unstarted-run`, also
-supply `{"resourcesReconciled":true}`, only after the script's exact child processes and
-every declared physical effect have been checked and quiesced and the user has
-confirmed it; never because the PID is gone or time elapsed, and scoped to named
-resources, never "kill all" cleanup.
+| State | Gives guard access | Next step |
+|---|---|---|
+| `held` | Yes, to its owner | The owner releases it when done |
+| `orphaned` | No | Any live session may `adopt` it |
+| `orphaned`, `busy: true` | No | Wait: the dead client's processes still run. Adopt once they exit; if they never do, ask the user |
+| `attention` | Yes, to its owner | The owner repairs what the note describes; the owner then `release`s it with `resolved`. When the owner is dead, any live session may adopt it directly. It stays `attention`, with its note, under the new owner |
 
-For a prepared candidate, recovery keeps `runtime.turn`, the frozen barrier and the
-suspended claims. A failed Start can retry through that turn; a successful adoption
-consumes its one activation, so finish with `release-use`, `park`, `thaw`,
-`release-turn`. A failed `prepare` keeps its operation claims and pending request, not a
-turn: recover, then retry or cancel it. A failed supersession or expansion keeps
-`operation.pendingDescriptor` and any union claim, and must prove stopped before
-anything completes.
+## Adopt
 
-Successful recovery preserves sessions, claims, turns, barriers, records and pending
-requests; removes only the reservations it reconciled; advances the runtime generation;
-reconciles boot identity; and grants **no** use. Owners then cancel or retry their
-requests and turns, or thaw the recovered barrier with its turn token, parking an
-adopted prepared runtime first. Adoption never lets a target jump the queue.
+- **An orphaned claim.** A request that fails `Orphaned` names the claim. Read its
+  purpose and notes with `inspect`, check the resource's real state with the
+  domain's read-only tools, then `adopt {roomId, claimId}`. The claim is yours:
+  finish or undo the dead session's work, or release it. A dead session's
+  `attention` claim is adopted the same way and keeps its state and note, as
+  does one its owner left behind: repair what the note describes, then `release`
+  it with `resolved`.
+- **An unmanaged instance.** A listing found it running and no session started
+  it. `inspect` with `detect: true` shows it; `Capacity` lists idle ones in
+  `data.idle`. `adopt {roomId, instance, unmanaged: true}` refreshes the type's
+  listing first and clears the instance if it is gone; otherwise you get an
+  exclusive claim on it. Without `unmanaged: true` it adopts a managed instance
+  whose claim holder is gone. An unmanaged instance may be the user's own: ask
+  before stopping it.
+- The engine refuses to adopt a `busy` claim, or anything a live session's claim
+  covers. A dead session's overlapping claims are adopted together.
 
-## Fault cases
+## A full pool
 
-| Symptom | Safe next action |
+`Capacity` means the pool is full and some running instance has no claims.
+Either stop one of the `data.idle` instances (claim it exclusively, or adopt it
+if unmanaged; run the domain's stop command; call `stopped`), or raise the pool
+with `set-policy` and a reason other sessions can read. Without idle instances, a
+full pool is a normal wait: `start` with `wait`. If a dead session's claim
+covers one of the pool's instances, `start` fails `Orphaned` instead: adopt it.
+The same error names a dead session's `attention` claim wherever it is in the way.
+
+## After a reboot
+
+`inspect` reports `bootChanged`. Every session from before the reboot is dead,
+and the first write sweeps them as above. Then:
+
+1. Adopt the orphaned claims you need, after checking each resource.
+2. For a type with a listing, `inspect` with `detect: true`; instances that are
+   gone clear after two listings one TTL apart, or at once through `adopt`.
+3. For a type without a listing, claim the key exclusively, check the instance
+   yourself, and call `stopped` if it is not running.
+
+## A schema 2 root
+
+A root written by schema 2 is refused with `Schema`; the message names the
+schema 3 root. Nothing migrates: use the schema 3 root (default
+`~/.resource-ledger`), take fresh claims there, and leave the old root for the
+user to remove.
+
+## Other faults
+
+| Symptom | Next step |
 |---|---|
-| Failed or partial Stop | Keep the slot occupied and Faulted; repair the exact owned shutdown, then `stop-owned` or `verify-stopped`; never start another target |
-| Partial Start | Reconcile only that attempt's persisted identities; retain data; no automatic rollback to the previous target |
-| Unknown or unexpected running target | Explicit adoption with a matching descriptor, or ask the user to stop it from their own terminal, then stopped proof |
-| Adapter changed on disk | Restore the exact pinned script to reconcile its runtime; new code needs a new registered name and path after safe parking (`rebind-adapter` with `oldAdapters` for several unusable pins) |
-| Long-held use or manual claim | Ask or resume that owner to release; no timeout, force release or session GC |
-| Changed descriptor, config or composition | Park and reconcile, then `supersede-target` the stopped generation; `confirm: "EXPAND_STOPPED"` may only add tuples |
-| Owned runtime not ready, or content drift | Reject reuse and Start; an authorized park can still Stop established identities |
-| Prepared turn holder gone | Resume its exact owner; recover any operation, park if needed, thaw, `release-turn`; never expire the turn |
-| Malformed or missing snapshot, wrong root or host, incompatible schema | Blocked: preserve the evidence and ask the user; restoring the root needs a reviewed procedure run by the user, never JSON editing by agents |
-| Orphan `.pending` snapshot | Non-authoritative: never promote it over the committed state merely because it is newer |
-| Busy state lock | Retry; if an operation is hung, inspect its controller and resources and never delete the lock |
-
-There is deliberately no `force`, `expire`, `clear-all`, live registry replacement or
-delete-owner action; only stopped `supersede-target` replaces a generation.
-
-## Limits
-
-Only cooperating clients on the same root are covered; registration does not discover
-every process on the host, and a PID alone never establishes identity.
+| Busy state lock | Retry. Never delete the lock |
+| `Host`, or missing or malformed state | Blocked: preserve the root and ask the user. Never edit or delete ledger files |
+| `join` refused from an elevated process | Run the CLI unelevated; elevate only the domain command |
+| A live session holds what you need | `claim` with `wait`, or ask its owner. Never stop its resource to make room |
+| A `run` returned `partial` | Its exclusive resources stay in `attention` for you. Repair them, then `release` the claim with `resolved` |

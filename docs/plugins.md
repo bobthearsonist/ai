@@ -118,7 +118,19 @@ version.
 - **Versions.** The manifest has no `version`, so each commit is a new version and
   `plugin update` picks it up.
 - **Launcher.** `run-guard.sh` runs under `sh`; on Windows that needs Git Bash, as
-  Claude Code itself does.
+  Claude Code itself does. It runs the first `guard.py` it finds in the layouts
+  below, with the first Python 3.9 or later on the machine, and exits 0 when it
+  finds no guard or no Python, so a missing piece never blocks a tool call.
+
+  | Layout | `guard.py` relative to `run-guard.sh` |
+  |---|---|
+  | Guard and launcher copied into one folder | `./guard.py` |
+  | This plugin, rooted at the skill folder | `../scripts/guard.py` |
+  | A domain plugin that copies `hooks/` to its root and ships this skill under `skills/resource-coordination/` | `../skills/resource-coordination/scripts/guard.py` |
+
+- **One enforcing copy.** When several installed plugins ship the guard, the host
+  registry's `guard` key names the plugin whose copy enforces; every other copy
+  exits silently. Without the key, every copy enforces.
 - **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
   root) and does not run its hooks. Register them as a user-level Copilot hook
   instead, `~/.copilot/hooks/resource-coordination.json`, with the same
@@ -130,8 +142,25 @@ version.
   Claude-style payloads to these hooks, so the guard's log records the client as
   `other`.
 
-What the hooks check and how a machine's registry configures them is in the skill's
-[guard-mode.md](../skills/resource-coordination/references/guard-mode.md).
+### Ledger schema 3
+
+This release keeps its ledger, schema 3, at `~/.resource-ledger`.
+
+- The engine refuses a schema 2 root with a `Schema` error that names the schema
+  3 root. Nothing migrates: sessions take fresh claims, and the user removes the
+  schema 2 root once no session uses it.
+- A host registry with Turn rules (`holder` or `route` modes, `target`,
+  `registered`, or a `mode` on a resource) fails validation with a message that
+  names the migration, and the guard allows every call, with a notice, until the
+  registry is fixed. A fragment with Turn rules is skipped on its own. Rewrite
+  those rules as `claim` or `use` rules with an `instance` condition.
+- Sessions on an older copy of the plugin use their own root and do not
+  coordinate with this one, so update every client on a host together.
+
+How the hook reads commands is in the skill's
+[guard-mode.md](../skills/resource-coordination/references/guard-mode.md); the
+registry format, rule modes and fragments are in
+[registry.md](../skills/resource-coordination/references/registry.md).
 
 ## Publish
 

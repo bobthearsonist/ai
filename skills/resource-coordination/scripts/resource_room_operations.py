@@ -1,1075 +1,547 @@
-"""Long-running, ownership-preserving resource-room operations."""
+"""Pool, instance, listing and run actions for the resource ledger engine."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import pathlib
-import subprocess
+import shutil
 import sys
-import time
-from typing import Any, Callable
+import tempfile
+from typing import Any
 
+import ledger_keys
+import ledger_proc
 from resource_room import (
-    RoomError,
-    RoomStore,
-    add_claim,
-    add_event,
-    assert_claims_available,
-    assert_idle_operation,
-    assert_target_version,
-    convert_resources,
-    fail,
-    get_adapter,
-    get_claim_ids_for_cohort,
-    get_owned_turn,
-    get_room,
-    get_session,
-    get_target,
-    get_turn_barrier,
-    invalidate_readiness,
-    new_descriptor,
-    new_id,
-    now,
-    process_started,
-    require_map,
-    required,
-    test_overlap,
-    text,
+    NOTE_LIMIT, Blocked, Ledger, LockBusy, RoomError, _canonical_path, add_event, add_history, assert_no_state_overlap,
+    convert_resources, epoch_of, fail, get_room, iso, key_identity, require_map, required, text,
 )
 
+OUTCOME_PREFIX = "RESOURCE_LEDGER_OUTCOME "
+# Each attempt already waits for the lock; the script's work is done, so recording it is worth minutes.
+RECORD_ATTEMPTS = 60
+TAIL_CHARS = 4000
 
-def _transaction(store: RoomStore, action: Callable[[dict[str, Any]], Any], *, read_only: bool = False) -> Any:
-    with store.transaction(read_only=read_only) as (state, box):
-        box["result"] = action(state)
-    return box.get("result")
+
+# ---------------------------------------------------------------------- listings
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().casefold() not in ("", "0", "false", "no", "none", "null")
+    return bool(value)
 
 
-def _operation_lock(store: RoomStore, action: str, owner: str) -> Any:
-    from resource_room import _lock_file, _lock_owner
-
-    lock, _ = _lock_file(store.root / "operation.lock", wait_ms=0)
+def parse_listing(type_def: dict[str, Any], output: str) -> list[dict[str, Any]]:
+    """Turn a listing command's stdout into ``[{key, running}]`` using the type's mapping."""
+    listing = type_def["listing"]
+    names = [part["name"] for part in type_def["parts"]]
+    form = listing.get("format", "json-array")
     try:
-        _lock_owner(lock, action, owner)
-    except Exception:
-        lock.close()
-        raise
-    return lock
-
-
-def _assert_boot(store: RoomStore, state: dict[str, Any]) -> None:
-    from resource_room import _same_boot
-
-    if not _same_boot(state["boot"], store.boot):
-        fail("Boot", "Boot identity changed. Explicit reconciliation is required before work resumes.", 5)
-
-
-def _assert_park_participant(state: dict[str, Any], owner: str) -> None:
-    runtime = state["runtime"]
-    if runtime["targetId"] and owner not in runtime["participants"]:
-        fail("Owner", "Only a successful participant in this runtime generation may park or reconcile it.", 4)
-
-
-def _resources_contained(resources: list[dict[str, Any]], scopes: list[dict[str, Any]]) -> bool:
-    for resource in resources:
-        if not any(
-            scope["kind"] == resource["kind"]
-            and (
-                scope["identity"].casefold() == resource["identity"].casefold()
-                or (
-                    resource["kind"] == "path"
-                    and resource["identity"].casefold().startswith(
-                        scope["identity"].rstrip("\\/").casefold() + os.sep.casefold()
-                    )
-                )
-            )
-            for scope in scopes
-        ):
-            return False
-    return True
-
-
-def _new_operation(
-    state: dict[str, Any], owner: str, kind: str, target_id: str,
-    claims: list[dict[str, Any]] | None = None, request_id: str = "",
-) -> dict[str, Any]:
-    state["operationGeneration"] += 1
-    token = {"id": new_id(), "generation": state["operationGeneration"], "owner": owner}
-    runtime = state["runtime"]
-    state["operation"] = {
-        "id": token["id"], "generation": token["generation"], "owner": owner, "kind": kind,
-        "status": "running", "phase": "intent", "started": now(), "pid": __import__("os").getpid(),
-        "processStarted": process_started(), "previousTarget": runtime["targetId"], "requestedTarget": target_id,
-        "requestId": request_id, "claimIds": [claim["id"] for claim in (claims or [])],
-        "results": [], "error": None, "barrier": None,
-        "requiresResourceReconciliation": kind == "run",
-        "ownedTargets": [runtime["targetId"]] if runtime["targetId"] and runtime["owned"] else [],
-        "launchAttempts": [],
-    }
-    add_event(state, "intent", owner, kind)
-    return token
-
-
-def _assert_operation(state: dict[str, Any], token: dict[str, Any]) -> None:
-    operation = state.get("operation")
-    if (
-        operation is None or operation["id"] != token["id"]
-        or operation["generation"] != token["generation"]
-        or operation["owner"] != token["owner"] or operation["status"] != "running"
-    ):
-        fail("Owner", "Operation token/generation/owner no longer matches.", 4)
-
-
-def _set_phase(store: RoomStore, token: dict[str, Any], phase: str) -> None:
-    def update(state: dict[str, Any]) -> None:
-        _assert_operation(state, token)
-        state["operation"]["phase"] = phase
-        add_event(state, phase, token["owner"])
-
-    _transaction(store, update)
-
-
-def _complete(state: dict[str, Any], token: dict[str, Any]) -> None:
-    _assert_operation(state, token)
-    operation = state["operation"]
-    state["claims"] = [claim for claim in state["claims"] if claim["id"] not in operation["claimIds"]]
-    operation["status"] = "completed"
-    operation["phase"] = "completed"
-    add_event(state, "completed", token["owner"])
-    state["history"].append(operation)
-    state["operation"] = None
-
-
-def _fault(store: RoomStore, token: dict[str, Any], error: BaseException) -> None:
-    def update(state: dict[str, Any]) -> None:
-        _assert_operation(state, token)
-        state["operation"]["status"] = "faulted"
-        state["operation"]["error"] = str(error)
-        state["operation"].pop("adoptCandidate", None)
-        state["runtime"]["status"] = "faulted"
-        add_event(state, "faulted", token["owner"], str(error))
-
-    _transaction(store, update)
-
-
-def _adapter_result(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != {"status", "ready", "state", "blockers"}:
-        fail("Adapter", "An adapter must return exactly one structured result.", 5)
-    if (
-        value["status"] not in ("stopped", "running", "unknown")
-        or not isinstance(value["ready"], bool)
-        or not isinstance(value["state"], dict)
-        or not isinstance(value["blockers"], list)
-        or any(not isinstance(item, str) for item in value["blockers"])
-        or (value["status"] != "running" and value["ready"])
-    ):
-        fail("Adapter", "Invalid adapter result status, readiness, state or blockers.", 5)
-    return value
-
-
-ADAPTER_ERROR_LIMIT = 300
-
-
-def _adapter_error_line(stderr: str | None) -> str:
-    """Return the adapter's last standard-error line, which the contract keeps operator-safe."""
-    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
-    if not lines:
-        return ""
-    return "".join(character for character in lines[-1] if character.isprintable())[:ADAPTER_ERROR_LIMIT]
-
-
-def _invoke_pinned_adapter(
-    adapter: dict[str, Any], action: str, target: dict[str, Any], *, original: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    from resource_room import _canonical_path
-
-    path = _canonical_path(adapter["path"], must_exist=True, file=True)
-    try:
-        actual = hashlib.sha256(path.read_bytes()).hexdigest().upper()
-    except OSError as error:
-        fail("Adapter", f"Cannot read pinned adapter: {error}", 5)
-    if actual != adapter["sha256"]:
-        fail("Adapter", "Adapter changed before invocation.", 5)
-    convert_resources(target["resources"])
-    descriptor_fields = ("id", "fingerprint", "adapter", "resources", "config", "state")
-    request = {"action": action, "target": {key: target[key] for key in descriptor_fields}}
-    if original is not None:
-        request["originalTarget"] = {key: original[key] for key in descriptor_fields}
-    if path.suffix.casefold() != ".py":
-        fail("Adapter", "This release executes only Python adapters (.py).", 5)
-    try:
-        completed_process = subprocess.run(
-            [sys.executable, str(path)],
-            input=json.dumps(request, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
-            capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
-        )
-    except (OSError, UnicodeError, ValueError) as error:
-        fail("Adapter", f"Cannot invoke Python adapter: {error}", 5)
-    if completed_process.returncode != 0:
-        detail = _adapter_error_line(completed_process.stderr)
-        suffix = f": {detail}" if detail else "."
-        fail("Adapter", f"Python adapter failed with exit code {completed_process.returncode}{suffix}", 5)
-    try:
-        result = json.loads(completed_process.stdout)
-    except (json.JSONDecodeError, TypeError) as error:
-        fail("Adapter", f"Python adapter must emit exactly one JSON result: {error}", 5)
-    return _adapter_result(result)
-
-
-def _operation_adapter(store: RoomStore, token: dict[str, Any], target_id: str, action: str) -> dict[str, Any]:
-    def prepare(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        _assert_operation(state, token)
-        target = get_target(state, target_id)
-        adapter = get_adapter(state, target["adapter"])
-        operation = state["operation"]
-        if action == "Stop" and target_id not in operation["ownedTargets"]:
-            fail("Inventory", f"No established launch/adoption ownership authorizes Stop for {target_id}.", 5)
-        if action == "Start":
-            operation["launchAttempts"].append({"targetId": target_id, "at": now(), "returned": False, "status": None})
-        operation["phase"] = f"{action}:{target_id}"
-        add_event(state, operation["phase"], token["owner"])
-        return target, adapter
-
-    target, adapter = _transaction(store, prepare)
-    result = _invoke_pinned_adapter(adapter, action, target)
-
-    def persist(state: dict[str, Any]) -> None:
-        _assert_operation(state, token)
-        current = get_target(state, target_id)
-        if action == "InspectAdopt" and result["status"] != "stopped":
-            # Held on the operation until recovery succeeds so a failed adopt
-            # never leaves ownership-shaped state on the target. A stopped
-            # result has nothing to adopt and is recorded like Inspect.
-            state["operation"]["adoptCandidate"] = {"targetId": target_id, "state": result["state"]}
+        if form == "lines":
+            rows = [{names[0]: line.strip()} for line in output.splitlines() if line.strip()]
+            mapping = {names[0]: names[0]}
         else:
-            current["state"] = result["state"]
-        current["lastInspection"] = {
-            "action": action, "status": result["status"], "ready": result["ready"],
-            "blockers": result["blockers"], "at": now(),
-        }
-        operation = state["operation"]
-        operation["results"].append({"targetId": target_id, "action": action, "result": result})
-        if action == "Start":
-            attempt = next(item for item in reversed(operation["launchAttempts"]) if item["targetId"] == target_id)
-            attempt["returned"] = True
-            attempt["status"] = result["status"]
-            if result["status"] in ("running", "unknown") and result["state"] and target_id not in operation["ownedTargets"]:
-                operation["ownedTargets"].append(target_id)
-        if action in ("Inspect", "InspectAdopt") and result["status"] == "stopped":
-            operation["ownedTargets"] = [item for item in operation["ownedTargets"] if item != target_id]
-            if state["runtime"]["targetId"] == target_id:
-                state["runtime"]["owned"] = False
-        add_event(state, f"{action}-result", token["owner"], f"{target_id}: {result['status']}")
-
-    _transaction(store, persist)
-    return result
-
-
-def _inventory(store: RoomStore, token: dict[str, Any], adopt: str = "") -> list[dict[str, Any]]:
-    ids = _transaction(store, lambda state: (_assert_operation(state, token), [item["id"] for item in state["targets"]])[1], read_only=True)
-    return [
-        {"id": ident, "result": _operation_adapter(
-            store, token, ident, "InspectAdopt" if adopt and ident.casefold() == adopt.casefold() else "Inspect")}
-        for ident in ids
-    ]
-
-
-def _assert_inventory(
-    inventory: list[dict[str, Any]], expected_running: str | None,
-    *, for_cleanup: bool = False, starting_target: str = "",
-) -> None:
-    for entry in inventory:
-        result = entry["result"]
-        ident = entry["id"]
-        if result["status"] == "unknown":
-            fail("Inventory", f"Unknown/conflicting inventory for {ident}: {'; '.join(result['blockers'])}", 5)
-        if ident != expected_running and result["status"] != "stopped":
-            fail("Inventory", f"Unexpected running target {ident}. Explicit adoption or reconciliation is required.", 5)
-        if ident == expected_running and not for_cleanup and (
-            result["status"] != "running" or not result["ready"] or result["blockers"]
-        ):
-            fail("Inventory", f"Recorded target {ident} is not running and ready: {'; '.join(result['blockers'])}", 5)
-        if ident == starting_target and (result["status"] != "stopped" or result["blockers"]):
-            fail("Inventory", f"Requested target {ident} is not eligible to start: {'; '.join(result['blockers'])}", 5)
-
-
-def _mutation_and_inspect(store: RoomStore, token: dict[str, Any], target_id: str, action: str) -> dict[str, Any]:
-    mutation_error: BaseException | None = None
-    mutation: dict[str, Any] | None = None
-    try:
-        mutation = _operation_adapter(store, token, target_id, action)
-    except BaseException as error:
-        mutation_error = error
-    inspection = _operation_adapter(store, token, target_id, "Inspect")
-    if mutation_error is not None:
-        raise mutation_error
-    expected = "running" if action == "Start" else "stopped"
-    assert mutation is not None
-    if (
-        mutation["status"] != expected or inspection["status"] != expected
-        or (expected == "running" and (
-            not mutation["ready"] or mutation["blockers"] or not inspection["ready"] or inspection["blockers"]
-        ))
-    ):
-        fail("Lifecycle", f"{action} did not return and prove {expected} for {target_id}. Ownership remains faulted.", 5)
-    return inspection
-
-
-def _add_runtime_use(state: dict[str, Any], request: dict[str, Any], owner: str) -> dict[str, Any]:
-    runtime = state["runtime"]
-    use = {
-        "id": new_id(), "owner": owner, "roomId": request["roomId"], "targetId": runtime["targetId"],
-        "fingerprint": runtime["fingerprint"], "descriptorGeneration": runtime["descriptorGeneration"],
-        "runtimeGeneration": runtime["generation"], "purpose": text(request, "purpose"), "created": now(),
-    }
-    runtime["uses"].append(use)
-    if owner not in runtime["participants"]:
-        runtime["participants"].append(owner)
-    state["requests"] = [item for item in state["requests"] if item["id"] != request["id"]]
-    return use
-
-
-def activate_or_park(
-    store: RoomStore, request: dict[str, Any], owner: str, *, prepare: bool = False, park: bool = False,
-) -> Any:
-    lock = _operation_lock(store, store.action, owner)
-    token = None
-    try:
-        def begin(state: dict[str, Any]) -> dict[str, Any]:
-            _assert_boot(store, state)
-            get_session(state, owner)
-            assert_idle_operation(state)
-            runtime = state["runtime"]
-            next_request = target = turn = barrier = candidate_room = None
-            same = False
-            if runtime["turn"] is not None:
-                turn = get_owned_turn(state, request, owner)
-                if prepare:
-                    fail("Busy", "Release the existing prepared turn first.", 6)
-                barrier = get_turn_barrier(state, turn, frozen=True)
-                if not park:
-                    if turn["activated"]:
-                        fail("Conflict", "A prepared turn permits one completed activation; park and release it before queueing again.", 3)
-                    target = get_target(state, turn["targetId"])
-                    assert_target_version(target, turn)
-                    next_request = {"id": "", "owner": owner, "roomId": turn["roomId"], "purpose": "prepared candidate verification"}
-            elif "turnId" in request:
-                fail("Owner", "This prepared turn no longer exists.", 4)
-            elif not park:
-                request_id = text(request, "requestId")
-                matches = [item for item in state["requests"] if item["id"] == request_id]
-                if len(matches) != 1:
-                    fail("Invalid", "Unknown pending request.")
-                next_request = matches[0]
-                if next_request["owner"] != owner:
-                    fail("Owner", "Only the requester may activate this request.", 4)
-                if not state["requests"] or state["requests"][0]["id"] != request_id:
-                    fail("Queue", "Another request is ahead in FIFO order.", 3)
-                target = get_target(state, next_request["targetId"])
-                assert_target_version(target, next_request)
-                if prepare:
-                    if "barrierGeneration" not in next_request:
-                        fail("Barrier", "prepare requires an explicitly candidate-bound request.", 3)
-                    candidate_room = get_room(state, next_request["roomId"], owner)
-                    barrier = candidate_room.get("barrier")
-                    if barrier is None or barrier["frozen"] or barrier["dirty"] or barrier["owner"] != owner:
-                        fail("Barrier", "Prepare your own unchanged, unfrozen candidate.", 3)
-                    if barrier["generation"] != next_request["barrierGeneration"]:
-                        fail("Generation", "Candidate generation changed.", 3)
-                    if barrier["candidate"] != next_request["candidate"]:
-                        fail("Generation", "Queued candidate changed.", 3)
-                elif "barrierGeneration" in next_request:
-                    fail("Barrier", "Candidate requests must prepare before freeze/build/activation.", 3)
-                same = not prepare and runtime["status"] == "running" and runtime["targetId"] == target["id"]
-                if same and not runtime["owned"]:
-                    fail("Inventory", "Stopped proof revoked this runtime ownership; reconcile before reuse.", 5)
-                if same and (
-                    runtime["fingerprint"] != target["fingerprint"]
-                    or runtime["descriptorGeneration"] != target["generation"]
-                ):
-                    fail("Generation", "Active runtime does not match its descriptor.", 5)
-            if park:
-                if runtime["generation"] != required(request, "runtimeGeneration"):
-                    fail("Generation", "Generation changed.", 3)
-                _assert_park_participant(state, owner)
-            if not same and runtime["uses"]:
-                fail("Busy", "Runtime users must release their own uses before a mutation.", 6)
-            resources: list[dict[str, Any]] = []
-            if not same:
-                if runtime["targetId"]:
-                    resources += convert_resources(get_target(state, runtime["targetId"])["resources"], exclusive=True)
-                if target is not None:
-                    resources += convert_resources(target["resources"], exclusive=True)
-            except_ids = [item["id"] for item in state["claims"] if item["kind"] == "runtime"]
-            if prepare:
-                resources += barrier["resources"]
-                except_ids += get_claim_ids_for_cohort(state, candidate_room)
-            if turn is not None:
-                except_ids += [turn["claimId"], barrier["claimId"], *barrier["participantClaimIds"]]
-            assert_claims_available(state, resources, except_ids)
-            claims = []
-            if resources:
-                if not prepare:
-                    invalidate_readiness(state, resources)
-                claims.append(add_claim(state, owner, "", "operation", resources))
-            kind = "park" if park else "prepare" if prepare else "activate"
-            target_id = target["id"] if target is not None else ""
-            request_id = next_request["id"] if next_request is not None else ""
-            new_token = _new_operation(state, owner, kind, target_id, claims, request_id)
-            if barrier is not None:
-                new_barrier = candidate_room if prepare else get_room(state, turn["roomId"], owner)
-                state["operation"]["barrier"] = {"roomId": new_barrier["id"], "generation": barrier["generation"]}
-            return {
-                "token": new_token, "previous": runtime["targetId"], "targetId": target_id, "same": same,
-                "next": next_request, "barrier": barrier, "turn": turn,
-            }
-
-        start = _transaction(store, begin)
-        token = start["token"]
-        inventory = _inventory(store, token)
-        starting_target = start["targetId"] if not park and not prepare and not start["same"] else ""
-        _assert_inventory(inventory, start["previous"], for_cleanup=not start["same"], starting_target=starting_target)
-        if not start["same"]:
-            if start["previous"]:
-                old_result = next(item["result"] for item in inventory if item["id"] == start["previous"])
-                if old_result["status"] != "stopped":
-                    _mutation_and_inspect(store, token, start["previous"], "Stop")
-                _assert_inventory(_inventory(store, token), None, starting_target=starting_target)
-            if not park and not prepare:
-                _mutation_and_inspect(store, token, start["targetId"], "Start")
-                _assert_inventory(_inventory(store, token), start["targetId"])
-
-        def finish(state: dict[str, Any]) -> Any:
-            _assert_operation(state, token)
-            runtime = state["runtime"]
-            if not start["same"]:
-                state["claims"] = [claim for claim in state["claims"] if claim["kind"] != "runtime"]
-                runtime["generation"] += 1
-                runtime["owner"] = owner
-                runtime["participants"] = []
-                runtime["owned"] = False
-                if park or prepare:
-                    runtime.update(status="stopped", targetId=None, fingerprint=None, descriptorGeneration=0)
-                else:
-                    current_target = get_target(state, start["targetId"])
-                    runtime.update(
-                        status="running", targetId=current_target["id"], fingerprint=current_target["fingerprint"],
-                        descriptorGeneration=current_target["generation"], owned=True,
-                    )
-                    state["operation"]["ownedTargets"] = [current_target["id"]]
-                    add_claim(state, owner, "", "runtime", current_target["resources"])
-            use = None
-            if prepare:
-                current_target = get_target(state, start["targetId"])
-                reserved = list(start["barrier"]["resources"]) + convert_resources(current_target["resources"], exclusive=True)
-                claim = add_claim(state, owner, start["next"]["roomId"], "turn", reserved)
-                runtime["turn"] = {
-                    "id": new_id(), "generation": 1, "owner": owner, "roomId": start["next"]["roomId"],
-                    "barrierGeneration": start["barrier"]["generation"], "candidate": start["barrier"]["candidate"],
-                    "targetId": current_target["id"], "fingerprint": current_target["fingerprint"],
-                    "descriptorGeneration": current_target["generation"], "resources": reserved,
-                    "claimId": claim["id"], "activated": False,
-                }
-                state["requests"] = [item for item in state["requests"] if item["id"] != start["next"]["id"]]
-            elif not park:
-                use = _add_runtime_use(state, start["next"], owner)
-                if runtime["turn"] is not None:
-                    runtime["turn"]["activated"] = True
-            _complete(state, token)
-            return {"runtime": runtime, "use": use, "turn": runtime["turn"]}
-
-        return _transaction(store, finish)
-    except BaseException as error:
-        if token is not None:
-            try:
-                _fault(store, token, error)
-            except BaseException:
-                pass
-        raise
-    finally:
-        lock.close()
-
-
-def _pending_descriptor_stopped(store: RoomStore, token: dict[str, Any]) -> dict[str, Any] | None:
-    def select(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        _assert_operation(state, token)
-        descriptor = state["operation"].get("pendingDescriptor")
-        if descriptor is None:
-            return None
-        return descriptor, get_adapter(state, descriptor["adapter"])
-
-    selected = _transaction(store, select, read_only=True)
-    if selected is None:
-        return None
-    descriptor, adapter = selected
-    inspection = _invoke_pinned_adapter(adapter, "Inspect", descriptor)
-
-    def persist(state: dict[str, Any]) -> None:
-        _assert_operation(state, token)
-        state["operation"]["pendingDescriptor"]["state"] = inspection["state"]
-        state["operation"]["results"].append({
-            "targetId": descriptor["id"], "action": "InspectReplacement", "result": inspection,
-        })
-
-    _transaction(store, persist)
-    if inspection["status"] != "stopped":
-        fail("Inventory", "Replacement descriptor must independently prove stopped; its unresolved inventory remains part of recovery.", 5)
-    return inspection
-
-
-def _scope_expansion(
-    old: dict[str, Any], replacement: dict[str, Any],
-    old_scopes: list[tuple[str, str, str]], new_scopes: list[tuple[str, str, str]],
-) -> list[tuple[str, str, str]]:
-    if replacement["id"] != old["id"]:
-        fail("Descriptor", "Scope expansion requires the exact same target ID.", 3)
-    retained = set(old_scopes)
-    if not retained <= set(new_scopes):
-        fail("Descriptor", "Scope expansion must preserve every existing identity and mode; omissions, rebinds and mode changes are rejected.", 3)
-    added = sorted(set(new_scopes) - retained)
-    known = {(kind, identity) for kind, identity, _ in retained}
-    if not added or any((kind, identity) in known for kind, identity, _ in added):
-        fail("Descriptor", "Scope expansion must add only new identities; an empty addition or a changed mode is not an expansion.", 3)
-    return added
-
-
-def supersede_target(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
-    expanding = "confirm" in request
-    if expanding and request["confirm"] != "EXPAND_STOPPED":
-        fail("Invalid", "Scope expansion requires confirm: EXPAND_STOPPED; any other confirmation is rejected.")
-    lock = _operation_lock(store, "supersede-target", owner)
-    token = None
-    try:
-        def begin(state: dict[str, Any]) -> dict[str, Any]:
-            _assert_boot(store, state)
-            get_session(state, owner)
-            assert_idle_operation(state)
-            runtime = state["runtime"]
-            if runtime["targetId"] or runtime["uses"]:
-                fail("Busy", "Park all runtime use before descriptor supersession.", 6)
-            old = get_target(state, text(request, "targetId"))
-            assert_target_version(old, request)
-            turn = None
-            except_ids: list[str] = []
-            if runtime["turn"] is not None and expanding:
-                fail("Conflict", "Scope expansion cannot proceed while a prepared turn exists; use exact supersession for its unactivated candidate.", 3)
-            if runtime["turn"] is not None:
-                turn = get_owned_turn(state, request, owner)
-                barrier = get_turn_barrier(state, turn, frozen=True)
-                if turn["targetId"] != old["id"] or turn["activated"]:
-                    fail("Conflict", "Only the unactivated prepared candidate descriptor may be refreshed.", 3)
-                except_ids = [turn["claimId"], barrier["claimId"], *barrier["participantClaimIds"]]
-            elif "turnId" in request:
-                fail("Owner", "This prepared turn no longer exists.", 4)
-            elif state["requests"]:
-                fail("Queue", "Queued runtime work takes precedence over unreserved descriptor supersession.", 3)
-            if any(item["targetId"] == old["id"] for item in state["requests"]):
-                fail("Busy", "Outstanding requests still reference this descriptor generation.", 6)
-            replacement = new_descriptor(state, required(request, "target"), owner)
-            if any(item["id"].casefold() == replacement["id"].casefold() and item["id"] != old["id"] for item in state["targets"]):
-                fail("Descriptor", "Replacement target ID is already registered.", 3)
-            old_scopes = sorted({(x["kind"], x["identity"], x["mode"]) for x in old["resources"]})
-            new_scopes = sorted({(x["kind"], x["identity"], x["mode"]) for x in replacement["resources"]})
-            added: list[tuple[str, str, str]] = []
-            if expanding:
-                added = _scope_expansion(old, replacement, old_scopes, new_scopes)
-            elif old_scopes != new_scopes:
-                fail("Descriptor", "Supersession must preserve every physical resource identity and mode; no coverage may be omitted or rebound.", 3)
-            source = [*old["resources"], *replacement["resources"]] if expanding else old["resources"]
-            resources = convert_resources(source, exclusive=True)
-            assert_claims_available(state, resources, except_ids)
-            if expanding:
-                invalidate_readiness(state, resources)
-            claim = add_claim(state, owner, "", "operation", resources)
-            new_token = _new_operation(state, owner, "supersede-target", old["id"], [claim])
-            state["operation"]["pendingDescriptor"] = replacement
-            if turn is not None:
-                state["operation"]["barrier"] = {"roomId": turn["roomId"], "generation": turn["barrierGeneration"]}
-            return {"token": new_token, "old": old, "replacement": replacement, "added": added}
-
-        start = _transaction(store, begin)
-        token = start["token"]
-        _assert_inventory(_inventory(store, token), None)
-        inspection = _pending_descriptor_stopped(store, token)
-
-        def finish(state: dict[str, Any]) -> Any:
-            _assert_operation(state, token)
-            old = get_target(state, start["old"]["id"])
-            if old["generation"] != start["old"]["generation"]:
-                fail("Generation", "Target generation changed.", 3)
-            replacement = start["replacement"]
-            assert inspection is not None
-            replacement["state"] = inspection["state"]
-            replacement["lastInspection"] = {
-                "action": "Inspect", "status": inspection["status"], "ready": inspection["ready"],
-                "blockers": inspection["blockers"], "at": now(),
-            }
-            record = {
-                "kind": "descriptor-supersession", "owner": owner, "at": now(), "retired": old,
-                "replacementId": replacement["id"], "replacementGeneration": replacement["generation"],
-            }
-            if start["added"]:
-                record["kind"] = "descriptor-expansion"
-                record["addedResources"] = [
-                    {"kind": kind, "identity": identity, "mode": mode} for kind, identity, mode in start["added"]
-                ]
-            state["history"].append(record)
-            state["targetGeneration"] = replacement["generation"]
-            state["targets"] = [item for item in state["targets"] if item["id"] != old["id"]] + [replacement]
-            turn = state["runtime"]["turn"]
-            if turn is not None:
-                turn.update(
-                    targetId=replacement["id"], fingerprint=replacement["fingerprint"],
-                    descriptorGeneration=replacement["generation"], generation=turn["generation"] + 1,
-                )
-            _complete(state, token)
-            return {"target": replacement, "turn": turn}
-
-        return _transaction(store, finish)
-    except BaseException as error:
-        if token is not None:
-            try:
-                _fault(store, token, error)
-            except BaseException:
-                pass
-        raise
-    finally:
-        lock.close()
-
-
-def rebind_adapter(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
-    if (type(request.get("protocolVersion")) is not int or request["protocolVersion"] != 1
-            or request.get("confirm") != "REBIND_STOPPED"):
-        fail("Invalid", "Rebind requires protocolVersion 1 and confirmation REBIND_STOPPED.")
-    if ("oldAdapter" in request) == ("oldAdapters" in request):
-        fail("Invalid", "Rebind requires exactly one of oldAdapter or oldAdapters.")
-    raw_old = [required(request, "oldAdapter")] if "oldAdapter" in request else required(request, "oldAdapters")
-    if not isinstance(raw_old, list) or not raw_old:
-        fail("Invalid", "Rebind oldAdapters must be a nonempty array.")
-    old_pins = [require_map(item, "Old adapter") for item in raw_old]
-    old_keys = [text(pin, "name").casefold() for pin in old_pins]
-    if len(set(old_keys)) != len(old_keys):
-        fail("Conflict", "Rebind old adapter registrations must be distinct.", 3)
-    new_pin = require_map(required(request, "newAdapter"), "newAdapter")
-    new_name = text(new_pin, "name")
-    if new_name.casefold() in old_keys:
-        fail("Conflict", "A rebind requires a distinct registered adapter name.", 3)
-    entries = required(request, "targets")
-    if not isinstance(entries, list) or not entries:
-        fail("Invalid", "Rebind targets must be a nonempty array.")
-
-    def select(state: dict[str, Any]) -> tuple:
-        _assert_boot(store, state)
-        get_session(state, owner)
-        assert_idle_operation(state)
-        runtime = state["runtime"]
-        if runtime["status"] != "stopped" or runtime["targetId"] or runtime["uses"] or runtime["turn"] is not None:
-            fail("Busy", "Park the machine and release all uses and prepared turns before rebinding an adapter.", 6)
-
-        # Compare the old registrations without touching an unusable or missing pinned file.
-        registrations = {}
-        for old_pin, key in zip(old_pins, old_keys):
-            registration = next((pin for pin in state["adapters"] if pin["name"].casefold() == key), None)
-            if registration is None or registration["sha256"] != text(old_pin, "sha256").upper():
-                fail("Conflict", "The exact old adapter registration does not match.", 3)
-            registrations[key] = registration
-        new_adapter = get_adapter(state, new_name)
-        if new_adapter["name"] != new_name or new_adapter["sha256"] != text(new_pin, "sha256").upper():
-            fail("Conflict", "The exact replacement adapter registration does not match.", 3)
-
-        originals = {item["id"]: item for item in state["targets"] if item["adapter"].casefold() in registrations}
-        for key in registrations:
-            if not any(item["adapter"].casefold() == key for item in originals.values()):
-                fail("Conflict", "Every selected old adapter pin must own at least one target.", 3)
-        changes = {}
-        for item in entries:
-            entry = require_map(item, "Rebind target")
-            ident = text(entry, "targetId")
-            if ident not in originals or ident in changes:
-                fail("Conflict", "Rebind targets must name each exact old-pin target once.", 3)
-            original = originals[ident]
-            assert_target_version(original, entry)
-            replacement = new_descriptor(state, required(entry, "target"), owner)
-            if (replacement["id"] != ident or replacement["adapter"] != new_name
-                    or replacement["resources"] != original["resources"]):
-                fail("Conflict", "Rebind must preserve the target ID and every physical resource identity and mode.", 3)
-            changes[ident] = replacement
-        if changes.keys() != originals.keys():
-            fail("Conflict", "Rebind must cover every target using a selected old adapter pin.", 3)
-        if any(item["targetId"] in originals for item in state["requests"]):
-            fail("Busy", "Cancel outstanding requests for the old descriptor generations first.", 6)
-        assert_claims_available(state, [
-            resource for original in originals.values()
-            for resource in convert_resources(original["resources"], exclusive=True)
-        ])
-        return state["revision"], registrations, new_adapter, changes, [
-            (target, new_adapter if target["id"] in changes else get_adapter(state, target["adapter"]))
-            for target in state["targets"]
-        ]
-
-    lock = _operation_lock(store, store.action, owner)
-    try:
-        revision, registrations, new_adapter, changes, inventory = _transaction(store, select, read_only=True)
-        inspections = {}
-        for target, adapter in inventory:
-            ident = target["id"]
-            if ident in changes:
-                result = _invoke_pinned_adapter(adapter, "InspectRebind", changes[ident], original=target)
-                inspections[ident] = result
+            if form == "json-array":
+                rows = json.loads(output)
+            elif form == "json-lines":
+                rows = [json.loads(line) for line in output.splitlines() if line.strip()]
             else:
-                result = _invoke_pinned_adapter(adapter, "Inspect", target)
-            if result["status"] != "stopped" or result["blockers"]:
-                fail("Lifecycle", f"Rebind requires a stopped, unblocked inspection for {ident}.", 5)
-
-        def finish(state: dict[str, Any]) -> Any:
-            if state["revision"] != revision:
-                fail("Conflict", "Coordinator state changed during read-only rebind inspection; retry with a fresh snapshot.", 3)
-            _assert_boot(store, state)
-            get_session(state, owner)
-            for name in {adapter["name"] for _, adapter in inventory}:
-                get_adapter(state, name)
-            for index, old in enumerate(state["targets"]):
-                ident = old["id"]
-                if ident not in changes:
-                    continue
-                replacement = changes[ident]
-                state["targetGeneration"] += 1
-                replacement["generation"] = state["targetGeneration"]
-                replacement["state"] = inspections[ident]["state"]
-                replacement["lastInspection"] = {
-                    "action": "InspectRebind", "status": "stopped", "ready": False, "blockers": [], "at": now(),
-                }
-                state["history"].append({
-                    "kind": "adapter-rebind", "owner": owner, "at": now(), "oldTarget": old,
-                    "oldAdapter": registrations[old["adapter"].casefold()], "newAdapter": new_adapter,
-                    "replacementId": ident, "replacementGeneration": replacement["generation"],
-                })
-                state["targets"][index] = replacement
-            add_event(state, "rebind-adapter", owner)
-            return {"targets": list(changes.values())}
-
-        return _transaction(store, finish)
-    finally:
-        lock.close()
+                raise ledger_proc.ListingError(f"Unknown listing format {form!r}.")
+            if not isinstance(rows, list):
+                raise ledger_proc.ListingError("The listing did not produce a JSON array.")
+            mapping = listing.get("parts") or {}
+    except json.JSONDecodeError as error:
+        raise ledger_proc.ListingError(f"Listing output is not valid JSON: {error}") from error
+    if set(mapping) != set(names):
+        raise ledger_proc.ListingError("listing.parts must map every part of the type.")
+    running_field = listing.get("running")
+    seen: dict[str, bool] = {}
+    for row in rows:
+        if not isinstance(row, dict) or any(row.get(field) is None for field in mapping.values()):
+            continue
+        try:
+            key = ledger_keys.render(type_def, {part: str(row[field]) for part, field in mapping.items()})
+        except ledger_keys.KeyFormatError:
+            continue
+        running = True if not running_field else _truthy(row.get(running_field))
+        seen[key] = seen.get(key, False) or running
+    return [{"key": key, "running": running} for key, running in seen.items()]
 
 
-def _run_script(path: pathlib.Path, parameters: dict[str, Any]) -> list[str]:
-    if path.suffix.casefold() != ".py":
-        fail("Invalid", "run requires a Python .py script.", 2)
+def run_type_listing(ledger: Ledger, type_def: dict[str, Any]) -> dict[str, Any]:
+    """Run one type's listing outside the state lock; failures become a recorded, non-fatal result."""
+    listing = type_def["listing"]
+    at = ledger.clock()
+    timeout = listing.get("timeoutSeconds", 20)
+    timeout = float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else 20.0
+    timeout = min(max(timeout, 1.0), 60.0)
     try:
-        result = subprocess.run(
-            [sys.executable, str(path)],
-            input=json.dumps(parameters, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
-            capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
-        )
-    except (OSError, UnicodeError, ValueError) as error:
-        fail("Command", f"Cannot invoke run script: {error}", 7)
-    if result.returncode != 0:
-        fail("Command", f"Run script returned exit code {result.returncode}.", 7)
-    return result.stdout.splitlines()
+        output = ledger.listing_runner(list(listing["command"]), timeout)
+        return {"at": iso(at), "ok": True, "error": None, "seen": parse_listing(type_def, output)}
+    except ledger_proc.ListingError as error:
+        return {"at": iso(at), "ok": False, "error": str(error)[:500], "seen": []}
 
 
-def run_room_script(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
-    path = pathlib.Path(text(request, "scriptPath"))
-    from resource_room import _canonical_path
+REMOVED_LIMIT = 200
 
-    path = _canonical_path(str(path), must_exist=True, file=True)
+
+def _stamp(state: dict[str, Any]) -> int:
+    """The revision this transaction will commit."""
+    return state["revision"] + 1
+
+
+def _remove_instance(state: dict[str, Any], instance: dict[str, Any]) -> None:
+    state["instances"].remove(instance)
+    removed = state.setdefault("removed", {})
+    removed.pop(instance["key"], None)
+    removed[instance["key"]] = _stamp(state)
+    for key in list(removed)[:-REMOVED_LIMIT]:
+        del removed[key]
+
+
+def merge_listing(ledger: Ledger, state: dict[str, Any], name: str, record: dict[str, Any], *,
+                  since: int, clear_now: tuple[str, ...] = ()) -> None:
+    """Record a listing and reconcile instances against it.
+
+    A failed listing is only recorded. A successful one flags unlisted-but-running
+    instances as unmanaged and clears a recorded instance only after two listings
+    at least one TTL apart both missed it. A key started or stopped after revision
+    ``since``, when the listing began, is left alone: the listing is older.
+    """
+    state["listings"][name] = record
+    if not record["ok"]:
+        return
+    ttl = ledger.registry["listingTtlSeconds"]
+    at = record["at"]
+    now = epoch_of(at)
+    running = {item["key"] for item in record["seen"] if item["running"]}
+    live = {item["id"] for item in state["sessions"] if not item["left"]}
+    changed = {key for key, revision in state.get("removed", {}).items() if revision > since}
+    changed.update(item["key"] for item in state["instances"] if item.get("since", 0) > since)
+    for instance in list(state["instances"]):
+        if instance["type"] != name or instance["key"] in changed:
+            continue
+        if instance["key"] in running:
+            instance["absentSince"] = None
+            continue
+        claimed = any(claim["owner"] in live for claim in ledger.claims_covering_key(state, instance["key"]))
+        if instance["key"] in clear_now:
+            clear = not claimed and (instance["source"] != "managed" or now - epoch_of(instance["startedAt"]) >= ttl)
+        elif instance["absentSince"] is None:
+            instance["absentSince"] = at
+            clear = False
+        else:
+            clear = (now - epoch_of(instance["absentSince"]) >= ttl and now - epoch_of(instance["startedAt"]) >= ttl
+                     and not claimed)
+        if clear:
+            _remove_instance(state, instance)
+            add_history(state, at, "instance-cleared", key=instance["key"])
+    known = {item["key"] for item in state["instances"]} | changed
+    pool = ledger.registry["types"][name].get("pool")
+    for key in sorted(running - known):
+        state["instances"].append({"key": key, "type": name, "pool": pool, "state": "running", "source": "unmanaged",
+                                   "startedBy": None, "startedAt": at, "absentSince": None, "since": _stamp(state)})
+        add_history(state, at, "instance-found", key=key)
+
+
+def detect(ledger: Ledger, owner: str) -> Any:
+    ttl = ledger.registry["listingTtlSeconds"]
+    with ledger.txn("inspect", owner, write=False) as state:
+        revision = state["revision"]
+        cached = dict(state["listings"])
+    results = {}
+    for name, type_def in ledger.registry["types"].items():
+        if not type_def.get("listing"):
+            continue
+        previous = cached.get(name)
+        if previous and previous["ok"] and ledger.clock() - epoch_of(previous["at"]) < ttl:
+            continue
+        results[name] = run_type_listing(ledger, type_def)
+    with ledger.txn("detect", owner) as state:
+        for name, record in results.items():
+            merge_listing(ledger, state, name, record, since=revision)
+        return {**ledger.view(state), "detected": sorted(results)}
+
+
+# ---------------------------------------------------------------------- instances and pools
+
+def _instance_type(ledger: Ledger, identity: Any) -> tuple[str, dict[str, Any]]:
+    key = key_identity(identity, ledger.registry["types"])
+    kind, parts = ledger_keys.parse(key)
+    type_def = ledger.registry["types"].get(kind)
+    if type_def is None:
+        fail("Invalid", f"Unknown resource type {kind!r}; types come from the host registry.")
+    if len(parts) != len(type_def["parts"]):
+        fail("Invalid", f"An instance of {kind} needs all {len(type_def['parts'])} parts, not a coarser key.")
+    return key, type_def
+
+
+def _owns_exclusive(ledger: Ledger, state: dict[str, Any], owner: str, key: str) -> bool:
+    probe = {"kind": "key", "identity": key, "mode": "exclusive"}
+    return any(claim["owner"] == owner and claim["state"] == "held" and claim["suspendedBy"] is None
+               and ledger.covers(claim["resources"], probe) for claim in state["claims"])
+
+
+def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    room_id = text(request, "roomId")
+    key, type_def = _instance_type(ledger, text(request, "instance"))
+    pool_name = type_def.get("pool")
+
+    def attempt(state: dict[str, Any], queued: dict[str, Any] | None) -> Any:
+        get_room(state, room_id, owner)
+        if not _owns_exclusive(ledger, state, owner, key):
+            fail("Owner", f"start needs your own exclusive held claim covering {key}.")
+        at = ledger._now()
+        existing = next((item for item in state["instances"] if item["key"] == key), None)
+        if existing is not None:
+            existing.update(absentSince=None, since=_stamp(state))
+            converted = existing["source"] == "unmanaged"
+            if converted:
+                existing.update(source="managed", startedBy=owner)
+            return {"instance": existing, "converted": converted}
+        if pool_name:
+            info = ledger.pool_info(state, pool_name)
+            if info["free"] < 1:
+                idle = [item["key"] for item in state["instances"]
+                        if item["pool"] == pool_name and not ledger.claims_covering_key(state, item["key"])]
+                if idle:
+                    fail("Capacity", f"Pool {pool_name} is full and {', '.join(idle)} runs without a claim; stop one "
+                         "of them or raise the pool size.", data={"idle": idle, "pool": info})
+                # Nobody is left to release a dead session's claim, so waiting on it cannot succeed.
+                orphans = [claim for item in state["instances"] if item["pool"] == pool_name
+                           for claim in ledger.claims_covering_key(state, item["key"])
+                           if ledger.abandoned(state, claim) and not claim["busy"]]
+                if orphans:
+                    fail("Orphaned", f"Pool {pool_name} is full and abandoned claim {orphans[0]['id']} holds one of "
+                         "its instances; adopt it, stop the instance and record it with stopped.",
+                         data={"claimId": orphans[0]["id"], "busy": False, "pool": info})
+                return Blocked("Busy", f"Pool {pool_name} is full ({info['used']}/{info['size']}).")
+            if any(item["pool"] and item["pool"]["name"] == pool_name
+                   for item in ledger.earlier_requests(state, owner, queued)):
+                return Blocked("Busy", f"An earlier request is queued for pool {pool_name}.")
+        instance = {"key": key, "type": type_def["type"], "pool": pool_name, "state": "running",
+                    "source": "managed", "startedBy": owner, "startedAt": at, "absentSince": None,
+                    "since": _stamp(state)}
+        state["instances"].append(instance)
+        add_history(state, at, "instance-started", key=key, by=owner)
+        return {"instance": instance, "converted": False}
+
+    template = {"roomId": room_id, "resources": [], "pool": {"name": pool_name, "instance": key}}
+    return ledger.acquire("start", owner, request.get("wait"), attempt, template)
+
+
+def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    key = key_identity(text(request, "instance"), ledger.registry["types"])
+    with ledger.txn("stopped", owner) as state:
+        ledger.session(state, owner)
+        covering = ledger.claims_covering_key(state, key)
+        if any(claim["owner"] != owner for claim in covering) or not _owns_exclusive(ledger, state, owner, key):
+            fail("Owner", f"stopped needs your exclusive, unsuspended claim on {key} and no other session's claim "
+                 "covering it.")
+        at = ledger._now()
+        recorded = next((item for item in state["instances"] if item["key"] == key), None)
+        if recorded is not None:
+            _remove_instance(state, recorded)
+            add_history(state, at, "instance-stopped", key=key, by=owner)
+        add_event(state, "stopped", owner, key, at)
+        return {"instance": key, "wasRecorded": recorded is not None}
+
+
+def note(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    key = key_identity(text(request, "key"), ledger.registry["types"])
+    body = text(request, "text")
+    with ledger.txn("note", owner) as state:
+        ledger.session(state, owner)
+        entries = state["notes"].setdefault(key, [])
+        entries.append({"by": owner, "at": ledger._now(), "text": body})
+        del entries[:-NOTE_LIMIT]
+        return {"key": key, "notes": entries}
+
+
+def set_policy(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    name = text(request, "pool")
+    size = required(request, "size")
+    reason = text(request, "reason")
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        fail("Invalid", "size must be an integer of at least 1.")
+    registered = ledger.registry["pools"].get(name)
+    if registered is None:
+        fail("Invalid", f"Unknown pool: {name}")
+    if registered["locked"]:
+        fail("Locked", f"Pool {name} is locked in the host registry; agents cannot change it.")
+    if registered["max"] is not None and size > registered["max"]:
+        fail("Locked", f"Pool {name} is capped at {registered['max']} by the host registry.")
+    with ledger.txn("set-policy", owner) as state:
+        session = ledger.session(state, owner)
+        before = ledger.pool_info(state, name)["size"]
+        at = ledger._now()
+        previous = state["pools"].get(name)
+        state["pools"][name] = {"size": size, "by": owner, "reason": reason,
+                                "generation": (previous["generation"] + 1) if previous else 1, "at": at}
+        state["messages"].append({
+            "id": ledger_new_id(), "roomId": None, "owner": owner, "created": at,
+            "text": f"Pool {name} resized from {before} to {size} by session {session['purpose']!r}: {reason}",
+            "data": {"pool": name, "from": before, "to": size, "reason": reason}})
+        add_event(state, "set-policy", owner, name, at)
+        return ledger.pool_info(state, name)
+
+
+def ledger_new_id() -> str:
+    import uuid
+
+    return str(uuid.uuid4())
+
+
+def adopt(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    room_id = text(request, "roomId")
+    if "claimId" in request:
+        return _adopt_claim(ledger, room_id, text(request, "claimId"), owner)
+    if "instance" in request:
+        return _adopt_instance(ledger, request, room_id, owner)
+    fail("Invalid", "adopt needs a claimId or an instance.")
+
+
+def _adopt_claim(ledger: Ledger, room_id: str, claim_id: str, owner: str) -> Any:
+    with ledger.txn("adopt", owner) as state:
+        ledger.session(state, owner)
+        room = get_room(state, room_id, owner)
+        claim = next((item for item in state["claims"] if item["id"] == claim_id), None)
+        if claim is None:
+            fail("Invalid", "Unknown claim.")
+        holder = next((item for item in state["sessions"] if item["id"] == claim["owner"]), None)
+        if claim["state"] not in ("orphaned", "attention") or (holder is not None and not holder["left"]):
+            fail("Conflict", "Only a claim whose owner is gone can be adopted; this one has a live holder.")
+        dead = claim["owner"]
+        taken = _with_overlapping(ledger, state, claim)
+        # A claim left behind can still be running processes without being one that is adopted, such as a shared run.
+        running = [item for item in state["claims"]
+                   if item["owner"] == dead and (item["busy"] or ledger._runner_alive(item))]
+        if any(item is busy or ledger.conflicts(item["resources"], busy["resources"])
+               for item in taken for busy in running):
+            fail("Busy", "Processes of the dead client still run; wait for them to finish before adopting.")
+        _assert_no_live_holder(ledger, state, taken, (owner, dead))
+        was = {"owner": dead, "state": claim["state"]}
+        at = ledger._now()
+        for item in taken:
+            before = item["state"]
+            # A repair that was still owed stays owed, with the note that says what it is.
+            if before == "attention":
+                item["owner"] = owner
+            elif item.pop("needsRepair", False):
+                item.update(owner=owner, roomId=room["id"], state="attention", busy=False, pool=None)
+            else:
+                item.update(owner=owner, roomId=room["id"], state="held", busy=False, runner=None, pool=None,
+                            note=f"adopted from {dead} ({before})")
+            add_history(state, at, "claim-adopted", claimId=item["id"], by=owner,
+                        **{"from": {"owner": dead, "state": before}})
+        ids = [item["id"] for item in taken]
+        for item in state["rooms"]:
+            if item["barrier"] is not None and item["barrier"]["claimId"] in ids:
+                item["barrier"]["owner"] = owner
+                item["owner"] = owner
+                if owner not in item["members"]:
+                    item["members"].append(owner)  # thaw is a member's action
+        add_event(state, "adopt", owner, claim_id, at)
+        return {"claimId": claim_id, "adopted": was, "also": ids[1:]}
+
+
+def _with_overlapping(ledger: Ledger, state: dict[str, Any], claim: dict[str, Any]) -> list[dict[str, Any]]:
+    """``claim`` and every abandoned claim of the same session that overlaps it, directly or through another.
+
+    Adopting them one at a time would let two sessions each take an exclusive claim on one resource.
+    """
+    taken = [claim]
+    rest = [item for item in state["claims"] if item is not claim and item["owner"] == claim["owner"]
+            and item["state"] in ("orphaned", "attention")]
+    for found in taken:
+        overlapping = [item for item in rest if ledger.conflicts(found["resources"], item["resources"])]
+        taken.extend(overlapping)
+        rest = [item for item in rest if item not in overlapping]
+    return taken
+
+
+def _assert_no_live_holder(ledger: Ledger, state: dict[str, Any], taken: list[dict[str, Any]],
+                           parties: tuple[str, str]) -> None:
+    ids = {item["id"] for item in taken}
+    gone = {item["id"] for item in state["sessions"] if item["left"]}
+    for other in state["claims"]:
+        if other["owner"] in parties or other["state"] not in ("held", "attention"):
+            continue
+        if other["state"] == "attention" and other["owner"] in gone:
+            continue
+        if other["suspendedBy"] is not None and other["suspendedBy"]["freezeClaimId"] in ids:
+            continue
+        if any(ledger.conflicts(item["resources"], other["resources"]) for item in taken):
+            fail("Conflict", f"Claim {other['id']} of session {other['owner']} overlaps what you would adopt; "
+                 "wait until it is released.")
+
+
+def _adopt_instance(ledger: Ledger, request: dict[str, Any], room_id: str, owner: str) -> Any:
+    key, type_def = _instance_type(ledger, text(request, "instance"))
+    unmanaged = request.get("unmanaged")
+    if unmanaged is not None and not isinstance(unmanaged, bool):
+        fail("Invalid", "unmanaged must be a boolean.")
+    with ledger.txn("adopt", owner, write=False) as state:
+        since = state["revision"]
+    record = run_type_listing(ledger, type_def) if type_def.get("listing") else None
+    with ledger.txn("adopt", owner) as state:
+        ledger.session(state, owner)
+        get_room(state, room_id, owner)
+        existed = any(item["key"] == key for item in state["instances"])
+        live = {item["id"] for item in state["sessions"] if not item["left"]}
+        if any(claim["owner"] in live for claim in ledger.claims_covering_key(state, key)):
+            fail("Conflict", f"A live session holds a claim covering {key}.")
+        if record is not None:
+            merge_listing(ledger, state, type_def["type"], record, since=since, clear_now=(key,))
+        instance = next((item for item in state["instances"] if item["key"] == key), None)
+        if instance is None:
+            if not existed:
+                fail("Invalid", f"{key} is not a recorded instance.")
+            # The refreshed listing no longer shows it, so the stale record is gone and nothing needs adopting.
+            add_event(state, "adopt", owner, key, ledger._now())
+            return {"instance": key, "cleared": True}
+        if instance["source"] == "unmanaged" and unmanaged is not True:
+            fail("Invalid", f"{key} was not started through the ledger; pass unmanaged: true to take it over.")
+        resources = [{"kind": "key", "identity": key, "mode": "exclusive"}]
+        blockers = ledger.blockers(state, resources, owner=owner)
+        if blockers:
+            ledger.raise_blockers(state, blockers, "Adopting the instance")
+        ledger.invalidate_readiness(state, resources)
+        claim = ledger.new_claim(state, owner, room_id, "claim", resources, f"adopted {key}")
+        instance.update(source="managed", startedBy=owner, since=_stamp(state))
+        add_event(state, "adopt", owner, key, ledger._now())
+        return {"claimId": claim["id"], "instance": instance, "cleared": False}
+
+
+# ---------------------------------------------------------------------- run
+
+def _tail(value: str) -> str:
+    return value[-TAIL_CHARS:]
+
+
+def _parse_outcome(stdout: str, returncode: int | None, timed_out: bool, timeout: int) -> tuple[str, str]:
+    if timed_out:
+        return "partial", f"The script timed out after {timeout}s and was killed."
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(OUTCOME_PREFIX):
+            try:
+                body = json.loads(line[len(OUTCOME_PREFIX):])
+                if isinstance(body, dict) and body.get("outcome") in ("no-effect", "applied", "partial"):
+                    return body["outcome"], str(body.get("note") or "")
+            except json.JSONDecodeError:
+                pass
+            return "partial", "The script printed an unreadable outcome line."
+    if returncode == 0:
+        return "applied", "Exit code 0 without an outcome line."
+    return "partial", f"The script exited with code {returncode} without an outcome line."
+
+
+def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    room_id = text(request, "roomId")
+    script = _canonical_path(text(request, "scriptPath"), must_exist=True, file=True)
+    if script.suffix.casefold() != ".py":
+        fail("Invalid", "run requires a Python .py script.")
     sha = text(request, "sha256").upper()
-    try:
-        actual = hashlib.sha256(path.read_bytes()).hexdigest().upper()
-    except OSError as error:
-        fail("Invalid", f"Cannot read run script: {error}")
-    if actual != sha:
-        fail("Invalid", "Run script SHA256 mismatch.")
-    parameters = required(request, "parameters")
+    parameters = request.get("parameters", {})
     if not isinstance(parameters, dict):
         fail("Invalid", "parameters must be an object.")
-    resources = convert_resources(required(request, "resources"))
-    effects = text(request, "effects")
-    if effects not in ("offline", "runtime"):
-        fail("Invalid", "effects must be offline or runtime; declare all physical effects as resources.")
-    lock = _operation_lock(store, "run", owner)
-    token = None
+    resources = convert_resources(request.get("resources", []), allow_empty=True, types=ledger.registry["types"])
+    pool = request.get("pool")
+    if pool is not None and not isinstance(pool, str):
+        fail("Invalid", "pool must be a pool name.")
+    timeout = request.get("timeoutSeconds", 3600)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        fail("Invalid", "timeoutSeconds must be an integer from 1 to 86400.")
+    if pool is not None and ledger.registry["pools"].get(pool, {}).get("kind") != "slot":
+        fail("Invalid", f"{pool!r} is not a slot pool.")
     try:
-        def begin(state: dict[str, Any]) -> dict[str, Any]:
-            _assert_boot(store, state)
-            get_session(state, owner)
-            room = get_room(state, text(request, "roomId"), owner)
-            assert_idle_operation(state)
-            if any(item["owner"] == owner for item in state["requests"]):
-                fail("Conflict", "Cancel or complete queued requests before running with claims.", 3)
-            except_ids: list[str] = []
-            barrier = None
-            if "barrierGeneration" in request:
-                barrier = room.get("barrier")
-                if barrier is None or not barrier["frozen"] or barrier["owner"] != owner:
-                    fail("Owner", "run requires your own frozen barrier.", 4)
-                if barrier["generation"] != request["barrierGeneration"]:
-                    fail("Generation", "Generation changed.", 3)
-                if text(request, "candidate") != barrier["candidate"]:
-                    fail("Generation", "Frozen candidate mismatch.", 3)
-                except_ids += [barrier["claimId"], *barrier["participantClaimIds"]]
-            turn = state["runtime"]["turn"]
-            if turn is not None:
-                turn = get_owned_turn(state, request, owner)
-                get_turn_barrier(state, turn, frozen=True)
-                if barrier is None or room["id"] != turn["roomId"] or not _resources_contained(resources, turn["resources"]):
-                    fail("Barrier", "Prepared-turn operations must declare the exact frozen candidate and remain inside its reserved resources.", 3)
-                except_ids.append(turn["claimId"])
-            elif "turnId" in request:
-                fail("Owner", "This prepared turn no longer exists.", 4)
-            target_id = ""
-            if effects == "runtime":
-                target = get_target(state, text(request, "targetId"))
-                assert_target_version(target, request)
-                if state["runtime"]["generation"] != required(request, "runtimeGeneration"):
-                    fail("Generation", "Generation changed.", 3)
-                if state["runtime"]["targetId"] != target["id"] or state["runtime"]["status"] != "running":
-                    fail("Generation", "runtime run requires the exact active target.", 3)
-                if state["runtime"]["uses"]:
-                    fail("Busy", "Release all shared runtime uses before mutation.", 6)
-                if state["requests"] and state["runtime"]["turn"] is None:
-                    fail("Queue", "A queued runtime requester takes priority over a new mutation.", 3)
-                resources.extend(convert_resources(target["resources"], exclusive=True))
-                except_ids += [item["id"] for item in state["claims"] if item["kind"] == "runtime"]
-                target_id = target["id"]
-            assert_claims_available(state, resources, except_ids)
-            invalidate_readiness(state, resources)
-            claim = add_claim(state, owner, room["id"], "operation", resources)
-            new_token = _new_operation(state, owner, "run", target_id, [claim])
-            state["operation"]["scriptPath"] = str(path)
-            state["operation"]["scriptSha256"] = sha
-            if barrier is not None:
-                state["operation"]["barrier"] = {"roomId": room["id"], "generation": barrier["generation"]}
-            return {"token": new_token, "active": state["runtime"]["targetId"]}
-
-        start = _transaction(store, begin)
-        token = start["token"]
-        _assert_inventory(_inventory(store, token), start["active"], for_cleanup=effects == "offline")
-        _set_phase(store, token, "run-script")
+        content = script.read_bytes()
+    except OSError as error:
+        fail("Invalid", f"Cannot read run script: {error}")
+    if hashlib.sha256(content).hexdigest().upper() != sha:
+        fail("Invalid", "Run script SHA256 mismatch.")
+    # The private copy is what runs, so later edits to the original cannot change what was approved.
+    private = pathlib.Path(tempfile.mkdtemp(prefix="ledger-run-"))
+    try:
+        copy = private / "script.py"
+        copy.write_bytes(content)
+        if hashlib.sha256(copy.read_bytes()).hexdigest().upper() != sha:
+            fail("Invalid", "Run script changed while it was copied.")
+        runner = ledger.caller_identity()
+        claim_id = _begin_run(ledger, room_id, owner, resources, pool, runner)
         try:
-            if hashlib.sha256(path.read_bytes()).hexdigest().upper() != sha:
-                fail("Invalid", "Run script changed before invocation.")
-        except OSError as error:
-            fail("Invalid", f"Cannot reread run script: {error}")
-        output = _run_script(path, parameters)
-        _assert_inventory(_inventory(store, token), start["active"], for_cleanup=effects == "offline")
-
-        def finish(state: dict[str, Any]) -> dict[str, Any]:
-            _assert_operation(state, token)
-            if effects == "runtime":
-                state["runtime"]["generation"] += 1
-            _complete(state, token)
-            return {"output": output, "runtimeGeneration": state["runtime"]["generation"]}
-
-        return _transaction(store, finish)
-    except BaseException as error:
-        if token is not None:
-            try:
-                _fault(store, token, error)
-            except BaseException:
-                pass
-        raise
+            result = ledger_proc.run_process(
+                # ASCII escapes survive whatever encoding the script's stdin decodes with.
+                [sys.executable, str(copy)], stdin_text=json.dumps(parameters, separators=(",", ":")),
+                timeout=timeout)
+        except ledger_proc.ListingError as error:
+            _finish_run(ledger, owner, claim_id, runner, resources, "release", str(error), room_id)
+            fail("Command", f"Cannot invoke the run script: {error}")
+        outcome, outcome_note = _parse_outcome(result.stdout, result.returncode, result.timed_out, timeout)
+        unrecorded = _record_outcome(ledger, owner, claim_id, runner, resources, outcome, outcome_note, room_id)
+        return {**unrecorded,"outcome": outcome, "note": outcome_note, "exitCode": result.returncode, "claimId": claim_id,
+                "stdoutTail": _tail(result.stdout), "stderrTail": _tail(result.stderr)}
     finally:
-        lock.close()
+        shutil.rmtree(private, ignore_errors=True)
 
 
-def _release_unstarted_run(
-    store: RoomStore, state: dict[str, Any], operation: dict[str, Any], owner: str,
-) -> dict[str, Any]:
-    _assert_boot(store, state)
-    runtime = state["runtime"]
-    # Post-script Inspect can reuse this phase, but preflight must have persisted
-    # an Inspect result for every registered target before the script ran.
-    if (
-        operation["kind"] != "run" or operation["status"] != "faulted"
-        or operation["results"] or operation["ownedTargets"] or operation["launchAttempts"]
-        or operation["previousTarget"] or operation["requestedTarget"] or operation["requestId"]
-        or operation["barrier"] is not None or operation.get("pendingDescriptor") is not None
-        or not any(operation["phase"] == f"Inspect:{target['id']}" for target in state["targets"])
-        or runtime["status"] != "faulted" or runtime["targetId"] is not None
-        or runtime["owned"] or runtime["participants"] or runtime["turn"] is not None
-        or any(claim["kind"] == "runtime" for claim in state["claims"])
-    ):
-        fail("Recovery", "Cannot prove this run failed in its first preflight Inspect without a reserved runtime.", 5)
-    claims = [claim for claim in state["claims"] if claim["id"] in operation["claimIds"]]
-    if len(operation["claimIds"]) != 1 or len(claims) != 1 or claims[0]["owner"] != owner:
-        fail("Recovery", "Cannot identify the run owner's exact reservation.", 5)
-    state["claims"].remove(claims[0])
-    state["history"].append(operation)
-    state["operation"] = None
-    runtime["status"] = "stopped"
-    runtime["generation"] += 1
-    add_event(state, "released-unstarted-run", owner, operation["id"])
-    return {"releasedUnstartedRun": operation["id"], "runtimeGeneration": runtime["generation"]}
+def _begin_run(ledger: Ledger, room_id: str, owner: str, resources: list[dict[str, Any]], pool: str | None,
+               runner: dict[str, Any]) -> str | None:
+    with ledger.txn("run", owner) as state:
+        ledger.session(state, owner)
+        get_room(state, room_id, owner)
+        assert_no_state_overlap(state, resources)
+        mine = [item for claim in state["claims"] if claim["owner"] == owner and claim["state"] in ("held", "attention")
+                and claim["suspendedBy"] is None for item in claim["resources"]]
+        wanted = [item for item in resources if not ledger.covers(mine, item)]
+        blockers = ledger.blockers(state, wanted, owner=owner)
+        if blockers:
+            ledger.raise_blockers(state, blockers, "The run's resources")
+        if any(ledger.conflicts(item["resources"], wanted) for item in ledger.earlier_requests(state, owner, None)):
+            fail("Busy", "An earlier queued request overlaps the run's resources.")
+        if pool is not None:
+            info = ledger.pool_info(state, pool)
+            if info["free"] < 1 or any(item["pool"] and item["pool"]["name"] == pool
+                                       for item in ledger.earlier_requests(state, owner, None)):
+                fail("Busy", f"Slot pool {pool} has no free place ({info['used']}/{info['size']}).")
+        if not resources and pool is None:
+            return None
+        ledger.invalidate_readiness(state, wanted)
+        claim = ledger.new_claim(state, owner, room_id, "run", resources, "run", runner=runner, pool=pool)
+        add_event(state, "run", owner, claim["id"], ledger._now())
+        return claim["id"]
 
 
-def recover_room(store: RoomStore, request: dict[str, Any], owner: str) -> Any:
-    if text(request, "confirm") != "RECONCILE":
-        fail("Invalid", "Recovery requires confirm: RECONCILE.")
-    mode = text(request, "mode")
-    if mode not in ("verify-stopped", "stop-owned", "adopt", "release-unstarted-run"):
-        fail("Invalid", "Unknown recovery mode.")
-    lock = _operation_lock(store, "recover", owner)
-    token = None
-    try:
-        def begin(state: dict[str, Any]) -> dict[str, Any]:
-            get_session(state, owner)
-            runtime = state["runtime"]
-            if runtime["uses"]:
-                fail("Busy", "Each owner must release its uses before recovery.", 6)
-            old_operation = state.get("operation")
-            if old_operation is not None:
-                if old_operation["owner"] != owner:
-                    fail("Owner", "Resume the fault owner session; recovery never steals another session.", 4)
-                if text(request, "operationId") != old_operation["id"]:
-                    fail("Owner", "Recovery operation token mismatch.", 4)
-                if old_operation["generation"] != required(request, "operationGeneration"):
-                    fail("Generation", "Generation changed.", 3)
-                if mode == "release-unstarted-run":
-                    return _release_unstarted_run(store, state, old_operation, owner)
-                if (old_operation["kind"] == "run" or old_operation["requiresResourceReconciliation"]) and request.get("resourcesReconciled") is not True:
-                    fail("Invalid", "A failed run requires explicit resourcesReconciled:true after checking its exact children and effects.")
-            else:
-                if mode == "release-unstarted-run":
-                    fail("Recovery", "There is no retained run to release.", 5)
-                if runtime["generation"] != required(request, "runtimeGeneration"):
-                    fail("Generation", "Generation changed.", 3)
-                _assert_park_participant(state, owner)
-            owned = list(old_operation["ownedTargets"]) if old_operation is not None else (
-                [runtime["targetId"]] if runtime["targetId"] and runtime["owned"] else []
-            )
-            old_claims = list(old_operation["claimIds"]) if old_operation is not None else []
-            if old_operation is not None:
-                old_operation["status"] = "reconciling"
-                # A recover that died before its fault handler ran still carries
-                # its candidate; it must never outlive that recover.
-                old_operation.pop("adoptCandidate", None)
-                state["history"].append(old_operation)
-            adopt = ""
-            if mode == "adopt":
-                target = get_target(state, text(request, "targetId"))
-                assert_target_version(target, request)
-                adopt = target["id"]
-            resources: list[dict[str, Any]] = []
-            for ident in dict.fromkeys([*owned, *([adopt] if adopt else [])]):
-                resources.extend(convert_resources(get_target(state, ident)["resources"], exclusive=True))
-            except_ids = [item["id"] for item in state["claims"] if item["kind"] == "runtime"] + old_claims
-            recovery_barrier = old_operation.get("barrier") if old_operation is not None else None
-            turn = runtime["turn"]
-            if turn is not None:
-                if turn["owner"] != owner:
-                    fail("Owner", "Recovery must preserve the prepared-turn owner.", 4)
-                if mode == "adopt" and adopt != turn["targetId"]:
-                    fail("Owner", "A prepared turn cannot adopt an unrelated candidate.", 4)
-                except_ids.append(turn["claimId"])
-                turn_room = get_room(state, turn["roomId"], owner)
-                turn_barrier = turn_room.get("barrier")
-                if turn_barrier is not None:
-                    if turn_barrier["generation"] != turn["barrierGeneration"]:
-                        fail("Generation", "Generation changed.", 3)
-                    if (
-                        turn_barrier["candidate"] != turn["candidate"] or turn_barrier["owner"] != turn["owner"]
-                        or (recovery_barrier is not None and (
-                            recovery_barrier["roomId"] != turn["roomId"]
-                            or recovery_barrier["generation"] != turn["barrierGeneration"]
-                        ))
-                    ):
-                        fail("Owner", "Recovery barrier must match the exact prepared candidate.", 4)
-                    recovery_barrier = {"roomId": turn["roomId"], "generation": turn["barrierGeneration"]}
-            if recovery_barrier is not None:
-                room = get_room(state, recovery_barrier["roomId"], owner)
-                barrier = room.get("barrier")
-                if barrier is not None and barrier["generation"] == recovery_barrier["generation"]:
-                    except_ids.extend([barrier["claimId"], *barrier["participantClaimIds"]])
-                    if not barrier["frozen"]:
-                        except_ids.extend(get_claim_ids_for_cohort(state, room))
-            assert_claims_available(state, resources, except_ids)
-            recovery_claims = []
-            if resources:
-                if recovery_barrier is None:
-                    invalidate_readiness(state, resources)
-                recovery_claims.append(add_claim(state, owner, "", "operation", resources))
-            new_token = _new_operation(state, owner, "recover", adopt, recovery_claims)
-            state["operation"]["claimIds"].extend(old_claims)
-            state["operation"]["ownedTargets"] = owned
-            state["operation"]["barrier"] = recovery_barrier
-            if old_operation is not None:
-                state["operation"]["requiresResourceReconciliation"] = old_operation["requiresResourceReconciliation"]
-                if "pendingDescriptor" in old_operation:
-                    state["operation"]["pendingDescriptor"] = old_operation["pendingDescriptor"]
-            return {"token": new_token, "owned": owned, "adopt": adopt}
+def _record_outcome(ledger: Ledger, *finished: Any) -> dict[str, Any]:
+    """Record a finished run; a ledger that cannot be written must not hide what the script did."""
+    for attempt in range(1, RECORD_ATTEMPTS + 1):
+        try:
+            _finish_run(ledger, *finished)
+            return {"recorded": True}
+        except LockBusy as error:
+            if attempt == RECORD_ATTEMPTS:
+                return {"recorded": False, "recordError": str(error)}
+            ledger.sleep(1.0)
+        except (RoomError, OSError) as error:
+            return {"recorded": False, "recordError": str(error)}
+    return {"recorded": False, "recordError": "No attempt was made."}
 
-        start = _transaction(store, begin)
-        if mode == "release-unstarted-run":
-            return start
-        token = start["token"]
-        inventory = _inventory(store, token, start["adopt"])
-        _pending_descriptor_stopped(store, token)
-        if mode == "stop-owned":
-            for entry in inventory:
-                if entry["result"]["status"] != "stopped" and (
-                    entry["id"] not in start["owned"] or not entry["result"]["state"]
-                ):
-                    fail("Inventory", f"Cannot stop unowned or unidentified target {entry['id']}. Resolve it explicitly outside the coordinator.", 5)
-            for entry in inventory:
-                if entry["result"]["status"] != "stopped":
-                    _mutation_and_inspect(store, token, entry["id"], "Stop")
-            inventory = _inventory(store, token, start["adopt"])
-        expected = start["adopt"] or None
-        _assert_inventory(inventory, expected)
 
-        def finish(state: dict[str, Any]) -> Any:
-            _assert_operation(state, token)
-            current_resources = convert_resources(get_target(state, start["adopt"])["resources"]) if start["adopt"] else []
-            except_claims = [item["id"] for item in state["claims"] if item["kind"] == "runtime"]
-            except_claims.extend(state["operation"]["claimIds"])
-            turn = state["runtime"]["turn"]
-            if turn is not None:
-                except_claims.append(turn["claimId"])
-                room = get_room(state, turn["roomId"], owner)
-                barrier = room.get("barrier")
-                if barrier is not None and barrier["frozen"]:
-                    except_claims.extend([barrier["claimId"], *barrier["participantClaimIds"]])
-            assert_claims_available(state, current_resources, except_claims)
-            runtime = state["runtime"]
-            state["claims"] = [claim for claim in state["claims"] if claim["kind"] != "runtime"]
-            if start["adopt"]:
-                target = get_target(state, start["adopt"])
-                candidate = state["operation"].get("adoptCandidate")
-                # Inventory already required a running adopt result, so the CLI cannot reach
-                # this; it stays so nothing but this recover's own inspection is ever applied.
-                if not candidate or candidate["targetId"].casefold() != target["id"].casefold():
-                    fail("Inventory", f"No adoption inspection recorded for {target['id']}.", 5)
-                target["state"] = candidate["state"]
-                runtime.update(
-                    targetId=target["id"], fingerprint=target["fingerprint"],
-                    descriptorGeneration=target["generation"], status="running",
-                    participants=[owner], owned=True,
-                )
-                add_claim(state, owner, "", "runtime", target["resources"])
-                if runtime["turn"] is not None:
-                    runtime["turn"]["activated"] = True
-            else:
-                runtime.update(targetId=None, fingerprint=None, descriptorGeneration=0, status="stopped",
-                               participants=[], owned=False)
-            runtime["owner"] = owner
-            runtime["generation"] += 1
-            state["boot"] = store.boot
-            state["operation"]["ownedTargets"] = [start["adopt"]] if start["adopt"] else []
-            # The candidate now lives on the target; history keeps no second copy.
-            state["operation"].pop("adoptCandidate", None)
-            _complete(state, token)
-            return {"runtime": runtime, "recovered": True}
-
-        return _transaction(store, finish)
-    except BaseException as error:
-        if token is not None:
-            try:
-                _fault(store, token, error)
-            except BaseException:
-                pass
-        raise
-    finally:
-        lock.close()
+def _finish_run(ledger: Ledger, owner: str, claim_id: str | None, runner: dict[str, Any],
+                resources: list[dict[str, Any]], outcome: str, note_text: str, room_id: str) -> None:
+    with ledger.txn("run", owner) as state:
+        at = ledger._now()
+        claim = next((item for item in state["claims"] if item["id"] == claim_id and item["owner"] == owner
+                      and item["kind"] == "run" and item["runner"] == runner), None) if claim_id else None
+        if outcome in ("applied", "no-effect", "release"):
+            if claim is not None:
+                ledger._drop_claims(state, [claim["id"]], at, outcome)
+            if outcome != "release" and note_text:
+                ledger.add_note(state, resources, owner, f"run {outcome}: {note_text}", at)
+        elif claim is not None:
+            ledger._to_attention(state, claim, note_text, at)
+        else:
+            room = room_id if any(item["id"] == room_id for item in state["rooms"]) else None
+            state["messages"].append({"id": ledger_new_id(), "roomId": room, "owner": owner, "created": at,
+                                      "text": f"run partial: {note_text}", "data": {}})
+        ledger._prune_barriers(state)
