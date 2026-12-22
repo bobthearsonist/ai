@@ -1,0 +1,461 @@
+"""Reads shell text: which commands a tool call runs, and in which directory.
+
+``commands()`` splits a Bash or PowerShell line into the commands it runs, looks through
+wrappers (``sudo``, ``env``, ``xargs``), script blocks, ``shell -c`` scripts and
+substitutions, and tracks ``cd``. Text that is only quoted, searched or printed is never a
+command. Every step scans the text once, and the text and the nesting are capped, so a long
+line costs time in proportion to its length.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+import shlex
+from typing import Collection, Iterator, NamedTuple
+
+MAX_COMMAND = 100_000  # characters read of one tool call
+MAX_NESTING = 5        # substitutions and `shell -c` scripts inside one another
+COORDINATOR_SCRIPTS = {"resource_room.py", "guard.py"}
+
+HEREDOC = re.compile(r"""<<-?\s*(?P<q>['"]?)(?P<tag>[A-Za-z_]\w*)(?P=q)""")
+# An unterminated quote runs to the end, so neither pattern ever has to back up.
+QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)""", re.S)
+WORD = re.compile(r"""\s*((?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)|[^\s"']+)+)""", re.S)
+KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
+            "&", "!", "{", "(", "."}
+ASSIGNMENT = re.compile(r"(?:[A-Za-z_]\w*\+?=|\$[\w:]+=)")
+VARIABLE = re.compile(r"\s*\$[\w:]+\s*=\s*")
+# Programs that run the command that follows them, with their options that take a value.
+WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"}, "gsudo": {"-u"},
+            "env": {"-u", "-C", "--chdir"}, "time": {"-o", "-f"}, "nice": {"-n"}, "nohup": set(),
+            "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
+            "timeout": {"-s", "-k", "--signal", "--kill-after"},
+            "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s"}}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+POWERSHELLS = {"pwsh", "powershell"}
+SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
+INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
+SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
+BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
+CD_NAMES = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
+POPD_NAMES = {"popd", "pop-location"}
+
+
+class Command(NamedTuple):
+    program: str     # bare name: no folder, no .exe, lower case
+    args: list[str]  # quotes removed, redirections dropped
+    cwd: str         # "" when unknown
+
+
+def commands(text: str, cwd: str = "", powershell: bool = False,
+             programs: Collection[str] | None = None) -> list[Command]:
+    """The commands ``text`` runs, in order. ``programs`` limits the result to those bare names.
+
+    Calls to the coordinator and the guard are left out, so no rule can stop one.
+    """
+    text = text[:MAX_COMMAND]
+    folded = text.casefold()
+    if programs is not None and not any(name in folded for name in programs):
+        return []
+    found = []
+    for head, where in _walk(text, cwd, powershell, 0):
+        first = WORD.match(head)
+        program = bare_name(first.group(1)) if first else ""
+        interpreter = INTERPRETER.fullmatch(program) is not None
+        if programs is not None and program not in programs and not interpreter:
+            continue
+        args = arguments(head[first.end():]) if first else []
+        forms = [Command(program, args, where)]
+        script = script_index(args) if interpreter else None
+        if script is not None:  # `python3 tools/app.py stop` also reads as `app.py stop`
+            forms.append(Command(bare_name(args[script]), args[script + 1:], where))
+        if not any(form.program in COORDINATOR_SCRIPTS for form in forms):
+            found += [form for form in forms if programs is None or form.program in programs]
+    return found
+
+
+def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[str, str]]:
+    """Every command as (text from its command word, working directory)."""
+    if depth > MAX_NESTING:
+        return
+    stack: list[str] = []
+    for part in split_command(text, powershell):
+        for inner in substitutions(part, powershell):
+            yield from _walk(inner, cwd, powershell, depth + 1)
+        moved = change_directory(part, cwd, stack)
+        if moved is not None:
+            cwd = moved
+            continue
+        masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), part)
+        starts = [0] + [m.end() for m in BLOCK.finditer(masked)]
+        for start, end in zip(starts, starts[1:] + [len(part) + 1]):
+            head, piped = strip_wrappers(part[start:end - 1])
+            head = trim_brackets(head)
+            if not head:
+                continue
+            # xargs adds arguments nobody can read here.
+            yield head + (" $xargs" if piped else ""), cwd
+            script = inner_script(head)
+            if script:
+                yield from _walk(script[0], cwd, script[1], depth + 1)
+
+
+# Splitting -----------------------------------------------------------------
+
+def split_command(command: str, powershell: bool = False) -> list[str]:
+    """Split a shell command on unquoted ; & | and newlines, so each part is judged alone.
+
+    Line continuations are joined and comments dropped. A heredoc or here-string body is
+    handed to the shells on the line that opens it, as one quoted argument, so
+    `bash <<EOF ... EOF` reads as `bash '<body>'`; any other program only reads it as text.
+    """
+    parts, unterminated = _split(command, powershell, False)
+    if unterminated and not powershell:
+        # `"C:\dir\"` is a Windows path, not an escaped quote that swallows the rest.
+        parts = _split(command, powershell, True)[0]
+    return parts
+
+
+def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[str], bool]:
+    parts, current, quote, i = [], [], None, 0
+    line_start = 0  # index in parts where the current line began
+    opened_at = 0   # where the current quoted string began
+    arithmetic = False  # after `((`, where `<<` is a shift
+    heredocs, extra = [], []
+    continuation = "`" if powershell else "\\"
+
+    def flush():
+        nonlocal arithmetic
+        parts.append("".join(current))
+        current.clear()
+        arithmetic = False
+
+    def fold(body: str, first: int):
+        folded = " '" + body.replace("'", '"') + "'"
+        for index in range(first, len(parts)):
+            if SHELL_NAME.search(parts[index]):
+                parts[index] += folded
+
+    while i < len(command):
+        char = command[i]
+        if quote:
+            escapes = (quote == '"' and char == continuation) or (quote == "$'" and char == "\\")
+            if escapes and windows_paths and command[i + 1:i + 2] == '"' \
+                    and re.match(r"[A-Za-z]:\\|\\\\", command[opened_at:opened_at + 3]) \
+                    and (i + 2 >= len(command) or command[i + 2] in " \t\r\n;&|)"):
+                escapes = False
+            if escapes and i + 1 < len(command):
+                current.append(command[i:i + 2])
+                i += 2
+                continue
+            if quote == '"' and command.startswith("$(", i):
+                # Quotes and newlines inside a substitution do not end the outer string.
+                end = closing(command, i + 2, powershell)
+                current.append(command[i:end + 1])
+                i = end + 1
+                continue
+            current.append(char)
+            if char == quote[-1]:
+                quote = None
+        elif char == continuation and command.startswith(("\n", "\r\n"), i + 1):
+            if powershell:
+                current.append(" ")
+            i += 2 if command[i + 1] == "\n" else 3
+            continue
+        elif powershell and command[i:i + 2] in ("@'", '@"') and command[i + 2:i + 4].lstrip("\r").startswith("\n"):
+            mark = command[i + 1]
+            end = command.find("\n" + mark + "@", i + 2)
+            end = len(command) if end < 0 else end
+            body = command[command.index("\n", i) + 1:end]
+            if mark == '"':
+                extra += [p for inner in substitutions(body, True, quoted=True) for p in split_command(inner, True)]
+            current.append("'" + "; ".join(b.strip() for b in body.split("\n") if b.strip()).replace("'", '"') + "'")
+            i = end + 3
+            continue
+        elif powershell and command.startswith("<#", i):
+            end = command.find("#>", i + 2)
+            i = len(command) if end < 0 else end + 2
+            continue
+        elif not powershell and char == "'" and current and current[-1] == "$":
+            quote = "$'"
+            current.append(char)
+        elif char in "'\"":
+            quote, opened_at = char, i + 1
+            current.append(char)
+        elif char == continuation and i + 1 < len(command):
+            current.append(command[i:i + 2])
+            i += 1
+        elif char == "#" and (not current or current[-1][-1:].isspace()):
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
+        elif not powershell and command.startswith("<<", i) and command[i + 2:i + 3] != "<" \
+                and command[i - 1:i] != "<" and not arithmetic and HEREDOC.match(command, i):
+            opener = HEREDOC.match(command, i)
+            heredocs.append((opener.group("tag"), bool(opener.group("q"))))
+            i = opener.end()
+            continue
+        elif char == "\n":
+            flush()
+            if heredocs:
+                lines = command[i + 1:].split("\n")
+                used, bodies, row = 0, [], 0
+                for tag, quoted in heredocs:
+                    body = []
+                    while row < len(lines):
+                        line = lines[row]
+                        row += 1
+                        used += len(line) + 1
+                        if line.strip() == tag:
+                            break
+                        body.append(line.strip())
+                    if not quoted:  # the shell runs substitutions in an unquoted heredoc
+                        extra += [p for inner in substitutions("\n".join(body), False, quoted=True)
+                                  for p in split_command(inner)]
+                    bodies.append("; ".join(b for b in body if b))
+                fold("; ".join(bodies), line_start)
+                heredocs = []
+                i += used
+            line_start = len(parts)
+        elif char in ";&|":
+            flush()
+        else:
+            arithmetic = arithmetic or (char == "(" and current[-1:] == ["("])
+            current.append(char)
+        i += 1
+    flush()
+    cleaned = []
+    for part in parts:
+        part = part.strip()
+        # Subshells, groups and negation do not change what the command does.
+        part = part[len(re.match(r"^(?:[({!]\s*)*", part).group(0)):]
+        part = trim_brackets(part)
+        if part:
+            cleaned.append(part)
+    return cleaned + extra, quote is not None
+
+
+def trim_brackets(part: str) -> str:
+    """Drop closing brackets at the end that nothing in the part opened."""
+    bare = QUOTED.sub("", part)
+    surplus = {shut: bare.count(shut) - bare.count(opening) for opening, shut in ("()", "{}")}
+    end = len(part)
+    while end and (part[end - 1].isspace() or surplus.get(part[end - 1], 0) > 0):
+        end -= 1
+        if not part[end].isspace():
+            surplus[part[end]] -= 1
+    return part[:end].strip()
+
+
+def closing(text: str, start: int, powershell: bool) -> int:
+    """The index of the `)` that closes a substitution opened just before `start`."""
+    depth, quote, i, heredocs = 1, None, start, []
+    escape = "`" if powershell else "\\"
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == escape and quote == '"':
+                i += 1
+            elif quote == '"' and text.startswith("$(", i):
+                i = closing(text, i + 2, powershell)
+            elif char == quote:
+                quote = None
+        elif char == escape:
+            i += 1
+        elif char in "'\"":
+            quote = char
+        elif not powershell and text.startswith("<<", i) and HEREDOC.match(text, i):
+            opener = HEREDOC.match(text, i)
+            heredocs.append(opener.group("tag"))
+            i = opener.end()
+            continue
+        elif char == "\n" and heredocs:
+            for tag in heredocs:
+                end = re.compile(rf"^[ \t]*{tag}[ \t\r]*$", re.M).search(text, i + 1)
+                i = end.end() if end else len(text)
+            heredocs = []
+            continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if not depth:
+                return i
+        i += 1
+    return len(text)
+
+
+def substitutions(text: str, powershell: bool, quoted: bool = False) -> list[str]:
+    """The commands a part runs inside `$(...)`, backticks and `<(...)`. Single quotes make
+    them plain text; `quoted` treats the whole text as inside double quotes."""
+    found, double, i = [], False, 0
+    escape = "`" if powershell else "\\"
+    while i < len(text):
+        char = text[i]
+        if char == escape:
+            i += 2
+            continue
+        if char == "'" and not double and not quoted:
+            if not powershell and text[i - 1:i] == "$":
+                i += 1
+                while i < len(text) and text[i] != "'":
+                    i += 2 if text[i] == "\\" else 1
+            else:
+                end = text.find("'", i + 1)
+                i = len(text) if end < 0 else end
+        elif char == '"' and not quoted:
+            double = not double
+        elif text.startswith("$(", i) or (not powershell and not double and not quoted
+                                          and text[i:i + 2] in ("<(", ">(")):
+            end = closing(text, i + 2, powershell)
+            found.append(text[i + 2:end])
+            i = end
+        elif char == "`" and not powershell:
+            end = i + 1
+            while end < len(text) and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            found.append(text[i + 1:end])
+            i = end
+        i += 1
+    return found
+
+
+# Command position ----------------------------------------------------------
+
+def bare_name(word: str) -> str:
+    name = re.split(r"[\\/]", word.strip("\"'"))[-1]
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", name, flags=re.I).casefold()
+
+
+def strip_wrappers(text: str) -> tuple[str, bool]:
+    """``text`` from the first word that is not a keyword, assignment or wrapper, and
+    whether xargs feeds it."""
+    pos, piped = 0, False
+    while True:
+        found = WORD.match(text, pos)
+        if not found:
+            return text[pos:].strip(), piped
+        word = found.group(1)
+        variable = VARIABLE.match(text, pos)
+        if variable:
+            pos = variable.end()
+            continue
+        if word.startswith(("(", "{", "&", "!")) and len(word) > 1:
+            pos = found.start(1) + 1
+            continue
+        assigned = ASSIGNMENT.match(word)
+        substitution = word.find("$(") if assigned else -1
+        if substitution >= 0:  # its words are not the command that follows the assignment
+            pos = closing(text, found.start(1) + substitution + 2, False) + 1
+            continue
+        if word in KEYWORDS or assigned:
+            pos = found.end()
+            continue
+        name = bare_name(word)
+        if name not in WRAPPERS:
+            return text[found.start(1):], piped
+        piped = piped or name == "xargs"
+        pos, takes, duration = found.end(), WRAPPERS[name], name == "timeout"
+        while (option := WORD.match(text, pos)):
+            value = option.group(1)
+            if value.startswith("-"):
+                if name == "command" and value in ("-v", "-V"):
+                    return "", piped  # a lookup runs nothing
+                pos = option.end()
+                if value in takes and (skipped := WORD.match(text, pos)):
+                    pos = skipped.end()
+            elif duration:
+                pos, duration = option.end(), False
+            else:
+                break
+
+
+def inner_script(head: str) -> tuple[str, bool] | None:
+    """The script a shell is handed as an argument, and whether it is PowerShell."""
+    first = WORD.match(head)
+    name = bare_name(first.group(1)) if first else ""
+    if name not in SHELLS | POWERSHELLS | {"cmd"}:
+        return None
+    args = WORD.findall(head, first.end())
+    flags = {"cmd": ("/c", "/k", "//c")}.get(name, ("-c", "-command"))
+    if name in SHELLS:
+        flag = next((n for n, w in enumerate(args) if re.fullmatch(r"-[a-z]*c", w)), None)
+        rest = args[flag + 1:flag + 2] if flag is not None else [a for a in args[-1:] if a.startswith("'")]
+    else:
+        flag = next((n for n, w in enumerate(args) if w.casefold() in flags), None)
+        rest = [] if flag is None else args[flag + 1:]
+    script = " ".join(rest)
+    if len(rest) == 1 and len(script) > 1 and script[0] == script[-1] and script[0] in "'\"":
+        script = script[1:-1].replace('\\"', '"') if script[0] == '"' else script[1:-1]
+    # Backslashes are literal in cmd as they are in PowerShell.
+    return (script, name not in SHELLS) if script else None
+
+
+def script_index(args: list[str]) -> int | None:
+    """Where an interpreter's arguments name the script file it runs."""
+    for index, word in enumerate(args):
+        if word.casefold() in ("-c", "-m", "-e", "-command"):
+            return None
+        if SCRIPT.fullmatch(word):
+            return index
+    return None
+
+
+# Words and directories -----------------------------------------------------
+
+def shell_words(text: str) -> list[str] | None:
+    """Words as a shell reads them (quotes removed); None when the text does not parse.
+    Backslashes stay literal so Windows paths survive; `2>file` loses its descriptor."""
+    text = re.sub(r"(?<=\s)\d(?=[<>])", "", text)
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.escape = lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def arguments(text: str) -> list[str]:
+    """The arguments of one command, without redirections and their targets."""
+    words = shell_words(text)
+    if words is None:
+        words = text.split()
+    kept, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif word and not word.strip("();<>|&"):
+            if "<" not in word and ">" not in word:
+                break  # a control operator ends the command
+            skip = True
+        else:
+            kept.append(word)
+    return kept
+
+
+def absolute(path: str) -> bool:
+    return path.startswith(("/", "~", "\\")) or re.match(r"[A-Za-z]:", path) is not None
+
+
+def resolve(path: str, cwd: str) -> str:
+    """``path`` as the command sees it, or "" when its directory is unknown."""
+    if absolute(path):
+        return path
+    return posixpath.normpath(f"{cwd}/{path}".replace("\\", "/")) if absolute(cwd) else ""
+
+
+def change_directory(part: str, cwd: str, stack: list[str]) -> str | None:
+    """The working directory after `part` ("" for unknown), or None when `part` is no `cd`."""
+    first = WORD.match(part)
+    name = first.group(1).casefold() if first else ""
+    if name in POPD_NAMES:
+        return stack.pop() if stack else ""
+    if name not in CD_NAMES:
+        return None
+    if name.startswith("push"):
+        stack.append(cwd)
+    paths = [word for word in arguments(part[first.end():]) if word == "-" or not re.match(r"-|/d$", word, re.I)]
+    if len(paths) != 1 or paths[0] == "-" or "$" in paths[0]:
+        return ""
+    return resolve(paths[0], cwd)

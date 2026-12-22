@@ -1,0 +1,100 @@
+"""Reading shell text into commands (scripts/ledger_shell.py)."""
+import pathlib
+import sys
+import time
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+
+import ledger_shell  # noqa: E402
+
+
+def read(text, powershell=False, cwd="", programs=("docker",)):
+    return [" ".join([c.program, *c.args]) for c in ledger_shell.commands(text, cwd, powershell, programs)]
+
+
+class CommandPositionTests(unittest.TestCase):
+    def test_wrappers_blocks_and_inner_scripts_are_looked_through(self):
+        for text in ("docker restart web", "sudo -u root docker restart web", "gsudo docker.exe restart web",
+                     "env A=1 B='x y' docker restart web", "A=1 time nohup winpty docker restart web",
+                     "timeout 30 docker restart web", "bash -lc 'docker restart web'",
+                     "/usr/local/bin/docker restart web", "if true; then docker restart web; fi",
+                     "(cd /srv && docker restart web)", 'echo "$(docker restart web)"', "echo `docker restart web`",
+                     "cat <<EOF\n$(docker restart web)\nEOF", "bash <<'EOF'\ndocker restart web\nEOF",
+                     "docker \\\nrestart web", "grep x f # it's fine\ndocker restart web",
+                     'git commit -m "$(docker restart web)"', "cat <(docker restart web)",
+                     'cd "C:\\repo\\" && docker restart web', 'docker "restart" \'web\'',
+                     "docker restart web 2>/dev/null", "docker restart web>out.txt", "docker restart 2>err web",
+                     "x=$(date) docker restart web", 'cmd /c "docker restart web"'):
+            self.assertEqual(read(text), ["docker restart web"], text)
+
+    def test_powershell_reading(self):
+        for text in ("& 'C:\\Program Files\\docker.exe' restart web", 'pwsh -Command "docker restart web"',
+                     "if ($x) { docker restart web }", "docker restart `\n  web",
+                     'cd "C:\\repo\\"; docker restart web', "$x = @'\nit's\n'@\ndocker restart web",
+                     "$out = docker restart web", '$x = @"\n$(docker restart web)\n"@'):
+            self.assertEqual(read(text, True), ["docker restart web"], text)
+        for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
+            self.assertEqual(read(text, True), [], text)
+
+    def test_text_that_is_only_mentioned_is_no_command(self):
+        for text in ("echo 'use `docker restart web`'", 'grep -r "docker restart" .', "echo docker restart web",
+                     "cat <<'EOF'\ndocker restart web $(docker restart web)\nEOF", "command -v docker restart",
+                     'gh pr create --body "$(cat <<\'EOF\'\nit\'s "`docker restart web`"\n\ndocker restart web\nEOF\n)"',
+                     "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box 'docker restart web'",
+                     'echo "say \\"hi; docker restart web\\""', "x=$(echo docker restart web)", "# docker restart web"):
+            self.assertEqual(read(text), [], text)
+
+    def test_parts_are_read_alone_and_xargs_hides_its_arguments(self):
+        self.assertEqual(read("docker ps; docker stop a && docker rm b"), ["docker ps", "docker stop a", "docker rm b"])
+        self.assertEqual(read("docker ps -q | xargs docker stop"), ["docker ps -q", "docker stop $xargs"])
+
+    def test_scripts_are_read_with_and_without_their_interpreter(self):
+        for text in ("./tools/app.py stop a", "python3 -u tools/app.py stop a", "py C:\\tools\\app.py stop a"):
+            self.assertEqual(read(text, programs=("app.py",)), ["app.py stop a"], text)
+        self.assertEqual(read("bash ./deploy.sh up", programs=("deploy.sh",)), ["deploy.sh up"])
+        self.assertEqual(read("python -c 'x' app.py stop", programs=("app.py",)), [])
+
+    def test_coordinator_calls_are_never_commands(self):
+        for text in ("python3 /x/scripts/resource_room.py --action claim", '& "C:\\Python\\python.exe" "C:\\s\\resource_room.py" --x',
+                     "timeout 9 python guard.py check 'docker restart web'", "/x/resource_room.py --action inspect"):
+            self.assertEqual(ledger_shell.commands(text), [], text)
+        self.assertEqual(read("python resource_room.py --action inspect; docker restart web"), ["docker restart web"])
+
+
+class DirectoryTests(unittest.TestCase):
+    def where(self, text, cwd="/work/a", powershell=False):
+        return ledger_shell.commands(text, cwd, powershell, ("up",))[0].cwd
+
+    def test_directory_changes_are_followed(self):
+        for text in ("cd /srv/web; up", "cd ../../srv/web && up", "pushd /srv/web; up", "cd /srv/web; pushd /tmp; popd; up",
+                     'bash -c "cd /srv/web && up"', "(cd /tmp); cd /srv/web; up"):
+            self.assertEqual(self.where(text), "/srv/web", text)
+        for text in ("Set-Location /srv/web; up", "sl -Path '/srv/web'; up", "Push-Location -LiteralPath /srv/web; up"):
+            self.assertEqual(self.where(text, powershell=True), "/srv/web", text)
+
+    def test_unknown_directories_are_unknown(self):
+        for text in ("cd $HOME; up", "cd -; up", "cd; up", "popd; up"):
+            self.assertEqual(self.where(text), "", text)
+
+    def test_windows_directories_resolve(self):
+        self.assertEqual(ledger_shell.resolve("..\\b", "C:\\work\\a"), "C:/work/b")
+        self.assertEqual(ledger_shell.resolve("x", ""), "")
+
+
+class LinearTimeTests(unittest.TestCase):
+    def test_long_hostile_lines_are_read_quickly(self):
+        n = 100_000
+        for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
+                      "bash -c '", "sudo ", "| xargs "):
+            for powershell in (False, True):
+                began = time.monotonic()
+                try:
+                    ledger_shell.commands("docker " + piece * (n // len(piece)), "/w", powershell, ("docker",))
+                except RecursionError:
+                    pass  # the guard allows what it cannot read
+                self.assertLess(time.monotonic() - began, 5, f"{piece!r} powershell={powershell}")
+
+
+if __name__ == "__main__":
+    unittest.main()
