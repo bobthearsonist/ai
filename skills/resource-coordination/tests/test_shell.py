@@ -25,14 +25,17 @@ class CommandPositionTests(unittest.TestCase):
                      'git commit -m "$(docker restart web)"', "cat <(docker restart web)", "watch -n 5 docker restart web",
                      'cd "C:\\repo\\" && docker restart web', 'docker "restart" \'web\'',
                      "docker restart web 2>/dev/null", "docker restart web>out.txt", "docker restart 2>err web",
-                     "x=$(date) docker restart web", 'cmd /c "docker restart web"'):
+                     "x=$(date) docker restart web", 'X="$(date +"%F %T")" docker restart web',
+                     "X='a b' Y=\"c $(d e)\" docker restart web", "uv run docker restart web",
+                     "sudo --user root docker restart web", "cat <<A | bash\ndocker restart web\nA",
+                     "cat <<A; bash <<B\nx\nA\ndocker restart web\nB", 'cmd /c "docker restart web"'):
             self.assertEqual(read(text), ["docker restart web"], text)
 
     def test_powershell_reading(self):
         for text in ("& 'C:\\Program Files\\docker.exe' restart web", 'pwsh -Command "docker restart web"',
                      "if ($x) { docker restart web }", "docker restart `\n  web",
                      'cd "C:\\repo\\"; docker restart web', "$x = @'\nit's\n'@\ndocker restart web",
-                     "try { docker restart web } catch {}", "try {docker restart web} catch { exit }",
+                     "try { docker restart web } catch {}", "if ($x) { docker restart web } else { git status }", "try {docker restart web} catch { exit }",
                      "'a' | %{docker restart web}", "'a' | ForEach-Object {docker restart web}",
                      "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
                      "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
@@ -101,6 +104,14 @@ class DirectoryTests(unittest.TestCase):
 
 
 class LinearTimeTests(unittest.TestCase):
+    def test_many_heredocs_are_read_quickly(self):
+        for line, body in (("bash <<A;", "x\nA\n"), ("cat <<A;", "x\nA\n"), ("bash <<A\n", ""), ("bash;", "")):
+            count = 90_000 // len(line + body)
+            text = line * count + " docker <<A\n" + body * count
+            began = time.monotonic()
+            ledger_shell.commands(text, "/w", False, ("docker",))
+            self.assertLess(time.monotonic() - began, 5, line)
+
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
