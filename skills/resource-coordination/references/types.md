@@ -143,6 +143,9 @@ a bad pattern.
 {"sessionId": "<sessionId>", "type": "mq", "into": "broker", "reason": "same containers as broker"}
 ```
 
+Sessions still on version 0.5.0 of this skill see neither types nor aliases: until
+they end, they can claim `mq:orders` beside your `broker:orders`.
+
 `unregister` removes a type that is not in use. With `into`, which needs the same
 part kinds, the old name becomes an alias: its keys resolve to the new type, its
 notes move there, and older aliases follow. `dropped` in the result lists the old

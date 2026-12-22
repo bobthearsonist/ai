@@ -9,6 +9,7 @@ coverage are judged identically.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import unicodedata
@@ -50,6 +51,19 @@ def _decode(part: str) -> str:
         raise KeyFormatError(f"Invalid percent-encoding in key part {part!r}.") from error
 
 
+def _real_path(path: str) -> str:
+    """``os.path.realpath``, without a lookup for every folder below the first one that does not exist."""
+    if os.path.lexists(path) or (os.name != "nt" and ".." in path.split("/")):
+        return os.path.realpath(path)
+    path = os.path.abspath(path)
+    end = 0
+    while (end := path.find(os.sep, end + 1)) > 0:
+        if not os.path.lexists(path[:end + 1]):
+            above = path.rfind(os.sep, 0, end) + 1
+            return os.path.join(os.path.realpath(path[:above]), path[above:])
+    return os.path.realpath(path)
+
+
 def part_value(value: object, kind: str = "text") -> str:
     """Return the canonical, encoded form of one part value."""
     if not isinstance(value, str) or not value.strip():
@@ -61,7 +75,7 @@ def part_value(value: object, kind: str = "text") -> str:
             if value.startswith("/"):
                 raise KeyFormatError(f"{value!r} depends on the shell that reads it; use a path with a drive.")
         # One folder reached through a link or a short name must not get a second key.
-        value = os.path.normcase(os.path.realpath(os.path.expanduser(value)))
+        value = os.path.normcase(_real_path(os.path.expanduser(value)))
     elif kind != "text":
         raise KeyFormatError(f"Unknown key part kind {kind!r}.")
     return _encode(unicodedata.normalize("NFC", value.strip().casefold()))
@@ -144,10 +158,15 @@ def render(type_def: Mapping, parts: Mapping[str, object]) -> str:
     return kind + ":" + "/".join(encoded)
 
 
+@functools.lru_cache(maxsize=4096)
+def _canonical_parts(identity: str) -> tuple[str, list[str]]:
+    return parse(canonical(identity))
+
+
 def overlaps(first: str, second: str) -> bool:
     """True when one key is the other or contains it (the root contains every key)."""
-    type_a, parts_a = parse(canonical(first))
-    type_b, parts_b = parse(canonical(second))
+    type_a, parts_a = _canonical_parts(first)
+    type_b, parts_b = _canonical_parts(second)
     if type_a != type_b:
         return False
     shared = min(len(parts_a), len(parts_b))
@@ -156,6 +175,6 @@ def overlaps(first: str, second: str) -> bool:
 
 def covers(held: str, wanted: str) -> bool:
     """True when a claim on ``held`` includes ``wanted``."""
-    type_h, parts_h = parse(canonical(held))
-    type_w, parts_w = parse(canonical(wanted))
+    type_h, parts_h = _canonical_parts(held)
+    type_w, parts_w = _canonical_parts(wanted)
     return type_h == type_w and len(parts_h) <= len(parts_w) and parts_w[:len(parts_h)] == parts_h

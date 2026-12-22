@@ -1045,6 +1045,17 @@ class TypeTests(LedgerCase):
         self.fails("Conflict", agent.register, definition("broker"))
         agent.register(definition("broker", parts=[{"name": "host"}, {"name": "queue"}]))
 
+    def test_registering_again_restores_a_pool_the_host_file_no_longer_has(self):
+        agent = self.agent("a")
+        raw = definition("vm", pool="machines")
+        agent.register(raw, newPool=True)
+        with agent.ledger.txn("test", agent.sid) as state:
+            del state["pools"]["machines"]
+        agent.claim("vm:a")
+        self.fails("UnknownPool", agent.start, "vm:a")
+        self.assertTrue(agent.register(raw, newPool=True)["changed"])
+        agent.start("vm:a")
+
     def test_a_reason_for_an_overlap_can_be_added_later(self):
         agent = self.agent("a")
         one = definition("one", guard=["onectl stop <name>"])
@@ -1176,6 +1187,14 @@ class ReleasedStateTests(LedgerCase):
         self.a.release(self.held)
         self.fails("Busy", self.c.claim, "sandbox:demo")
         self.b.claim("sandbox:demo", wait={"timeoutMs": 0})
+
+    def test_a_first_registration_must_fit_the_keys_in_use(self):
+        self.c.join()
+        with self.c.ledger.txn("test", self.c.sid) as state:
+            self.c.ledger.new_claim(state, self.a.sid, self.a.rid, "claim", [key("image:org/app")])
+        error = self.fails("Conflict", self.c.register, definition("image"))
+        self.assertIn("image:org/app", str(error))
+        self.c.register(definition("image", parts=[{"name": "org"}, {"name": "name"}]))
 
     def test_work_on_an_unregistered_type_can_be_finished(self):
         self.assertTrue(self.a.call("stopped", instance="sandbox:demo")["wasRecorded"])

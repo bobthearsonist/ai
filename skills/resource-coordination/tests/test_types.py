@@ -1,6 +1,7 @@
 """Definitions, literal patterns and overlap (scripts/ledger_types.py)."""
 import json
 import pathlib
+import time
 import sys
 import tempfile
 import time
@@ -64,6 +65,15 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(ledger_types.load({}), ({}, []))
         self.assertEqual(ledger_types.load({"types": []}), ({}, []))
 
+
+    def test_many_folder_changes_are_read_quickly(self):
+        kind = ledger_types.Type({"type": "app", "about": "x", "parts": [{"name": "dir", "kind": "path"}],
+                                  "guard": ["appctl down --project <dir=.>"]})
+        base = pathlib.Path(__file__).resolve().parent.as_posix()
+        began = time.monotonic()
+        needs = ledger_types.needs({"app": kind}, "cd gone;appctl down;" * 2_000, base)
+        self.assertLess(time.monotonic() - began, 8)
+        self.assertTrue(needs[1].keys[0].replace("%2F", "\\").endswith("tests\\gone\\gone"), needs[1].keys)
 
     def test_the_size_limit_counts_what_is_stored(self):
         raw = {"type": "big", "about": ""}
