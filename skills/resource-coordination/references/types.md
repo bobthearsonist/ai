@@ -1,0 +1,191 @@
+# Types
+
+A type says what kind of resource exists, how to name one and which commands
+change it. It is stored for the whole ledger root, outlives the session that
+registered it, and is inert: the ledger never runs anything in it.
+
+## Register
+
+`labctl` is a made-up tool that runs named sandboxes:
+
+```json
+{"sessionId": "<sessionId>", "newPool": true,
+ "definition": {
+   "type": "sandbox",
+   "about": "labctl sandboxes on this host",
+   "parts": [{"name": "name", "about": "the name `labctl list` shows"}],
+   "pool": "sandboxes",
+   "guard": ["labctl stop|delete <name=default> --grace <_>"],
+   "starts": ["labctl up <name=default> --grace <_>"],
+   "listing": "labctl list --json"}}
+```
+
+Then claim `sandbox:demo`, `start` it and run `labctl up demo`; another session's
+`labctl stop demo` is denied meanwhile. `register` also takes
+`expectedGeneration`, `reason` and `distinctFrom`.
+
+| Field | Meaning |
+|---|---|
+| `type` | Required. Letters, digits, `.`, `_` and `-` |
+| `about` | Required. What the resource is and where its name comes from |
+| `parts` | `[{"name", "kind"?, "about"?}]`; `kind` is `text` (default) or `path`. Default: one text part, `name` |
+| `pool` | The pool that limits how many run at once |
+| `guard` | Patterns of commands that change an instance |
+| `starts` | Patterns of commands that start one |
+| `listing` | Text telling agents how to see what is running |
+
+A definition is at most 4 KB.
+
+## Keys
+
+A key is `type:part/part`, such as `sandbox:demo`, and is case-insensitive.
+A key covers every longer key that begins with its parts, and `type:` covers
+every instance: claims on `pod:test` and `pod:test/web` conflict, claims on
+`pod:test` and `pod:prod` do not.
+
+A `path` part is one folder or file, resolved against the working directory, and
+does not cover what is inside it; to claim a subtree, use a `path` resource.
+
+### Choose parts
+
+- Take each part from something every session can read: a name the tool lists, a
+  folder, a namespace. Say which in `about`.
+- Use a part, not a literal name: one type `broker` with `<name>`, not a type
+  per broker.
+- Order parts from wide to narrow (`ns`, then `name`), so that a shorter key
+  covers the longer ones. A pattern that names a later part must name the
+  earlier ones.
+- Use `"kind": "path"` when a folder identifies the instance, as with a stack run
+  from a checkout.
+
+## Patterns
+
+A pattern is the words of a command: a program and at least one more word.
+Words match ignoring case, and the program may be typed with a folder or `.exe`.
+Words are literal: no wildcards, and no quotes. A command matches when it has the
+pattern's words in order.
+
+| Pattern | Command | Key named |
+|---|---|---|
+| `k3d cluster stop\|delete <name>` | `k3d cluster delete dev` | `k3s:dev` |
+| `k3d cluster start <name=k3s-default>` | `k3d cluster start` | `k3s:k3s-default` |
+| `k3d image import --cluster\|-c <name=k3s-default>` | `k3d image import app.tar -c dev` | `k3s:dev` |
+| `docker stop broker-<name>` | `docker stop web broker-a` | `broker:a` |
+| `docker stop <name> --time\|-t <_>` | `docker stop -t 5 web` | `box:web` |
+| `appctl down --volumes\|-v` | `appctl down -v` | `app:` |
+| `appctl down --volumes\|-v` | `appctl down` | no match |
+| `aspire run --project <dir=.>` with a `path` part | `aspire run` | `aspire:` + the working folder |
+| `kubectl delete pod <name> -n <ns=default>` with parts `ns`, `name` | `kubectl -n test delete pod web` | `pod:test/web` |
+| `labctl.py stop <name>` | `python3 tools/labctl.py stop a` | `lab:a` |
+
+- `a|b`: alternatives. `<part=default>`: the default applies when the command
+  leaves the part out. `prefix-<name>`: only words with the prefix count, and the
+  key drops it.
+- `<_>`: a word, or a flag's value, that names nothing. Declare each flag of the
+  tool that takes a value and is not a name, or the value can be read as one
+  (`docker stop -t 5 web` would also name `5`).
+- A flag with no `<part>` after it must be present for the pattern to match.
+- The last positional part takes every further word: `docker stop a b` names two.
+- A script is written by its file name (`labctl.py`); the pattern also matches it
+  run through `python`, `node` or a shell. A pattern cannot start with the
+  interpreter, or with a wrapper such as `sudo`, `bash` or `cd`.
+
+The name cannot be read when the command spells it with `$`, a wildcard or a
+substitution, uses `-a` or `--all`, takes it from `xargs`, or the pattern has no
+part for it. The command then needs a claim on `type:`.
+
+## `guard` and `starts`
+
+`guard` commands need an exclusive claim on the key they name: stop, delete,
+rebuild, deploy. `starts` commands also need the instance recorded with `start`,
+which takes its pool place (not checked when the name cannot be read). Leave
+read-only commands out of both.
+
+## Overlap
+
+Two types may not own words that one command could match unless the registrar
+says why they differ; otherwise one resource gets two names. The comparison uses
+the positional words, not flags. `Overlap` shows the existing type in
+`data.type`. Use that type; or, when the two really differ, add the reason:
+
+```json
+{"sessionId": "<sessionId>",
+ "distinctFrom": {"broker": "any other container; brokers are the ones named broker-*"},
+ "definition": {"type": "container", "about": "Local containers, named as `docker ps` shows them",
+                "guard": ["docker stop|rm|restart <name> --time|-t <_>"]}}
+```
+
+A command that matches both types, such as `docker stop broker-a`, needs both claims (here with a
+`broker` type guarding `docker stop|rm broker-<name>`).
+
+## Change a definition
+
+Send the whole new definition with `expectedGeneration` (the type's `generation`
+from `inspect`) and a `reason`, which other sessions get as a host message.
+Registering an identical definition succeeds with `changed: false`.
+
+While the type is in use (a claim, a queued request, a barrier or a recorded
+instance has one of its keys), `parts` and `pool` cannot change and the type
+cannot be removed. `guard` and `starts` can always change: that is the way out of
+a bad pattern.
+
+## Remove or merge
+
+```json
+{"sessionId": "<sessionId>", "type": "mq", "into": "broker", "reason": "same containers as broker"}
+```
+
+`unregister` removes a type that is not in use. With `into`, which needs the same
+part kinds, the old name becomes an alias: its keys resolve to the new type, its
+notes move there, and older aliases follow. `unregister` on an alias removes the
+alias.
+
+## `listing` and `report`
+
+`listing` is text for agents, such as the command that shows what is running. You
+run it, then tell the ledger every instance of the type that is running:
+
+```json
+{"sessionId": "<sessionId>", "type": "sandbox", "running": ["sandbox:demo"]}
+```
+
+`report` returns `{unmanaged, absent, cleared}`. A running instance that nobody
+started is flagged `unmanaged` and takes a pool place. A recorded instance that is
+missing is cleared only when two reports at least 60 seconds apart both miss it,
+never while a live session's claim covers it, and never within 60 seconds of its
+`start`. Report only a complete answer from the tool: after an error, do not
+report.
+
+## Pools
+
+An **instance** pool limits the running instances of the types that name it; a
+**slot** pool limits `run` scripts. Types can share a pool. An unknown pool is refused (`UnknownPool`, with
+`data.pools`) unless the request says `newPool: true`, which creates it with
+size 1. Change a size with `set-policy`, after agreeing it with the sessions that
+use the pool:
+
+```json
+{"sessionId": "<sessionId>", "pool": "sandboxes", "size": 2, "reason": "agreed with the other sessions; RAM allows two"}
+```
+
+## The host file
+
+Optional, and edited only by a person: never create or change it. It is
+`~/.config/agents-local/resource-coordination/registry.json`
+(`RESOURCE_COORDINATION_REGISTRY` or `--registry` names another).
+
+```json
+{"root": "~/.resource-ledger",
+ "pools": [{"name": "sandboxes", "max": 3}, {"name": "builds", "kind": "slot", "size": 1, "locked": true}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `root` | The ledger's folder |
+| `log` | The guard's log file |
+| `guard` | The plugin whose copy of the guard enforces |
+| `clients` | How client processes are recognised for liveness |
+| `shadow` | The guard logs decisions and enforces nothing |
+| `pools` | `name`, `kind`, `size`, `max`, `locked`: `set-policy` cannot change a locked pool or exceed `max` |
+
+Other keys are ignored, with one warning that names them.

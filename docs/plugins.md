@@ -128,39 +128,28 @@ version.
   | This plugin, rooted at the skill folder | `../scripts/guard.py` |
   | A domain plugin that copies `hooks/` to its root and ships this skill under `skills/resource-coordination/` | `../skills/resource-coordination/scripts/guard.py` |
 
-- **One enforcing copy.** When several installed plugins ship the guard, the host
-  registry's `guard` key names the plugin whose copy enforces; every other copy
-  exits silently. Without the key, every copy enforces.
+- **One enforcing copy.** When several installed plugins ship the guard, the
+  [host file](../skills/resource-coordination/references/types.md#the-host-file)'s
+  `guard` key names the plugin whose copy enforces; every other copy exits
+  silently. Without the key, every copy enforces.
 - **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
   root) and does not run its hooks. Register them as a user-level Copilot hook
   instead, `~/.copilot/hooks/resource-coordination.json`, with the same
   `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
   `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
-  Use plain tool names in the matcher (`Bash|PowerShell|Edit|Write|...`): Copilot
+  Use plain tool names in the matcher (`Bash|PowerShell|Monitor`): Copilot
   compares those with its own and the Claude names, but treats any other matcher
   as a case-sensitive regex against its own lowercase names. Copilot sends
   Claude-style payloads to these hooks, so the guard's log records the client as
   `other`.
 
-### Ledger schema 3
+The ledger is at `~/.resource-ledger`. Update every client on a host together:
+copies of the plugin on different versions may not coordinate.
 
-This release keeps its ledger, schema 3, at `~/.resource-ledger`.
-
-- The engine refuses a schema 2 root with a `Schema` error that names the schema
-  3 root. Nothing migrates: sessions take fresh claims, and the user removes the
-  schema 2 root once no session uses it.
-- A host registry with Turn rules (`holder` or `route` modes, `target`,
-  `registered`, or a `mode` on a resource) fails validation with a message that
-  names the migration, and the guard allows every call, with a notice, until the
-  registry is fixed. A fragment with Turn rules is skipped on its own. Rewrite
-  those rules as `claim` or `use` rules with an `instance` condition.
-- Sessions on an older copy of the plugin use their own root and do not
-  coordinate with this one, so update every client on a host together.
-
-How the hook reads commands is in the skill's
-[guard-mode.md](../skills/resource-coordination/references/guard-mode.md); the
-registry format, rule modes and fragments are in
-[registry.md](../skills/resource-coordination/references/registry.md).
+[guard-mode.md](../skills/resource-coordination/references/guard-mode.md) says
+what the hook checks and how it reads a command;
+[types.md](../skills/resource-coordination/references/types.md) says how the
+resources it guards are registered.
 
 ## Publish
 
