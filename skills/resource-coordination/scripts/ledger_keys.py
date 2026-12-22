@@ -1,7 +1,7 @@
 """Canonical resource keys for the resource ledger.
 
 A key identity is ``type:`` followed by parts joined by ``/``. The bare ``type:``
-is the type root and covers every instance of the type. Parts are trimmed, case-folded and
+is the type root and covers every instance of the type. Parts are trimmed, case-folded, NFC and
 percent-encode ``%``, ``/`` and control characters, so a part value may itself
 contain slashes (an image repository, a folder path) without creating a deeper
 key. Both the engine and the guard import this module so that conflicts and
@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from typing import Mapping, Sequence
 
-TYPE_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+TYPE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?:/|$)")
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 
@@ -56,16 +57,18 @@ def part_value(value: object, kind: str = "text") -> str:
     if kind == "path":
         if os.name == "nt":
             # Git Bash spells C:\x as /c/x; both must give the same key.
-            value = _MSYS_DRIVE.sub(r"\1:/", value)
+            value = _MSYS_DRIVE.sub(r"\1:/", value.removeprefix("\\\\?\\"))
+            if value.startswith("/"):
+                raise KeyFormatError(f"{value!r} depends on the shell that reads it; use a path with a drive.")
         # One folder reached through a link or a short name must not get a second key.
         value = os.path.normcase(os.path.realpath(os.path.expanduser(value)))
     elif kind != "text":
         raise KeyFormatError(f"Unknown key part kind {kind!r}.")
-    return _encode(value.strip().casefold())
+    return _encode(unicodedata.normalize("NFC", value.strip().casefold()))
 
 
 def type_name(value: object) -> str:
-    if not isinstance(value, str) or not TYPE_NAME.match(value.casefold()):
+    if not isinstance(value, str) or not TYPE_NAME.fullmatch(value.casefold()):
         raise KeyFormatError(f"Invalid resource type name {value!r}.")
     return value.casefold()
 

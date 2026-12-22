@@ -25,6 +25,7 @@ PART = re.compile(r"([^<>]*)<([a-z_][a-z0-9_-]*)(?:=([^<>]+))?>")
 IGNORED = "_"  # `<_>` is a word that names nothing
 NOT_LITERAL = re.compile(r"""[*?$^+()\[\]{}"'`;&!\\]""")
 UNREADABLE = re.compile(r"""[$`*?\[\]{}%"']""")
+JOINED = re.compile(r"-[A-Za-z]{2,4}")  # one-letter flags in one word, as in `-af`
 EVERYTHING = re.compile(r"-a|--?all(?:-.*)?", re.I)
 # Never a command of their own: the reader looks through them or handles them itself.
 TRANSPARENT = (set(ledger_shell.WRAPPERS) | ledger_shell.SHELLS | ledger_shell.POWERSHELLS | {"cmd"}
@@ -130,7 +131,8 @@ class Pattern:
             return None
         found: dict[str, list[str]] = {slot.part: [] for slot in self.slots}
         words, seen, spelled = self._read(command.args, found)
-        if words is None or not all(seen & flags for flags in self.required):
+        joined = {f"-{letter}" for word in command.args if JOINED.fullmatch(word) for letter in word[1:]}
+        if words is None or not all((seen | joined) & flags for flags in self.required):
             return None
         at = 0
         for index, item in enumerate(self.positional):
@@ -254,6 +256,10 @@ class Type:
         names = [part["name"] for part in self.parts]
         self.guard = _patterns(raw, "guard", names)
         self.starts = _patterns(raw, "starts", names)
+        for pattern in self.starts:
+            named = {slot.part for slot in pattern.slots} - {IGNORED}
+            if named and named != set(names):
+                raise DefinitionError(f"starts: {pattern.source!r} must name every part: `start` records one instance")
         self.data = {"type": self.name, "about": self.about, "parts": self.parts, "pool": self.pool,
                      "guard": [p.source for p in self.guard], "starts": [p.source for p in self.starts],
                      "listing": self.listing}

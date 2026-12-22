@@ -64,6 +64,13 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(ledger_types.load({"types": []}), ({}, []))
 
 
+    def test_a_start_names_every_part_or_none(self):
+        parts = [{"name": "ns"}, {"name": "name"}]
+        with self.assertRaises(ledger_types.DefinitionError):
+            kind(parts=parts, starts=["podctl up <ns>"])
+        kind(parts=parts, starts=["podctl up", "podctl up <ns> <name>"])
+
+
 class MatchTests(unittest.TestCase):
     def test_positional_names_defaults_and_alternatives(self):
         k3s = kind("k3d cluster stop|delete <name=dev>")
@@ -108,6 +115,9 @@ class MatchTests(unittest.TestCase):
         wipe = kind("appctl down --volumes|-v")
         self.assertIsNone(keys(wipe, "appctl down"))
         self.assertEqual(keys(wipe, "appctl down -v"), ["k3s:"])
+        prune = kind("volctl prune --all|-a")
+        self.assertEqual(keys(prune, "volctl prune -af"), ["k3s:"])
+        self.assertIsNone(keys(prune, "volctl prune -f"))
         nodes = kind("docker stop k3d-<name>")
         self.assertEqual(keys(nodes, "docker stop web k3d-a"), ["k3s:a"])
         self.assertIsNone(keys(nodes, "docker stop web"))
