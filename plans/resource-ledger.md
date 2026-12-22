@@ -38,14 +38,10 @@ The README opens with these, and every review checks against them.
 
 ## Interface
 
-The lead settles exact names and error codes before the workers start.
-
-- `register {sessionId, definition, expectedGeneration?, reason?, distinctFrom?, newPool?}`,
-  `unregister {sessionId, type, reason, into?}`. `into` keeps the old name as an
-  alias. `join` and `inspect` return the registered types.
-- Definition: `type` and `about` are required. Optional: `parts` (default one text
-  part, `name`), `pool`, `guard`, `starts`, `listing` (text shown to agents).
-  At most 4 KB.
+- Definition: `type` and `about` are required. Optional: `parts`
+  (`[{"name", "kind"?: "text"|"path", "about"?}]`, default one text part, `name`),
+  `pool`, `guard`, `starts` (lists of patterns), `listing` (text shown to agents).
+  At most 4 KB. `ledger_types.Type(raw)` validates it for the engine and the guard.
 
   ```json
   {"type": "k3s", "about": "Local k3d Kubernetes clusters", "pool": "local-stack",
@@ -54,24 +50,43 @@ The lead settles exact names and error codes before the workers start.
    "listing": "k3d cluster list -o json"}
   ```
 
-- Pattern words are literal: `a|b` for alternatives, `<part>`, `<part=default>`,
-  `--flag|-f <part>`, and a literal prefix such as `k3d-<name>`. A path part
-  resolves against the working directory, so `<apphost=.>` works. Each pattern
-  needs a program and at least one more word.
+- Patterns are literal words: `a|b` for alternatives, `<part>`, `<part=default>`,
+  `--flag|-f <part>`, a literal prefix such as `k3d-<name>`, and `<_>` for a word or
+  flag value that names nothing. A flag without a part must be present. The last
+  positional part takes every further word. A path part resolves against the working
+  directory, so `<apphost=.>` works. A pattern needs a program and one more word.
 - A guarded command needs an exclusive claim on the key it names, or on the type
-  root when the name can't be read. `starts` also needs the instance recorded
-  with `start`; that check is skipped when the name can't be read.
-- Overlap compares word prefixes after expanding alternatives. If two types still
-  match one command, both claims are needed.
-- An identical registration succeeds and changes nothing. A different one returns
-  the existing definition; changing it needs its generation and a reason, and
-  posts a host message.
-- An unknown pool is refused with the list of pools unless `newPool` is set. New
-  pools start at 1, and `set-policy` changes them.
-- Agents run a type's listing themselves and report what runs. A report flags
-  unclaimed instances and clears vanished ones under the existing two-sightings rule.
-- Coordinator calls are exempt before any rule is considered.
-- One bad stored definition is skipped with a warning and never disables the rest.
+  root when the name can't be read (`$X`, `--all`, xargs, no part in the pattern).
+  `starts` also needs the instance recorded with `start`; that check is skipped when
+  the name can't be read.
+- Overlap compares positional words after expanding alternatives, flags aside. If
+  two types still match one command, both claims are needed.
+
+| Action | Request | Result and refusals |
+|---|---|---|
+| `register` | `definition`, `expectedGeneration?`, `reason?`, `distinctFrom?: {"<type>": "<why>"}`, `newPool?: true` | `{type, changed}`. Identical: success, `changed: false`. Different without a generation, or an alias's name: `Registered`. Stale generation: `Generation`. A change needs `reason` and posts a host message. Shared words: `Overlap`. Pool not known: `UnknownPool`, unless `newPool` creates it with size 1. Parts or pool changed in use: `Conflict` |
+| `unregister` | `type`, `reason`, `into?` | `{removed, into}`. In use: `Conflict`. `into` needs the same part kinds; it keeps the old name as an alias, moves notes, and re-points older aliases. Naming an alias removes the alias |
+| `report` | `type`, `running: [<key>]` | `{unmanaged, absent, cleared}`. Flags instances nobody started; clears one that two reports at least 60 s apart both miss, never while a live session's claim covers it or within 60 s of its `start` |
+| `run` | adds `newPool?: true` | Creates the named slot pool with size 1 |
+| `join`, `inspect` | | Also return `types` (each definition with `generation` and `aliases`) and `warnings` |
+
+- `Registered`, `Overlap` and `Conflict` carry the existing entry in `data.type`;
+  `Unregistered` (a key of an unknown type, in any request) carries `data.types`;
+  `UnknownPool` carries `data.pools`. `Registered` and `Overlap` exit 3, the other
+  two exit 2.
+- In use means a claim in any state, a queued request, a barrier or a recorded
+  instance has a key of the type. Keys are resolved (alias, folder spelling) inside
+  the transaction that uses them.
+- State: `types: {name: {definition, generation, by, at, reason, distinctFrom}}`,
+  `aliases: {old: name}`, `pools: {name: {kind, size, ...}}`. `listings` goes.
+  A snapshot without `types` or `aliases` reads as having none.
+- Host file (`ledger_registry.load`): `root`, `log`, `guard`, `clients`, `shadow`,
+  and `pools` (`name`, `kind?`, `size?`, `max?`, `locked?`). Any other key is
+  ignored, with one warning that names them all.
+- The guard reads `state.json` directly and considers shell tools only.
+  Coordinator calls are exempt before any rule is considered.
+- One bad stored definition is skipped with a warning, never disables the rest, and
+  can be registered over.
 
 ## Removed
 
