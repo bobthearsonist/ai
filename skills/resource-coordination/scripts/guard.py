@@ -236,11 +236,11 @@ def holder_lines(state: dict, mine: list[str], session: str, wanted: list[str], 
                 repaired = {"resolved": "<what you repaired>"} if claim.get("state") == "attention" else {}
                 lines += call("release", owner, claimIds=[claim.get("id")], **repaired)
             continue
-        session = sessions.get(owner, {})
+        holder = sessions.get(owner, {})
         status = claim.get("state", "held") + (", busy" if claim.get("busy") else "")
-        lines.append(f"- {shown} ({status}): \"{claim.get('purpose') or session.get('purpose', '?')}\" "
+        lines.append(f"- {shown} ({status}): \"{claim.get('purpose') or holder.get('purpose', '?')}\" "
                      f"since {claim.get('created', '?')}")
-        gone = claim.get("state") == "orphaned" or claim.get("state") == "attention" and session.get("left")
+        gone = claim.get("state") == "orphaned" or claim.get("state") == "attention" and holder.get("left")
         if gone and claim.get("busy"):
             lines.append("  Its session is gone but its processes still run; wait for them.")
         elif gone:
