@@ -11,7 +11,7 @@ This page is for the **terminal Copilot CLI** (`copilot`). VS Code's native Copi
 | Instructions | `~/AI/AGENTS.md` |
 | Skills | `~/AI/skills-without-plugins` (see [Plugins](plugins.md)) |
 | Agents | `~/AI/agents-without-plugins` |
-| Permissions | `~/AI/permissions/permissions.yaml` |
+| Permissions | `~/AI/.rulesync/permissions.jsonc` (see [Permissions](permissions.md)) |
 
 ## Copilot CLI paths
 
@@ -223,7 +223,7 @@ This is separate from VS Code's native Copilot MCP config:
 %APPDATA%\Code - Insiders\User\mcp.json
 ```
 
-Use `~/AI/permissions/permissions.yaml` as the human-edited source of truth, then sync/apply it to the specific client config.
+Permission rules live in `~/AI/.rulesync/permissions.jsonc` and reach Copilot CLI through a hook; see [Permissions](permissions.md).
 
 ## Validation
 

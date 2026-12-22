@@ -57,7 +57,7 @@ mkdir -p ~/.claude ~/.copilot ~/.config/opencode
 
 This repo is a portability layer, not a dumping ground. It keeps the shared contract in one place and lets the actual skill sources live where they make sense.
 
-**Source of truth:** `AGENTS.md` for shared instructions, `external-skills.yaml` for repo-managed skills, `local.yaml.example` for the collection template, `rules/` for tiny constraints, `prompts/` for reusable prompt text, `permissions/permissions.yaml` for client permissions, and `setup.sh` plus `scripts/` for automation.
+**Source of truth:** `AGENTS.md` for shared instructions, `external-skills.yaml` for repo-managed skills, `local.yaml.example` for the collection template, `rules/` for tiny constraints, `prompts/` for reusable prompt text, `.rulesync/permissions.jsonc` for client permissions (see [Permissions](docs/permissions.md)), and `setup.sh` plus `scripts/` for automation.
 
 **Local machine config:** `local.yaml` is gitignored and points at your personal, work, or team skill repos. This is where paths differ by machine.
 

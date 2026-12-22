@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        // The file test keeps a checkout without the guard from blocking every Copilot tool call.
+        // sh -c because OpenCode runs hooks in Bun's shell.
+        "command": "sh -c 'g=\"$HOME/ai/.rulesync/hooks/permission-guard.sh\"; [ ! -f \"$g\" ] || exec sh \"$g\"'",
+        "timeout": 10,
+      },
+    ],
+  },
+}
