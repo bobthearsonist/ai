@@ -1,6 +1,6 @@
 ---
 name: local-worker
-description: Hand bounded work to a local model on this machine to save cloud tokens. Use when triaging a failing test run or a large log, locating where something is handled or what calls it, reproducing a bug to a file and line, or implementing a fully specified, test-backed change of roughly 30-150 lines, and the user has not asked you to do it yourself. Not for security-sensitive code, design decisions, tiny edits or drafting text for people.
+description: Check this skill BEFORE you run a test suite to find out what fails and why, read through a large log, search a codebase for where something is handled or every caller of a function, or write a fully specified, test-backed change of roughly 30-150 lines. It hands that work to a local model on this machine (no cloud tokens) and returns a short verified report, so you only read the result. Skip it for security-sensitive code, design decisions, tiny edits, text written for people, or when the user asks you to do the work yourself.
 ---
 
 # Local worker
