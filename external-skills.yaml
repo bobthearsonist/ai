@@ -65,6 +65,10 @@ skills:
     type: internal
     description: Shared resource claims, FIFO runtime access, and pinned adapter execution
 
+  - name: local-worker
+    type: internal
+    description: Hand bounded investigate, verify and implement tasks to a local model
+
   - name: skill-promotion
     type: internal
     description: Promote validated memory observations into reusable skills
