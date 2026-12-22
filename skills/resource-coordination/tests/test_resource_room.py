@@ -1,8 +1,8 @@
 """Tests for the schema 3 resource ledger engine and its CLI.
 
-Most tests drive the in-process ``Ledger`` with a fake process table, clock and
-listing runner. Only a handful of tests start real processes: the CLI, the
-concurrent-claim race, run scripts, real listing deadlines and Windows liveness.
+Most tests drive the in-process ``Ledger`` with a fake process table and clock.
+Only a handful of tests start real processes: the CLI, the concurrent-claim and
+registration races, run scripts and Windows liveness.
 """
 import copy
 import hashlib
@@ -28,23 +28,23 @@ import resource_room_operations as operations  # noqa: E402
 
 REGISTRY = {
     "clients": [{"exe": "claude.exe", "cmdline": None}, {"exe": "node.exe", "cmdline": "copilot"}],
-    "listingTtlSeconds": 60,
     "pools": {
         "local-stack": {"kind": "instance", "size": 1, "max": 3, "locked": False},
-        "builds": {"kind": "slot", "size": 1},
-        "pinned": {"kind": "instance", "size": 1, "locked": True},
+        "builds": {"kind": "slot", "size": 1, "max": None, "locked": False},
+        "pinned": {"kind": "instance", "size": 1, "max": None, "locked": True},
     },
-    "types": {
-        "k3d-cluster": {
-            "type": "k3d-cluster", "parts": [{"name": "name", "kind": "text"}], "pool": "local-stack",
-            "listing": {"command": ["list-k3d"], "format": "json-array", "parts": {"name": "name"},
-                        "running": "serversRunning", "timeoutSeconds": 20},
-        },
-        "locked-thing": {"type": "locked-thing", "parts": [{"name": "name", "kind": "text"}], "pool": "pinned"},
-        "broker": {"type": "broker", "parts": [{"name": "host"}, {"name": "queue"}], "pool": None},
-    },
-    "resources": [{"key": "docker:vm", "contains": ["k3d-cluster:"]}],
 }
+
+
+def definition(name, **fields):
+    return {"type": name, "about": f"Test {name}", **fields}
+
+
+# Registered by the first session that joins a test's ledger.
+TYPES = [definition(name) for name in ("repo", "tool", "candidate", "squash", "stack", "a")] + [
+    definition("k3d-cluster", pool="local-stack"),
+    definition("broker", parts=[{"name": "host"}, {"name": "queue"}]),
+]
 
 
 def key(identity, mode="exclusive"):
@@ -104,8 +104,7 @@ class Agent:
             self.pids.append(pid)
             parent = pid
         self.client_pid, self.cli_pid = self.pids[0], self.pids[-1]
-        options = {"processes": world.procs, "listing_runner": world.run_listing, "boot": lambda: world.boot,
-                   "caller": {"pid": self.cli_pid}}
+        options = {"processes": world.procs, "boot": lambda: world.boot, "caller": {"pid": self.cli_pid}}
         if not real_time:
             options.update(clock=world.clock, sleep=self.sleep)
         self.ledger = rr.Ledger(world.root, world.registry, **options)
@@ -129,7 +128,14 @@ class Agent:
     def join(self, **fields):
         data = self.call("join", {"purpose": self.name, "roomKey": "shared-room", **fields})
         self.sid, self.rid = data["sessionId"], data["roomId"]
+        if not self.world.seeded:
+            self.world.seeded = True
+            for item in TYPES:
+                self.register(item)
         return data
+
+    def register(self, raw, **fields):
+        return self.call("register", definition=raw, **fields)
 
     def claim(self, *keys, mode="exclusive", **fields):
         resources = [key(item, mode) if isinstance(item, str) else item for item in keys]
@@ -137,6 +143,9 @@ class Agent:
 
     def release(self, claim):
         return self.call("release", claimIds=[claim["claimId"]])
+
+    def report(self, *running, kind="k3d-cluster"):
+        return self.call("report", type=kind, running=list(running))
 
     def start(self, instance, **fields):
         return self.call("start", roomId=self.rid, instance=instance, **fields)
@@ -158,8 +167,7 @@ class LedgerCase(unittest.TestCase):
         self.boot = "boot-1"
         self.next_pid = 100
         self.registry = copy.deepcopy(REGISTRY)
-        self.outputs = {}
-        self.listing_calls = []
+        self.seeded = False
         patcher = mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -168,13 +176,6 @@ class LedgerCase(unittest.TestCase):
             os.environ.pop(name, None)
 
     # -- fakes and helpers
-
-    def run_listing(self, command, timeout):
-        self.listing_calls.append(list(command))
-        output = self.outputs.get(command[0], "[]")
-        if isinstance(output, Exception):
-            raise output
-        return output
 
     def agent(self, name="agent", exes=("claude.exe", "pwsh.exe"), cmdlines=None, join=True, real_time=False):
         item = Agent(self, name, list(exes), cmdlines, real_time)
@@ -244,13 +245,6 @@ class ConflictTests(LedgerCase):
         first.release(held)
         root = second.claim("k3d-cluster:", mode="shared")
         self.assertTrue(root["claimId"])
-
-    def test_registry_contains_links_extend_a_claim(self):
-        first, second = self.agent("first"), self.agent("second")
-        first.claim("docker:vm")
-        self.fails("Conflict", second.claim, "k3d-cluster:anything")
-        third = self.agent("third")
-        self.fails("Conflict", third.claim, "docker:vm")
 
     def test_shared_claims_coexist_and_block_exclusive(self):
         first, second = self.agent("first"), self.agent("second")
@@ -328,6 +322,7 @@ class SessionTests(LedgerCase):
         self.assertFalse(view["bootChanged"])
         self.assertEqual(self.state()["revision"], before)
         self.assertEqual({item["name"] for item in view["pools"]}, {"local-stack", "builds", "pinned"})
+        self.assertEqual(view["warnings"], [])
 
     def test_client_session_is_recorded_or_taken_from_the_harness(self):
         first = self.agent("first", join=False)
@@ -729,7 +724,7 @@ class PoolTests(LedgerCase):
     def test_start_validates_the_instance_key(self):
         agent = self.agent("a")
         agent.claim("k3d-cluster:")
-        self.fails("Invalid", agent.start, "unknown-type:dev")
+        self.fails("Unregistered", agent.start, "unknown-type:dev")
         self.fails("Invalid", agent.start, "k3d-cluster:")
         self.fails("Invalid", agent.start, "broker:onlyhost")
 
@@ -791,7 +786,7 @@ class PoolTests(LedgerCase):
         error = self.fails("Locked", first.call, "set-policy", pool="local-stack", size=4, reason="because")
         self.assertIn("capped", str(error))
         self.fails("Invalid", first.call, "set-policy", pool="local-stack", size=0, reason="because")
-        self.fails("Invalid", first.call, "set-policy", pool="nope", size=2, reason="because")
+        self.fails("UnknownPool", first.call, "set-policy", pool="nope", size=2, reason="because")
         info = first.call("set-policy", pool="local-stack", size=3, reason="three stacks fit this host")
         self.assertEqual((info["size"], info["free"]), (3, 3))
         recorded = self.state()["pools"]["local-stack"]
@@ -821,141 +816,87 @@ class PoolTests(LedgerCase):
 
     def test_unmanaged_instances_count_against_the_pool(self):
         agent = self.agent("a")
-        self.outputs["list-k3d"] = json.dumps([{"name": "Stray", "serversRunning": 1},
-                                               {"name": "Off", "serversRunning": 0}])
-        view = agent.call("inspect", detect=True)
-        self.assertEqual(view["detected"], ["k3d-cluster"])
-        self.assertEqual([(item["key"], item["source"]) for item in self.state()["instances"]],
-                         [("k3d-cluster:stray", "unmanaged")])
-        self.assertEqual(self.pool(view)["used"], 1)
+        self.assertEqual(agent.report("k3d-cluster:Stray")["unmanaged"], ["k3d-cluster:stray"])
+        self.assertEqual(self.pool(agent.call("inspect"))["used"], 1)
         agent.claim("k3d-cluster:new")
         error = self.fails("Capacity", agent.start, "k3d-cluster:new")
         self.assertEqual(error.data["idle"], ["k3d-cluster:stray"])
 
     def test_starting_an_unmanaged_instance_converts_it_without_a_second_place(self):
         agent = self.agent("a")
-        self.outputs["list-k3d"] = json.dumps([{"name": "x", "serversRunning": 1}])
-        agent.call("inspect", detect=True)
+        agent.report("k3d-cluster:x")
         agent.claim("k3d-cluster:x")
         self.assertTrue(agent.start("k3d-cluster:x")["converted"])
         self.assertEqual([(item["source"], item["startedBy"]) for item in self.state()["instances"]],
                          [("managed", agent.sid)])
         self.assertEqual(self.pool(agent.call("inspect"))["used"], 1)
 
-
-# ---------------------------------------------------------------------- listings and adoption
-
-class ListingTests(LedgerCase):
-    def detect(self, agent=None):
-        return (agent or self.agent("detector")).call("inspect", detect=True)
-
-    def test_json_array_format_and_the_running_field(self):
-        self.outputs["list-k3d"] = json.dumps([{"name": "A", "serversRunning": 2}, {"name": "B", "serversRunning": 0}])
-        self.detect()
-        self.assertEqual([item["key"] for item in self.state()["instances"]], ["k3d-cluster:a"])
-        self.assertEqual(self.state()["listings"]["k3d-cluster"]["seen"],
-                         [{"key": "k3d-cluster:a", "running": True}, {"key": "k3d-cluster:b", "running": False}])
-
-    def test_json_lines_format(self):
-        self.registry["types"]["k3d-cluster"]["listing"]["format"] = "json-lines"
-        self.outputs["list-k3d"] = '{"name": "A", "serversRunning": "1"}\n\n{"name": "B", "serversRunning": "0"}\n'
-        self.detect()
-        self.assertEqual([item["key"] for item in self.state()["instances"]], ["k3d-cluster:a"])
-
-    def test_lines_format_gives_the_whole_line_to_the_single_part(self):
-        self.registry["types"]["k3d-cluster"]["listing"] = {"command": ["list-k3d"], "format": "lines"}
-        self.outputs["list-k3d"] = "Alpha\n  Beta  \n\n"
-        self.detect()
-        self.assertEqual(sorted(item["key"] for item in self.state()["instances"]),
-                         ["k3d-cluster:alpha", "k3d-cluster:beta"])
-
-    def test_without_a_running_field_every_listed_instance_runs(self):
-        self.registry["types"]["k3d-cluster"]["listing"].pop("running")
-        self.outputs["list-k3d"] = json.dumps([{"name": "A"}])
-        self.detect()
-        self.assertEqual(len(self.state()["instances"]), 1)
-
-    def test_a_failing_listing_is_recorded_without_reconciling_or_breaking_claims(self):
+    def test_the_host_file_locks_or_caps_a_size_the_ledger_recorded(self):
         agent = self.agent("a")
-        agent.claim("k3d-cluster:a")
-        agent.start("k3d-cluster:a")
-        self.outputs["list-k3d"] = ledger_proc.ListingError("boom")
-        self.clock.now += 1000
-        self.detect(agent)
-        self.clock.now += 1000
-        self.detect(agent)
-        record = self.state()["listings"]["k3d-cluster"]
-        self.assertEqual((record["ok"], record["error"], record["seen"]), (False, "boom", []))
-        self.assertEqual([item["absentSince"] for item in self.state()["instances"]], [None])
-        agent.claim("k3d-cluster:z", mode="shared")
+        agent.call("set-policy", pool="local-stack", size=3, reason="three")
+        for host, size in (({"max": 2}, 2), ({"locked": True, "size": None}, 3), ({"locked": True, "size": 1}, 1),
+                           ({"size": 5}, 3)):
+            agent.ledger.registry["pools"]["local-stack"] = {"kind": "instance", **host}
+            self.assertEqual(self.pool(agent.call("inspect"))["size"], size, host)
 
-    def test_listing_ttl_cache(self):
-        agent = self.agent("a")
-        self.outputs["list-k3d"] = "[]"
-        self.detect(agent)
-        self.detect(agent)
-        self.assertEqual(len(self.listing_calls), 1)
-        self.clock.now += 61
-        self.detect(agent)
-        self.assertEqual(len(self.listing_calls), 2)
 
-    def test_an_instance_is_cleared_only_by_two_misses_one_ttl_apart(self):
+# ---------------------------------------------------------------------- reports and adoption
+
+class ReportTests(LedgerCase):
+    def started(self):
         agent = self.agent("a")
         held = agent.claim("k3d-cluster:a")
         agent.start("k3d-cluster:a")
-        self.outputs["list-k3d"] = "[]"
+        return agent, held
+
+    def test_an_instance_is_cleared_by_two_misses_a_minute_apart_and_never_under_a_live_claim(self):
+        agent, held = self.started()
         self.clock.now += 100
-        self.detect(agent)
-        self.assertIsNotNone(self.state()["instances"][0]["absentSince"])
+        self.assertEqual(agent.report()["absent"], ["k3d-cluster:a"])
         self.clock.now += 100
-        self.detect(agent)
-        self.assertEqual(len(self.state()["instances"]), 1, "a live session's claim protects it")
+        self.assertEqual(agent.report(), {"unmanaged": [], "absent": ["k3d-cluster:a"], "cleared": []})
         agent.release(held)
-        self.clock.now += 100
-        self.detect(agent)
+        self.assertEqual(agent.report()["cleared"], ["k3d-cluster:a"])
         self.assertEqual(self.state()["instances"], [])
 
-    def test_a_single_miss_or_a_fresh_start_does_not_clear(self):
-        agent = self.agent("a")
-        held = agent.claim("k3d-cluster:a")
-        agent.start("k3d-cluster:a")
+    def test_a_single_miss_a_fresh_start_or_a_sighting_does_not_clear(self):
+        agent, held = self.started()
         agent.release(held)
-        self.outputs["list-k3d"] = "[]"
-        self.clock.now += 5
-        self.detect(agent)
-        self.assertEqual(len(self.state()["instances"]), 1, "the first miss only marks the instance")
-        self.clock.now += 30
-        self.detect(agent)
-        self.assertEqual(len(self.state()["instances"]), 1, "a cached listing is not a second miss")
+        for seconds in (5, 30):
+            self.clock.now += seconds
+            self.assertEqual(agent.report()["cleared"], [])
         self.clock.now += 61
-        self.outputs["list-k3d"] = json.dumps([{"name": "a", "serversRunning": 1}])
-        self.detect(agent)
+        self.assertEqual(agent.report("k3d-cluster:a"), {"unmanaged": [], "absent": [], "cleared": []})
         self.assertIsNone(self.state()["instances"][0]["absentSince"])
+        self.assertEqual(agent.report()["cleared"], [])
 
-    def test_adopt_clears_an_instance_that_is_gone(self):
-        first, second = self.agent("first"), self.agent("second")
-        held = first.claim("k3d-cluster:a")
-        first.start("k3d-cluster:a")
+    def test_an_old_report_does_not_bring_back_a_stopped_instance(self):
+        agent, _ = self.started()
+        agent.call("stopped", instance="k3d-cluster:a")
+        self.clock.now += 59
+        self.assertEqual(agent.report("k3d-cluster:a")["unmanaged"], [])
+        self.clock.now += 2
+        self.assertEqual(agent.report("k3d-cluster:a")["unmanaged"], ["k3d-cluster:a"])
+
+    def test_running_keys_are_validated(self):
+        agent = self.agent("a")
+        for bad in ("repo:x", "k3d-cluster:"):
+            self.fails("Invalid", agent.call, "report", type="k3d-cluster", running=[bad])
+        self.fails("Invalid", agent.call, "report", type="k3d-cluster", running="k3d-cluster:a")
+        self.fails("Unregistered", agent.call, "report", type="nope", running=[])
+
+    def test_adopting_an_instance_takes_the_claim(self):
+        first, held = self.started()
+        second = self.agent("second")
+        self.fails("Conflict", second.call, "adopt", roomId=second.rid, instance="k3d-cluster:a")
         first.release(held)
-        self.clock.now += 61
-        self.outputs["list-k3d"] = "[]"
         result = second.call("adopt", roomId=second.rid, instance="k3d-cluster:a")
-        self.assertEqual(result, {"instance": "k3d-cluster:a", "cleared": True})
-        self.assertEqual(self.state()["instances"], [])
-        self.fails("Invalid", second.call, "adopt", roomId=second.rid, instance="k3d-cluster:a")
-
-    def test_adopt_does_not_clear_an_instance_the_listing_may_not_show_yet(self):
-        first, second = self.agent("first"), self.agent("second")
-        held = first.claim("k3d-cluster:a")
-        first.start("k3d-cluster:a")
-        first.release(held)
-        self.outputs["list-k3d"] = "[]"
-        self.assertFalse(second.call("adopt", roomId=second.rid, instance="k3d-cluster:a")["cleared"])
-        self.assertEqual(len(self.state()["instances"]), 1)
+        self.assertEqual(result["instance"]["startedBy"], second.sid)
+        self.fails("Invalid", second.call, "adopt", roomId=second.rid, instance="k3d-cluster:gone")
 
     def test_adopting_an_unmanaged_instance_needs_the_flag_and_makes_it_managed(self):
         agent, other = self.agent("a"), self.agent("other")
-        self.outputs["list-k3d"] = json.dumps([{"name": "x", "serversRunning": 1}])
+        agent.report("k3d-cluster:x")
         self.fails("Invalid", agent.call, "adopt", roomId=agent.rid, instance="k3d-cluster:x")
         result = agent.call("adopt", roomId=agent.rid, instance="k3d-cluster:x", unmanaged=True)
         self.assertEqual(result["instance"]["source"], "managed")
@@ -963,35 +904,216 @@ class ListingTests(LedgerCase):
         self.fails("Conflict", other.call, "adopt", roomId=other.rid, instance="k3d-cluster:x", unmanaged=True)
 
     def test_adopting_an_instance_behind_an_orphaned_claim_points_at_the_claim(self):
-        dead, other = self.agent("dead"), self.agent("other")
-        held = dead.claim("k3d-cluster:a")
-        dead.start("k3d-cluster:a")
-        self.outputs["list-k3d"] = json.dumps([{"name": "a", "serversRunning": 1}])
+        dead, held = self.started()
+        other = self.agent("other")
         dead.die()
         error = self.fails("Orphaned", other.call, "adopt", roomId=other.rid, instance="k3d-cluster:a")
         self.assertEqual(error.data["claimId"], held["claimId"])
 
-    def test_a_listing_that_hangs_is_killed_at_its_deadline(self):
-        self.registry["types"]["k3d-cluster"]["listing"].update(
-            command=[sys.executable, "-c", "import time; time.sleep(60)"], timeoutSeconds=1)
-        agent = rr.Ledger(self.root, self.registry, processes=self.procs, boot=lambda: self.boot,
-                          caller={"pid": 1})
-        started = time.monotonic()
-        agent.call("inspect", {"detect": True})
-        self.assertLess(time.monotonic() - started, 15)
-        record = json.loads((self.root / "state.json").read_text(encoding="utf-8"))["data"]["listings"]["k3d-cluster"]
-        self.assertFalse(record["ok"])
-        self.assertIn("timed out", record["error"])
 
+# ---------------------------------------------------------------------- registered types
 
-# ---------------------------------------------------------------------- run
+class TypeTests(LedgerCase):
+    def stored(self, name):
+        return self.state()["types"][name]
+
+    def test_register_is_idempotent_and_a_change_needs_the_generation_and_a_reason(self):
+        agent = self.agent("a")
+        raw = definition("queue", listing="broker list", guard=["broker purge <name>"])
+        self.assertTrue(agent.register(raw)["changed"])
+        again = agent.register(raw)
+        self.assertEqual((again["changed"], again["type"]["generation"], again["type"]["listing"]),
+                         (False, 1, "broker list"))
+        changed = dict(raw, about="Broker queues")
+        error = self.fails("Registered", agent.register, changed)
+        self.assertEqual((error.exit_code, error.data["type"]["about"]), (3, "Test queue"))
+        self.fails("Generation", agent.register, changed, expectedGeneration=7, reason="clearer")
+        self.fails("Invalid", agent.register, changed, expectedGeneration=1)
+        self.assertEqual(agent.register(changed, expectedGeneration=1, reason="clearer")["type"]["generation"], 2)
+        self.assertIn("Type queue changed by session 'a': clearer", [m["text"] for m in self.state()["messages"]])
+        self.fails("Generation", agent.register, definition("new"), expectedGeneration=1)
+        self.fails("Invalid", agent.register, {"type": "new"})
+
+    def test_unregistered_keys_name_what_is_registered(self):
+        agent = self.agent("a")
+        for attempt in (lambda: agent.claim("nope:x"), lambda: agent.call("note", key="nope:x", text="n"),
+                        lambda: agent.call("stopped", instance="nope:x")):
+            error = self.fails("Unregistered", attempt)
+            self.assertEqual((error.exit_code, error.data["types"]["repo"]), (2, "Test repo"))
+            self.assertIn("k3d-cluster", str(error))
+
+    def test_shared_words_need_a_reason_why_they_differ(self):
+        agent = self.agent("a")
+        agent.register(definition("one", guard=["mytool stop <name>"]))
+        second = definition("two", guard=["mytool stop|drop <name>"])
+        error = self.fails("Overlap", agent.register, second)
+        self.assertEqual((error.exit_code, error.data["type"]["type"]), (3, "one"))
+        self.assertIn("mytool stop <name>", str(error))
+        self.assertIn("mytool stop|drop <name>", str(error))
+        for bad in ({"missing": "why"}, {"one": " "}, {"two": "why"}):
+            self.fails("Invalid", agent.register, second, distinctFrom=bad)
+        agent.register(second, distinctFrom={"one": "another cluster"})
+        agent.register(dict(second, about="Two"), expectedGeneration=1, reason="reword")
+        self.assertEqual(self.stored("two")["distinctFrom"], {"one": "another cluster"})
+        # The reason on either record is enough.
+        agent.register(definition("one", guard=["mytool stop|drop <name>"]), expectedGeneration=1, reason="wider")
+        agent.call("unregister", type="one", reason="gone")
+        self.assertEqual(self.stored("two")["distinctFrom"], {})
+
+    def test_guard_words_change_while_another_session_holds_the_type(self):
+        first, second = self.agent("first"), self.agent("second")
+        raw = definition("box", guard=["mytool stop <name>"])
+        first.register(raw)
+        first.claim("box:a")
+        result = second.register(definition("box", about="Boxes"), expectedGeneration=1, reason="rule was too broad")
+        self.assertEqual(result["type"]["guard"], [])
+
+    def assert_in_use(self, agent):
+        for raw in (definition("k3d-cluster", pool="local-stack", parts=[{"name": "cluster"}]),
+                    definition("k3d-cluster")):
+            error = self.fails("Conflict", agent.register, raw, expectedGeneration=1, reason="r")
+            self.assertEqual(error.data["type"]["type"], "k3d-cluster")
+        self.fails("Conflict", agent.call, "unregister", type="k3d-cluster", reason="r")
+        self.fails("Conflict", agent.call, "unregister", type="k3d-cluster", reason="r", into="repo")
+
+    def test_parts_pool_and_removal_are_refused_while_a_claim_or_instance_has_a_key(self):
+        agent = self.agent("a")
+        held = agent.claim("k3d-cluster:a", mode="shared")
+        self.assert_in_use(agent)
+        agent.release(held)
+        held = agent.claim("k3d-cluster:a")
+        agent.start("k3d-cluster:a")
+        agent.release(held)
+        self.assert_in_use(agent)
+
+    def test_a_queued_request_or_a_barrier_is_use_too(self):
+        holder, waiter = self.agent("holder"), self.agent("waiter")
+        holder.claim("k3d-cluster:a")
+        holder.start("k3d-cluster:a")
+        waiter.claim("k3d-cluster:b")
+
+        def only_the_queued_start():
+            waiter.hook = None
+            with holder.ledger.txn("test", holder.sid) as state:
+                kept = state["claims"], state["instances"]
+                state["claims"], state["instances"] = [], []
+            self.assert_in_use(holder)
+            with holder.ledger.txn("test", holder.sid) as state:
+                state["claims"], state["instances"] = kept
+
+        waiter.hook = only_the_queued_start
+        self.fails("Timeout", waiter.start, "k3d-cluster:b", wait={"timeoutMs": 100, "pollMs": 50})
+
+        third = self.agent("third")
+
+        def only_the_queued_claim():
+            third.hook = None
+            with holder.ledger.txn("test", holder.sid) as state:
+                state["claims"], state["instances"] = [], []
+            self.assert_in_use(holder)
+
+        third.hook = only_the_queued_claim
+        third.claim("k3d-cluster:a", wait={"timeoutMs": 5000, "pollMs": 50})
+
+        with holder.ledger.txn("test", holder.sid) as state:
+            state["claims"] = []
+        holder.call("cohort", roomId=holder.rid, expectedGeneration=0, candidate="c", cohort=[holder.sid],
+                    resources=[key("k3d-cluster:z")])
+        self.assert_in_use(holder)
+
+    def test_one_bad_stored_definition_is_skipped_and_can_be_replaced(self):
+        agent = self.agent("a")
+        for name in ("repo", "tool"):
+            with agent.ledger.txn("test", agent.sid) as state:
+                state["types"][name] = {"definition": {"type": name}}
+        view = agent.call("inspect")
+        self.assertEqual(len(view["warnings"]), 2)
+        self.assertNotIn("repo", [item["type"] for item in view["types"]])
+        agent.claim("a:x")
+        self.fails("Unregistered", agent.claim, "repo:x")
+        self.assertTrue(agent.register(definition("repo"))["changed"])
+        agent.claim("repo:x")
+        agent.call("unregister", type="tool", reason="broken")
+        self.assertEqual(agent.call("inspect")["warnings"], [])
+
+    def test_types_outlive_the_session_that_registered_them(self):
+        first = self.agent("first")
+        first.register(definition("mine"))
+        first.call("leave")
+        second = self.agent("second")
+        second.register(definition("theirs"))
+        second.die()
+        self.clock.now += 8 * 86400
+        self.boot = "boot-2"
+        third = self.agent("third")
+        names = [item["type"] for item in third.call("inspect")["types"]]
+        self.assertLessEqual({"mine", "theirs", "repo"}, set(names))
+        self.assertEqual(names, sorted(names))
+        third.claim("mine:x", "theirs:x")
+
+    def test_into_keeps_the_old_name_working(self):
+        agent = self.agent("a")
+        for name in ("oldest", "old"):
+            agent.register(definition(name, pool="local-stack"))
+        agent.call("note", key="old:x", text="kept")
+        agent.call("unregister", type="oldest", reason="same thing", into="old")
+        self.fails("Invalid", agent.call, "unregister", type="old", reason="r", into="broker")
+        self.fails("Invalid", agent.call, "unregister", type="old", reason="r", into="oldest")
+        result = agent.call("unregister", type="old", reason="same thing", into="k3d-cluster")
+        self.assertEqual(result, {"removed": "old", "into": "k3d-cluster"})
+        self.assertEqual(self.state()["aliases"], {"old": "k3d-cluster", "oldest": "k3d-cluster"})
+        self.assertEqual(self.state()["notes"]["k3d-cluster:x"][0]["text"], "kept")
+        held = agent.claim("Oldest:x")
+        self.assertEqual(held["claim"]["resources"][0]["identity"], "k3d-cluster:x")
+        self.assertEqual(agent.start("old:x")["instance"]["key"], "k3d-cluster:x")
+        self.assertEqual(agent.report("old:x", kind="oldest"), {"unmanaged": [], "absent": [], "cleared": []})
+        self.assertTrue(agent.call("stopped", instance="old:x")["wasRecorded"])
+        error = self.fails("Registered", agent.register, definition("old"))
+        self.assertEqual(error.data["type"]["aliases"], ["old", "oldest"])
+        agent.call("unregister", type="old", reason="unused")
+        self.assertEqual(self.state()["aliases"], {"oldest": "k3d-cluster"})
+        agent.release(held)
+        agent.call("unregister", type="k3d-cluster", reason="unused")
+        self.assertEqual(self.state()["aliases"], {})
+
+    def test_a_waiter_on_an_alias_queues_the_real_key(self):
+        holder, waiter = self.agent("holder"), self.agent("waiter")
+        holder.register(definition("old"))
+        holder.call("unregister", type="old", reason="same thing", into="repo")
+        held = holder.claim("repo:x")
+
+        def hook():
+            waiter.hook = None
+            self.assertEqual(self.state()["requests"][0]["resources"][0]["identity"], "repo:x")
+            holder.release(held)
+
+        waiter.hook = hook
+        self.assertTrue(waiter.claim("old:x", wait={"timeoutMs": 5000, "pollMs": 50})["claimId"])
+
+    def test_new_pools_of_both_kinds_need_no_host_file(self):
+        self.registry = None
+        agent = self.agent("a", join=False)
+        self.seeded = True
+        agent.join()
+        error = self.fails("UnknownPool", agent.register, definition("vm", pool="vms"))
+        self.assertEqual((error.exit_code, error.data["pools"]), (2, []))
+        agent.register(definition("vm", pool="VMs"), newPool=True)
+        script = self.script("print('hi')\n")
+        self.assertEqual(self.fails("UnknownPool", agent.run, script, pool="jobs").data["pools"], ["vms"])
+        self.assertEqual(agent.run(script, pool="jobs", newPool=True)["outcome"], "applied")
+        pools = {item["name"]: (item["kind"], item["size"]) for item in agent.call("inspect")["pools"]}
+        self.assertEqual(pools, {"vms": ("instance", 1), "jobs": ("slot", 1)})
+        self.assertEqual(agent.call("set-policy", pool="jobs", size=2, reason="two")["kind"], "slot")
+        self.fails("Invalid", agent.run, script, pool="vms")
+        self.fails("Invalid", agent.register, definition("job", pool="jobs"))
+
 
 class FolderKeyTests(LedgerCase):
     def test_a_misspelled_folder_key_is_refused_everywhere(self):
-        self.registry["types"]["fleet"] = {"type": "fleet", "owner": "t", "pool": None, "listing": None,
-                                           "parts": [{"name": "folder", "kind": "path"}]}
+        fleet = definition("fleet", parts=[{"name": "folder", "kind": "path"}])
         agent = self.agent("a")
-        good = ledger_keys.render(self.registry["types"]["fleet"], {"folder": str(self.tmp / "App")})
+        agent.register(fleet)
+        good = ledger_keys.render(fleet, {"folder": str(self.tmp / "App")})
         agent.claim(good)
         for bad in ("fleet:relative/app", "fleet:relative"):
             self.fails("Invalid", agent.claim, bad)
@@ -1374,12 +1496,6 @@ class HoldTests(LedgerCase):
                 self.fails("Conflict", second.release, failed)
                 second.call("release", claimIds=[failed["claimId"]], resolved="rebuilt")
 
-    def test_a_type_root_claim_covers_what_its_members_contain(self):
-        self.registry["resources"] = [{"key": "stack:dev", "contains": ["db:main"]}]
-        first, second = self.agent("first"), self.agent("second")
-        first.claim("stack:")
-        self.fails("Conflict", second.claim, "db:main")
-
     def test_adopting_an_instance_never_clears_a_live_sessions_record(self):
         first, second = self.agent("first"), self.agent("second")
         first.claim("k3d-cluster:a")
@@ -1394,34 +1510,6 @@ class DurabilityTests(LedgerCase):
         self.fails("Invalid", agent.call, "join", {"purpose": "a", "roomId": "nope"})
         (self.root / "snapshot-x.pending").write_text("", encoding="utf-8")
         self.assertTrue(agent.join()["sessionId"])
-
-    def during_listing(self, action):
-        def listing(command, timeout):
-            output = self.outputs.get(command[0], "[]")
-            action()
-            return output
-        self.run_listing = listing
-
-    def test_unrelated_writes_do_not_stop_a_vanished_instance_clearing(self):
-        other = self.agent("other")
-        held = other.claim("k3d-cluster:a")
-        other.start("k3d-cluster:a")
-        other.release(held)
-        self.during_listing(lambda: other.call("note", key="repo:x", text="noise"))
-        detector = self.agent("detector")
-        for _ in range(2):
-            self.clock.now += 100
-            detector.call("inspect", detect=True)
-        self.assertEqual(self.state()["instances"], [])
-
-    def test_an_instance_stopped_during_a_listing_does_not_come_back(self):
-        other = self.agent("other")
-        other.claim("k3d-cluster:a")
-        other.start("k3d-cluster:a")
-        self.outputs["list-k3d"] = json.dumps([{"name": "a", "serversRunning": 1}])
-        self.during_listing(lambda: other.call("stopped", instance="k3d-cluster:a"))
-        self.agent("detector").call("inspect", detect=True)
-        self.assertEqual(self.state()["instances"], [])
 
     def test_lock_contention_does_not_cost_a_waiter_its_place(self):
         holder, waiter = self.agent("holder"), self.agent("waiter")
@@ -1516,23 +1604,13 @@ class WindowsLivenessTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
-    def test_listing_runner_never_uses_a_shell_or_the_working_directory(self):
-        with tempfile.TemporaryDirectory() as folder:
-            name = "ledger-test-tool.cmd" if os.name == "nt" else "ledger-test-tool"
-            pathlib.Path(folder, name).write_text("echo planted", encoding="utf-8")
-            previous = os.getcwd()
-            os.chdir(folder)
-            try:
-                with self.assertRaises(ledger_proc.ListingError):
-                    ledger_proc.run_listing(["ledger-test-tool"], 5)
-                with self.assertRaises(ledger_proc.ListingError):
-                    ledger_proc.run_listing([".\\" + name], 5)
-            finally:
-                os.chdir(previous)
-
     def test_threaded_reads_survive_chatty_children(self):
-        output = ledger_proc.run_listing([sys.executable, "-c", "print('x' * 3000000)"], 30)
-        self.assertEqual(len(output.strip()), 3000000)
+        result = ledger_proc.run_process([sys.executable, "-c", "print('x' * 3000000)"], timeout=30)
+        self.assertEqual(len(result.stdout.strip()), ledger_proc.KEEP_BYTES - len(os.linesep))
+
+    def test_a_program_that_cannot_start_raises(self):
+        with self.assertRaises(OSError):
+            ledger_proc.run_process([str(SCRIPTS / "no-such-program")], timeout=5)
 
 
 # ---------------------------------------------------------------------- CLI
@@ -1544,7 +1622,7 @@ class CliTests(unittest.TestCase):
         self.tmp = pathlib.Path(self.temp.name)
         self.root = self.tmp / "ledger"
         self.registry = self.tmp / "registry.json"
-        self.registry.write_text(json.dumps({"version": 2}), encoding="utf-8")
+        self.registry.write_text("{}", encoding="utf-8")
         self.env = os.environ.copy()
         for name in ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID", "RESOURCE_LEDGER_ROOT"):
             self.env.pop(name, None)
@@ -1572,79 +1650,23 @@ class CliTests(unittest.TestCase):
     def join(self, purpose, **extra):
         return self.data("join", {"purpose": purpose, "roomKey": "cli-room", **extra})
 
-    def test_every_action_runs_through_the_cli(self):
-        registry = self.tmp / "full-registry.json"
-        registry.write_text(json.dumps({
-            "version": 2,
-            "pools": [{"name": "stack", "kind": "instance", "size": 1, "max": 2},
-                      {"name": "builds", "kind": "slot", "size": 1}],
-            "types": [{"type": "box", "parts": [{"name": "name"}], "pool": "stack",
-                       "listing": {"command": [sys.executable, "-c", "print('[{\"name\": \"stray\"}]')"],
-                                   "format": "json-array", "parts": {"name": "name"}, "timeoutSeconds": 10}}],
-        }), encoding="utf-8")
-        extra = ("--registry", str(registry))
-        first = self.data("join", {"purpose": "first", "roomKey": "cli-room"}, extra=extra)
-        sid, rid = first["sessionId"], first["roomId"]
-        second = self.data("join", {"purpose": "second", "roomKey": "cli-room"}, extra=extra)
-        both = {"sessionId": sid}
+    def register(self, session, raw, **fields):
+        return self.invoke("register", {"sessionId": session["sessionId"], "definition": raw}, **fields)
 
-        def call(action, **fields):
-            return self.data(action, {**both, **fields}, extra=extra)
-
-        claim = call("claim", roomId=rid, resources=[key("box:one")])
-        call("record", roomId=rid, key="r", value={"n": 1})
-        call("message", roomId=rid, text="hello", data={})
-        started = call("start", roomId=rid, instance="box:one")
-        self.assertEqual(started["instance"]["source"], "managed")
-        call("note", key="box:one", text="a note")
-        self.assertEqual(call("set-policy", pool="stack", size=2, reason="room for two")["size"], 2)
-        detected = self.data("inspect", {"detect": True}, extra=extra)
-        self.assertEqual(detected["detected"], ["box"])
-        self.assertEqual(sorted(item["key"] for item in detected["state"]["instances"]), ["box:one", "box:stray"])
-        call("stopped", instance="box:one")
-        self.assertEqual(self.invoke("adopt", {**both, "roomId": rid, "claimId": claim["claimId"]}, extra=extra,
-                                     check=False)[1]["code"], "Conflict")
-        barrier = call("cohort", roomId=rid, expectedGeneration=0, candidate="c",
-                       cohort=[sid, second["sessionId"]], resources=[key("box:cohort")])
-        readiness = {"roomId": rid, "generation": barrier["generation"], "candidate": "c"}
-        call("ready", **readiness)
-        self.data("ready", {"sessionId": second["sessionId"], **readiness}, extra=extra)
-        call("unready", **readiness)
-        call("ready", **readiness)
-        call("freeze", **readiness)
-        call("thaw", **readiness)
-        script = self.tmp / "script.py"
-        script.write_text("import json, sys\njson.load(sys.stdin)\n"
-                          "print('RESOURCE_LEDGER_OUTCOME {\"outcome\": \"applied\", \"note\": \"ok\"}')\n", encoding="utf-8")
-        result = call("run", roomId=rid, scriptPath=str(script), sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
-                      parameters={}, resources=[key("box:run")])
-        self.assertEqual(result["outcome"], "applied")
-        call("release", claimIds=[claim["claimId"]])
-        self.assertTrue(call("leave")["left"])
-        view = self.data("inspect", extra=extra)
-        self.assertEqual(view["state"]["schema"], 3)
-        self.assertEqual(self.invoke("wait-claim", both, extra=extra, check=False)[0].returncode, 2)
-
-    def test_concurrent_processes_cannot_both_claim_exclusively(self):
-        first, second = self.join("first"), self.join("second")
-        processes = []
+    def together(self, action, requests):
+        """The same action from real processes at once, as ``(exit code, envelope)`` each."""
+        processes = [subprocess.Popen(
+            [sys.executable, "-I", str(CLI), "--root", str(self.root), "--action", action,
+             "--request-json", json.dumps(request)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env)
+            for request in requests]
         try:
-            for session in (first, second):
-                processes.append(subprocess.Popen(
-                    [sys.executable, "-I", str(CLI), "--root", str(self.root), "--action", "claim",
-                     "--request-json", json.dumps({"sessionId": session["sessionId"], "roomId": session["roomId"],
-                                                   "resources": [key("race:claim")]})],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env))
             results = []
             for process in processes:
                 stdout, stderr = process.communicate(timeout=30)
                 self.assertFalse(stderr)
                 results.append((process.returncode, json.loads(stdout)))
-            self.assertEqual(sorted(item[0] for item in results), [0, 3])
-            claims = self.data("inspect")["state"]["claims"]
-            self.assertEqual(len(claims), 1)
-            winner = next(body["data"] for code, body in results if code == 0)
-            self.assertEqual(claims[0]["id"], winner["claimId"])
+            return results
         finally:
             for process in processes:
                 if process.poll() is None:
@@ -1653,8 +1675,77 @@ class CliTests(unittest.TestCase):
                 process.stdout.close()
                 process.stderr.close()
 
+    def test_every_action_runs_through_the_cli(self):
+        first, second = self.join("first"), self.join("second")
+        sid, rid = first["sessionId"], first["roomId"]
+        both = {"sessionId": sid}
+
+        def call(action, **fields):
+            return self.data(action, {**both, **fields})
+
+        self.assertTrue(call("register", definition=definition("box", pool="stack"), newPool=True)["changed"])
+        claim = call("claim", roomId=rid, resources=[key("box:one")])
+        call("record", roomId=rid, key="r", value={"n": 1})
+        call("message", roomId=rid, text="hello", data={})
+        started = call("start", roomId=rid, instance="box:one")
+        self.assertEqual(started["instance"]["source"], "managed")
+        call("note", key="box:one", text="a note")
+        self.assertEqual(call("set-policy", pool="stack", size=2, reason="room for two")["size"], 2)
+        self.assertEqual(call("report", type="box", running=["box:one", "box:stray"])["unmanaged"], ["box:stray"])
+        call("stopped", instance="box:one")
+        self.assertEqual(self.invoke("adopt", {**both, "roomId": rid, "claimId": claim["claimId"]},
+                                     check=False)[1]["code"], "Conflict")
+        barrier = call("cohort", roomId=rid, expectedGeneration=0, candidate="c",
+                       cohort=[sid, second["sessionId"]], resources=[key("box:cohort")])
+        readiness = {"roomId": rid, "generation": barrier["generation"], "candidate": "c"}
+        call("ready", **readiness)
+        self.data("ready", {"sessionId": second["sessionId"], **readiness})
+        call("unready", **readiness)
+        call("ready", **readiness)
+        call("freeze", **readiness)
+        call("thaw", **readiness)
+        script = self.tmp / "script.py"
+        script.write_text("import json, sys\njson.load(sys.stdin)\n"
+                          "print('RESOURCE_LEDGER_OUTCOME {\"outcome\": \"applied\", \"note\": \"ok\"}')\n",
+                          encoding="utf-8")
+        result = call("run", roomId=rid, scriptPath=str(script), sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+                      parameters={}, resources=[key("box:run")])
+        self.assertEqual(result["outcome"], "applied")
+        call("release", claimIds=[claim["claimId"]])
+        call("register", definition=definition("crate"))
+        self.assertEqual(call("unregister", type="crate", reason="unused")["removed"], "crate")
+        self.assertTrue(call("leave")["left"])
+        view = self.data("inspect")
+        self.assertEqual((view["state"]["schema"], [item["type"] for item in view["types"]]), (3, ["box"]))
+        self.assertEqual(self.invoke("wait-claim", both, check=False)[0].returncode, 2)
+
+    def test_concurrent_registrations_agree_on_one_definition(self):
+        sessions = [self.join("first"), self.join("second")]
+        same = self.together("register", [{"sessionId": s["sessionId"], "definition": definition("box")}
+                                          for s in sessions])
+        self.assertEqual(sorted((code, body["data"]["changed"]) for code, body in same), [(0, False), (0, True)])
+        different = self.together("register", [{"sessionId": s["sessionId"],
+                                                "definition": definition("crate", about=str(index))}
+                                               for index, s in enumerate(sessions)])
+        self.assertEqual(sorted(code for code, _ in different), [0, 3])
+        winner = next(body["data"]["type"] for code, body in different if code == 0)
+        loser = next(body for code, body in different if code == 3)
+        self.assertEqual((loser["code"], loser["data"]["type"]), ("Registered", winner))
+
+    def test_concurrent_processes_cannot_both_claim_exclusively(self):
+        sessions = [self.join("first"), self.join("second")]
+        self.register(sessions[0], definition("race"))
+        results = self.together("claim", [{"sessionId": s["sessionId"], "roomId": s["roomId"],
+                                           "resources": [key("race:claim")]} for s in sessions])
+        self.assertEqual(sorted(code for code, _ in results), [0, 3])
+        claims = self.data("inspect")["state"]["claims"]
+        self.assertEqual(len(claims), 1)
+        winner = next(body["data"] for code, body in results if code == 0)
+        self.assertEqual(claims[0]["id"], winner["claimId"])
+
     def test_conflict_and_wait_timeout_exit_codes(self):
         first, second = self.join("first"), self.join("second")
+        self.register(first, definition("repo"))
         mine = {"sessionId": first["sessionId"], "roomId": first["roomId"], "resources": [key("repo:main")]}
         self.data("claim", mine)
         process, body = self.invoke("claim", {**mine, "sessionId": second["sessionId"]}, check=False)
@@ -1698,7 +1789,7 @@ class CliTests(unittest.TestCase):
     def test_root_precedence(self):
         registry = self.tmp / "with-root.json"
         from_registry = self.tmp / "from-registry"
-        registry.write_text(json.dumps({"version": 2, "root": str(from_registry)}), encoding="utf-8")
+        registry.write_text(json.dumps({"root": str(from_registry)}), encoding="utf-8")
         from_env, explicit = self.tmp / "from-env", self.tmp / "explicit"
         env = dict(self.env, RESOURCE_COORDINATION_REGISTRY=str(registry))
         self.invoke("inspect", root=False, env=env)

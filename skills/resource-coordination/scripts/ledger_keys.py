@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Iterable, Mapping, Sequence
+from typing import Mapping, Sequence
 
 TYPE_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?:/|$)")
@@ -143,15 +143,6 @@ def render(type_def: Mapping, parts: Mapping[str, object] | Sequence[object] = (
     return kind + ":" + "/".join(encoded)
 
 
-def with_subkey(identity: str, *parts: object) -> str:
-    """Append further parts (a sub-resource such as ``images``) to an identity."""
-    base = canonical(identity)
-    extra = [part_value(part) for part in parts]
-    if not extra:
-        return base
-    return base + ("/" if not base.endswith(":") else "") + "/".join(extra)
-
-
 def overlaps(first: str, second: str) -> bool:
     """True when one key is the other or contains it (the root contains every key)."""
     type_a, parts_a = parse(canonical(first))
@@ -167,20 +158,3 @@ def covers(held: str, wanted: str) -> bool:
     type_h, parts_h = parse(canonical(held))
     type_w, parts_w = parse(canonical(wanted))
     return type_h == type_w and len(parts_h) <= len(parts_w) and parts_w[:len(parts_h)] == parts_h
-
-
-def expand_contains(identities: Iterable[str], contains: Mapping[str, Iterable[str]]) -> list[str]:
-    """Add every key reachable through registry ``contains`` links, transitively."""
-    links = {canonical(key): [canonical(child) for child in children] for key, children in contains.items()}
-    seen: list[str] = []
-    pending = [canonical(identity) for identity in identities]
-    while pending:
-        identity = pending.pop(0)
-        if identity in seen:
-            continue
-        seen.append(identity)
-        # A claim on a key also claims everything below it, so links of covered keys apply too.
-        for linked, children in links.items():
-            if covers(identity, linked):
-                pending.extend(children)
-    return seen

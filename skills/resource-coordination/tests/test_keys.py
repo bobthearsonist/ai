@@ -81,20 +81,6 @@ class KeyTests(unittest.TestCase):
         with self.assertRaises(keys.KeyFormatError):
             keys.part_value("")
 
-    def test_with_subkey(self):
-        self.assertEqual(keys.with_subkey("k3d-cluster:spine", "images"), "k3d-cluster:spine/images")
-        self.assertEqual(keys.with_subkey("k3d-cluster:", "images"), "k3d-cluster:images")
-
-    def test_expand_contains_transitive_and_cyclic(self):
-        contains = {"docker:vm": ["stack:a", "docker:gateway"], "stack:a": ["db:a"], "db:a": ["docker:vm"]}
-        self.assertEqual(keys.expand_contains(["docker:vm"], contains),
-                         ["docker:vm", "stack:a", "docker:gateway", "db:a"])
-
-    def test_expand_contains_follows_links_of_covered_keys(self):
-        contains = {"stack:dev": ["db:main"], "stack:prod": ["db:other"]}
-        self.assertEqual(sorted(keys.expand_contains(["stack:"], contains)), ["db:main", "db:other", "stack:"])
-        self.assertEqual(keys.expand_contains(["stack:dev/images"], contains), ["stack:dev/images"])
-
 
 if __name__ == "__main__":
     unittest.main()

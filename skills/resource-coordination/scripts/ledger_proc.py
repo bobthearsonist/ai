@@ -20,10 +20,7 @@ MAX_WALK = 64
 SHELLS = {"sh", "bash", "zsh", "pwsh", "powershell", "cmd", "py", "conhost", "wsl", "gsudo"}
 IGNORED_DESCENDANTS = {"vbcscompiler", "msbuild", "conhost"}
 STILL_ACTIVE = 259
-
-
-class ListingError(Exception):
-    """A listing command failed, timed out or produced unusable output."""
+KEEP_BYTES = 1 << 20
 
 
 def exe_stem(name: str) -> str:
@@ -430,25 +427,6 @@ def counts_as_survivor(exe: str) -> bool:
 
 # --------------------------------------------------------------------------- running commands
 
-def resolve_executable(name: str) -> str:
-    """Resolve a command through PATH only; the working directory is never searched."""
-    if os.path.dirname(name):
-        if os.path.isabs(name) and os.path.isfile(name):
-            return name
-        raise ListingError(f"Command {name!r} must be a bare name or an absolute path.")
-    extensions = [""]
-    if is_windows() and not os.path.splitext(name)[1]:
-        extensions = [item for item in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(os.pathsep) if item]
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
-        if not directory or not os.path.isabs(directory):
-            continue
-        for extension in extensions:
-            candidate = os.path.join(directory, name + extension)
-            if os.path.isfile(candidate) and (is_windows() or os.access(candidate, os.X_OK)):
-                return candidate
-    raise ListingError(f"Command {name!r} was not found on PATH.")
-
-
 class ProcessResult:
     def __init__(self, returncode: int | None, stdout: str, stderr: str, timed_out: bool) -> None:
         self.returncode = returncode
@@ -471,17 +449,16 @@ if sys.platform.startswith("linux"):
             os.kill(os.getpid(), signal.SIGKILL)
 
 
-def run_process(argv: Sequence[str], *, stdin_text: str | None = None, timeout: float,
-                keep: int = 1 << 20, env: Mapping[str, str] | None = None) -> ProcessResult:
+def run_process(argv: Sequence[str], *, stdin_text: str | None = None, timeout: float) -> ProcessResult:
     """Run ``argv`` without a shell in a kill-on-close job under a hard deadline.
 
     The pipes are drained by threads so a chatty child cannot block, and only the
-    last ``keep`` bytes of each stream are retained.
+    last ``KEEP_BYTES`` of each stream are retained.
+    A program that cannot start raises ``OSError`` or ``ValueError``.
     """
     options: dict[str, Any] = {
         "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "shell": False,
-        "env": dict(env) if env is not None else None,
     }
     if is_windows():
         options["creationflags"] = 0x08000000
@@ -493,9 +470,9 @@ def run_process(argv: Sequence[str], *, stdin_text: str | None = None, timeout: 
     job = KillOnCloseJob()
     try:
         process = subprocess.Popen(list(argv), **options)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError):
         job.close()
-        raise ListingError(f"Cannot start {argv[0]!r}: {error}") from error
+        raise
     job.assign(process)
     buffers = {"out": bytearray(), "err": bytearray()}
 
@@ -504,8 +481,8 @@ def run_process(argv: Sequence[str], *, stdin_text: str | None = None, timeout: 
         try:
             for chunk in iter(lambda: stream.read(65536), b""):
                 sink.extend(chunk)
-                if len(sink) > keep * 2:
-                    del sink[:len(sink) - keep]
+                if len(sink) > KEEP_BYTES * 2:
+                    del sink[:len(sink) - KEEP_BYTES]
         except (OSError, ValueError):
             pass
 
@@ -543,17 +520,5 @@ def run_process(argv: Sequence[str], *, stdin_text: str | None = None, timeout: 
                 stream.close()
             except (OSError, ValueError):
                 pass
-    text = {key: bytes(value[-keep:]).decode("utf-8", "replace") for key, value in buffers.items()}
+    text = {key: bytes(value[-KEEP_BYTES:]).decode("utf-8", "replace") for key, value in buffers.items()}
     return ProcessResult(process.returncode, text["out"], text["err"], timed_out)
-
-
-def run_listing(command: Sequence[str], timeout: float) -> str:
-    """The default listing runner: stdout of a read-only command, or ``ListingError``."""
-    argv = [resolve_executable(command[0]), *command[1:]]
-    result = run_process(argv, timeout=timeout, keep=8 << 20)
-    if result.timed_out:
-        raise ListingError(f"Listing timed out after {timeout:g}s.")
-    if result.returncode != 0:
-        detail = result.stderr.strip().splitlines()[-1:] or [""]
-        raise ListingError(f"Listing exited with code {result.returncode}. {detail[0][:300]}".strip())
-    return result.stdout

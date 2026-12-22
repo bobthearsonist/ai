@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import copy
 import datetime as _datetime
+import functools
 import hashlib
 import json
 import os
@@ -32,6 +33,8 @@ if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
 
 import ledger_keys  # noqa: E402
 import ledger_proc  # noqa: E402
+import ledger_registry  # noqa: E402
+import ledger_types  # noqa: E402
 
 SCHEMA = 3
 ENGINE_VERSION = "3.0.0"
@@ -46,13 +49,14 @@ RETENTION_SECONDS = 7 * 86400
 EXIT_CODES = {
     "Invalid": 2, "Path": 2, "Schema": 2,
     "Conflict": 3, "Generation": 3, "Barrier": 3, "Timeout": 3, "Cancelled": 3,
+    "Registered": 3, "Overlap": 3, "Unregistered": 2, "UnknownPool": 2,
     "Owner": 4, "Locked": 4, "Orphaned": 4,
-    "Host": 5, "Busy": 6, "Capacity": 6, "Command": 7, "Listing": 7,
+    "Host": 5, "Busy": 6, "Capacity": 6, "Command": 7,
 }
 
 ACTIONS = (
     "inspect", "join", "leave", "record", "message", "claim", "release", "cohort", "ready", "unready",
-    "freeze", "thaw", "start", "stopped", "adopt", "note", "set-policy", "run",
+    "freeze", "thaw", "start", "stopped", "adopt", "note", "set-policy", "run", "register", "unregister", "report",
 )
 
 
@@ -493,7 +497,7 @@ def _new_state(root: pathlib.Path, host: str, boot: str) -> dict[str, Any]:
         "schema": SCHEMA, "engine": ENGINE_VERSION, "root": _canonical_root(root), "host": host, "boot": boot,
         "revision": 0, "sequence": 0,
         "sessions": [], "rooms": [], "claims": [], "requests": [], "instances": [],
-        "pools": {}, "notes": {}, "listings": {},
+        "pools": {}, "notes": {}, "types": {}, "aliases": {},
         "records": [], "messages": [], "events": [], "history": [],
     }
 
@@ -521,14 +525,15 @@ def _validate_resources(resources: Any, *, allow_empty: bool = False) -> None:
 
 def _validate_state(state: dict[str, Any]) -> None:
     for field in ("schema", "root", "host", "boot", "revision", "sequence", "sessions", "rooms", "claims",
-                  "requests", "instances", "pools", "notes", "listings", "records", "messages", "events", "history"):
+                  "requests", "instances", "pools", "notes", "types", "aliases", "records", "messages", "events",
+                  "history"):
         required(state, field)
     if state["schema"] != SCHEMA:
         fail("Schema", "Unsupported state schema.")
     for field in ("sessions", "rooms", "claims", "requests", "instances", "records", "messages", "events", "history"):
         if not isinstance(state[field], list):
             fail("State", f"Invalid state array: {field}")
-    for field in ("pools", "notes", "listings"):
+    for field in ("pools", "notes", "types", "aliases"):
         if not isinstance(state[field], dict):
             fail("State", f"Invalid state map: {field}")
     for field in ("revision", "sequence"):
@@ -623,6 +628,8 @@ class RoomStore:
             state = require_map(required(envelope, "data"), "snapshot.data")
             if text(envelope, "sha256") != digest(_raw_member(raw, "data")):
                 fail("State", "Snapshot integrity check failed; preserve it for reconciliation.")
+            state.setdefault("types", {})
+            state.setdefault("aliases", {})
             _validate_state(state)
             if state["root"] != _canonical_root(self.root):
                 fail("State", "Snapshot belongs to another root.")
@@ -704,19 +711,15 @@ def _iso_key(value: str) -> str:
     return unicodedata.normalize("NFC", value).upper()
 
 
-def key_identity(identity: Any, types: dict[str, Any] | None = None) -> str:
+def key_identity(identity: Any) -> str:
     try:
-        key = ledger_keys.canonical(identity)
-        type_def = (types or {}).get(ledger_keys.parse(key)[0])
-        if type_def is not None:
-            ledger_keys.check_paths(key, type_def)
-        return key
+        return ledger_keys.canonical(identity)
     except ledger_keys.KeyFormatError as error:
         fail("Invalid", str(error))
 
 
-def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: bool = False,
-                      types: dict[str, Any] | None = None) -> list[dict[str, str]]:
+def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: bool = False) -> list[dict[str, str]]:
+    """Validate requested resources. ``Ledger.resolve`` then settles their keys inside the transaction."""
     if not isinstance(resources, list) or (not resources and not allow_empty):
         fail("Invalid", "resources must be a nonempty JSON array.")
     result: list[dict[str, str]] = []
@@ -732,7 +735,7 @@ def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: b
             if _is_windows():
                 ident = ident.upper()
         else:
-            ident = key_identity(ident, types)
+            ident = key_identity(ident)
         result.append({"kind": kind, "identity": ident, "mode": "exclusive" if exclusive else mode})
     return result
 
@@ -773,69 +776,11 @@ def add_history(state: dict[str, Any], at: str, what: str, **details: Any) -> No
     del state["history"][:-EVENT_LIMIT]
 
 
-def normalise_registry(registry: dict[str, Any] | None) -> dict[str, Any]:
-    source = dict(registry or {})
-    ttl = source.get("listingTtlSeconds", 60)
-    result = {
-        "root": source.get("root"), "guard": source.get("guard"), "interactive": source.get("interactive", True),
-        "clients": [dict(item) for item in source.get("clients") or []],
-        "listingTtlSeconds": ttl if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 60,
-        "pools": {name: dict(value) for name, value in (source.get("pools") or {}).items()},
-        "types": {name: dict(value) for name, value in (source.get("types") or {}).items()},
-        "resources": list(source.get("resources") or []), "ignore": list(source.get("ignore") or []),
-        "errors": list(source.get("errors") or []),
-    }
-    for name, pool in result["pools"].items():
-        pool.setdefault("kind", "instance")
-        pool.setdefault("size", 1)
-        pool.setdefault("max", None)
-        pool.setdefault("locked", False)
-    for name, kind in result["types"].items():
-        kind.setdefault("type", name)
-        kind.setdefault("parts", [{"name": "name", "kind": "text"}])
-        kind.setdefault("pool", None)
-        kind.setdefault("listing", None)
-    return result
-
-
-def _load_registry_file(path: pathlib.Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        fail("Invalid", f"Cannot read registry {path}: {error}")
-    raw = require_map(raw, "Registry")
-    clients = [{"exe": str(item.get("exe", "")).casefold(), "cmdline": item.get("cmdline") or None}
-               for item in raw.get("clients") or [] if isinstance(item, dict)]
-    pools = {item["name"]: {key: value for key, value in item.items() if key != "name"}
-             for item in raw.get("pools") or [] if isinstance(item, dict) and "name" in item}
-    types: dict[str, Any] = {}
-    for item in raw.get("types") or []:
-        if isinstance(item, dict) and "type" in item:
-            parts = [{"name": part["name"], "kind": part.get("kind", "text")} for part in item.get("parts") or []
-                     if isinstance(part, dict) and "name" in part]
-            types[item["type"]] = {**item, "parts": parts or [{"name": "name", "kind": "text"}]}
-    return {"root": raw.get("root"), "guard": raw.get("guard"), "interactive": raw.get("interactive", True),
-            "clients": clients, "listingTtlSeconds": raw.get("listingTtlSeconds", 60), "pools": pools,
-            "types": types, "resources": raw.get("resources") or [], "errors": []}
-
-
 def load_registry(path: str | None) -> dict[str, Any]:
-    """The host registry through ``ledger_registry`` when it exists, else a minimal reader."""
     try:
-        import ledger_registry
-    except ImportError:
-        ledger_registry = None  # type: ignore[assignment]
-    if ledger_registry is not None:
-        try:
-            return ledger_registry.load(path)
-        except RoomError:
-            raise
-        except Exception as error:  # a malformed registry must not look like an empty one
-            fail("Invalid", f"Cannot load the host registry: {error}")
-    chosen = path or os.environ.get("RESOURCE_COORDINATION_REGISTRY") or "~/.config/agents-local/resource-coordination/registry.json"
-    return _load_registry_file(pathlib.Path(os.path.expanduser(chosen)))
+        return ledger_registry.load(path)
+    except Exception as error:  # a malformed registry must not look like an empty one
+        fail("Invalid", f"Cannot load the host registry: {error}")
 
 
 class Blocked:
@@ -864,11 +809,12 @@ class Ledger:
     """The schema 3 engine. ``call`` returns an action's data or raises ``RoomError``."""
 
     def __init__(self, root: Any, registry: dict[str, Any] | None = None, *, processes: Any = None,
-                 listing_runner: Any = None, clock: Any = None, sleep: Any = None, boot: Any = None,
+                 clock: Any = None, sleep: Any = None, boot: Any = None,
                  caller: dict[str, Any] | None = None) -> None:
-        self.registry = normalise_registry(registry)
+        source = registry or {}
+        self.registry = {"clients": list(source.get("clients") or []), "warnings": list(source.get("warnings") or []),
+                         "pools": {name.casefold(): pool for name, pool in (source.get("pools") or {}).items()}}
         self.processes = processes or ledger_proc.SystemProcesses()
-        self.listing_runner = listing_runner or ledger_proc.run_listing
         self.clock = clock or time.time
         self.sleep = sleep or time.sleep
         self._boot = boot
@@ -879,14 +825,6 @@ class Ledger:
         resolved.mkdir(parents=True, exist_ok=True)
         self.root = _canonical_path(str(resolved), must_exist=True)
         self.host = _host_identity()
-        self.contains: dict[str, list[str]] = {}
-        for item in self.registry["resources"]:
-            if isinstance(item, dict) and item.get("key") and item.get("contains"):
-                try:
-                    self.contains[ledger_keys.canonical(item["key"])] = [
-                        ledger_keys.canonical(child) for child in item["contains"]]
-                except ledger_keys.KeyFormatError:
-                    continue
 
     # ------------------------------------------------------------------ plumbing
 
@@ -941,7 +879,12 @@ class Ledger:
         owner = text(request, "sessionId") if "sessionId" in request else ""
         if action not in ("join", "inspect") and not owner:
             fail("Invalid", "sessionId is required.")
-        handler = getattr(self, "_do_" + action.replace("-", "_"))
+        name = action.replace("-", "_")
+        handler = getattr(self, "_do_" + name, None)
+        if handler is None:
+            import resource_room_operations as operations
+
+            handler = functools.partial(getattr(operations, name), self)
         try:
             return handler(request, owner)
         except ledger_keys.KeyFormatError as error:
@@ -1162,20 +1105,9 @@ class Ledger:
 
     # ------------------------------------------------------------------ conflicts
 
-    def expand(self, resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not self.contains:
-            return resources
-        result = []
-        for item in resources:
-            result.append(item)
-            if item["kind"] == "key":
-                for child in ledger_keys.expand_contains([item["identity"]], self.contains)[1:]:
-                    result.append({"kind": "key", "identity": child, "mode": item["mode"]})
-        return result
-
     def conflicts(self, first: list[dict[str, Any]], second: list[dict[str, Any]]) -> bool:
-        for left in self.expand(first):
-            for right in self.expand(second):
+        for left in first:
+            for right in second:
                 if left["kind"] != right["kind"] or "exclusive" not in (left["mode"], right["mode"]):
                     continue
                 if left["kind"] == "key":
@@ -1187,7 +1119,7 @@ class Ledger:
 
     def covers(self, held: list[dict[str, Any]], wanted: dict[str, Any]) -> bool:
         """True when ``held`` already gives the access ``wanted`` asks for."""
-        for item in self.expand(held):
+        for item in held:
             if item["kind"] != wanted["kind"] or (wanted["mode"] == "exclusive" and item["mode"] != "exclusive"):
                 continue
             if item["kind"] == "key" and ledger_keys.covers(item["identity"], wanted["identity"]):
@@ -1231,20 +1163,77 @@ class Ledger:
                 barrier["ready"] = []
                 barrier["dirty"] = True
 
+    # ------------------------------------------------------------------ types
+
+    def resolve_key(self, state: dict[str, Any], identity: Any,
+                    types: dict[str, ledger_types.Type] | None = None) -> str:
+        """The canonical key of a registered type, with an alias replaced by the type it points at."""
+        types = ledger_types.load(state)[0] if types is None else types
+        try:
+            kind, _, rest = ledger_keys.canonical(identity).partition(":")
+            kind = state["aliases"].get(kind, kind)
+            if kind not in types:
+                self.unregistered(types, kind)
+            key = kind + ":" + rest
+            ledger_keys.check_paths(key, types[kind].data)
+        except ledger_keys.KeyFormatError as error:
+            fail("Invalid", str(error))
+        return key
+
+    def resolve(self, state: dict[str, Any], resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        types = ledger_types.load(state)[0]
+        return [dict(item, identity=self.resolve_key(state, item["identity"], types)) if item["kind"] == "key"
+                else item for item in resources]
+
+    @staticmethod
+    def unregistered(types: dict[str, ledger_types.Type], name: str) -> None:
+        fail("Unregistered", f"No resource type {name!r} is registered. Registered: "
+             f"{', '.join(sorted(types)) or 'none'}. Use one of them or register the type.",
+             data={"types": {key: types[key].about for key in sorted(types)}})
+
+    @staticmethod
+    def type_entry(state: dict[str, Any], kind: ledger_types.Type) -> dict[str, Any]:
+        return {**kind.data, "generation": state["types"][kind.name].get("generation"),
+                "aliases": sorted(old for old, new in state["aliases"].items() if new == kind.name)}
+
+    def type_view(self, state: dict[str, Any]) -> dict[str, Any]:
+        types, warnings = ledger_types.load(state)
+        return {"types": [self.type_entry(state, types[name]) for name in sorted(types)],
+                "warnings": warnings + self.registry["warnings"]}
+
     # ------------------------------------------------------------------ pools
 
+    def pool_names(self, state: dict[str, Any]) -> list[str]:
+        return sorted(set(state["pools"]) | set(self.registry["pools"]))
+
     def pool_info(self, state: dict[str, Any], name: str) -> dict[str, Any]:
-        registered = self.registry["pools"].get(name)
-        if registered is None:
-            fail("Invalid", f"Unknown pool: {name}")
-        override = state["pools"].get(name)
-        size = override["size"] if override and not registered["locked"] else registered["size"]
-        if registered["kind"] == "slot":
+        """A pool as the ledger records it, under what the host file fixes."""
+        if name not in self.pool_names(state):
+            fail("UnknownPool", f"Unknown pool {name!r}. Known: {', '.join(self.pool_names(state)) or 'none'}. "
+                 "Pass newPool: true to create it.", data={"pools": self.pool_names(state)})
+        stored, host = state["pools"].get(name, {}), self.registry["pools"].get(name, {})
+        kind = host.get("kind") or stored.get("kind") or "instance"
+        locked, cap = bool(host.get("locked")), host.get("max")
+        size = host.get("size") if locked else None
+        if size is None:
+            size = stored.get("size") or host.get("size") or 1
+        if cap is not None:
+            size = min(size, cap)
+        if kind == "slot":
             used = sum(1 for claim in state["claims"] if claim.get("pool") == name)
         else:
             used = sum(1 for item in state["instances"] if item["pool"] == name)
-        return {"name": name, "kind": registered["kind"], "size": size, "max": registered["max"],
-                "locked": registered["locked"], "used": used, "free": max(size - used, 0), "over": max(used - size, 0)}
+        return {"name": name, "kind": kind, "size": size, "max": cap, "locked": locked, "used": used,
+                "free": max(size - used, 0), "over": max(used - size, 0)}
+
+    def require_pool(self, state: dict[str, Any], name: str, kind: str, owner: str, create: bool) -> None:
+        """``name`` must be a pool of ``kind``; ``create`` adds a missing one with one place."""
+        if create and name not in self.pool_names(state):
+            state["pools"][name] = {"kind": kind, "size": 1, "generation": 1, "by": owner, "at": self._now(),
+                                    "reason": "created with newPool"}
+        if self.pool_info(state, name)["kind"] != kind:
+            article = "an" if kind == "instance" else "a"
+            fail("Invalid", f"{name!r} is not {article} {kind} pool.")
 
     # ------------------------------------------------------------------ waiting
 
@@ -1336,18 +1325,12 @@ class Ledger:
         return {
             "state": state,
             "alive": {item["id"]: self.session_alive(item, boot_changed, cache) for item in state["sessions"]},
-            "pools": [self.pool_info(state, name) for name in sorted(self.registry["pools"])],
+            "pools": [self.pool_info(state, name) for name in self.pool_names(state)],
             "bootChanged": boot_changed,
+            **self.type_view(state),
         }
 
     def _do_inspect(self, request: dict[str, Any], owner: str) -> Any:
-        detect = request.get("detect", False)
-        if not isinstance(detect, bool):
-            fail("Invalid", "detect must be a boolean.")
-        if detect:
-            import resource_room_operations as operations
-
-            return operations.detect(self, owner)
         with self.txn("inspect", owner, write=False) as state:
             return self.view(state)
 
@@ -1408,7 +1391,8 @@ class Ledger:
             add_event(state, "join", owner, at=at)
             return {"sessionId": owner, "roomId": room["id"], "roomGeneration": room["generation"],
                     "roomKey": room["key"], "client": session["client"],
-                    "nextCohortOnly": room["barrier"] is not None and owner not in room["barrier"]["cohort"]}
+                    "nextCohortOnly": room["barrier"] is not None and owner not in room["barrier"]["cohort"],
+                    **self.type_view(state)}
 
     def _do_leave(self, request: dict[str, Any], owner: str) -> Any:
         with self.txn("leave", owner) as state:
@@ -1466,13 +1450,14 @@ class Ledger:
 
     def _do_claim(self, request: dict[str, Any], owner: str) -> Any:
         room_id = text(request, "roomId")
-        resources = convert_resources(required(request, "resources"), types=self.registry["types"])
+        wanted = convert_resources(required(request, "resources"))
         purpose = request.get("purpose")
         if purpose is not None and not isinstance(purpose, str):
             fail("Invalid", "purpose must be a string.")
 
         def attempt(state: dict[str, Any], queued: dict[str, Any] | None) -> Any:
             room = get_room(state, room_id, owner)
+            resources = template["resources"] = self.resolve(state, wanted)
             assert_no_state_overlap(state, resources)
             blockers = self.blockers(state, resources, owner=owner)
             if blockers:
@@ -1488,7 +1473,7 @@ class Ledger:
             claim = self.new_claim(state, owner, room["id"], "claim", resources, purpose)
             return {"claimId": claim["id"], "claim": claim}
 
-        template = {"roomId": room_id, "resources": resources, "pool": None}
+        template = {"roomId": room_id, "resources": wanted, "pool": None}
         return self.acquire("claim", owner, request.get("wait"), attempt, template, deadlock_check=True)
 
     def new_claim(self, state: dict[str, Any], owner: str, room_id: str | None, kind: str,
@@ -1578,7 +1563,7 @@ class Ledger:
                 fail("Invalid", "cohort must be an explicit, nonempty, unique session ID array.")
             if any(not isinstance(member, str) or member not in room["members"] for member in cohort):
                 fail("Invalid", "Every cohort participant must already be a room member.")
-            resources = convert_resources(required(request, "resources"), exclusive=True, types=self.registry["types"])
+            resources = self.resolve(state, convert_resources(required(request, "resources"), exclusive=True))
             assert_no_state_overlap(state, resources)
             room["owner"] = owner
             room["generation"] += 1
@@ -1644,38 +1629,6 @@ class Ledger:
 
     def _do_thaw(self, request: dict[str, Any], owner: str) -> Any:
         return self._barrier_action("thaw", request, owner)
-
-    # ------------------------------------------------------------------ pool, instance and run actions
-
-    def _do_start(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.start(self, request, owner)
-
-    def _do_stopped(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.stopped(self, request, owner)
-
-    def _do_adopt(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.adopt(self, request, owner)
-
-    def _do_note(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.note(self, request, owner)
-
-    def _do_set_policy(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.set_policy(self, request, owner)
-
-    def _do_run(self, request: dict[str, Any], owner: str) -> Any:
-        import resource_room_operations as operations
-
-        return operations.run(self, request, owner)
 
 
 # ---------------------------------------------------------------------- command line
