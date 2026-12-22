@@ -23,15 +23,9 @@ without losing quality.
 
 ## Steps
 
-1. [ ] **Ollama tuning** (machine-local, no repo change).
-   - Upgrade the app and the CLI to 0.40.24 or later (they are now 0.40.22 and 0.40.17).
-   - In the app's environment set:
-     - `OLLAMA_CONTEXT_LENGTH=65536`
-     - `OLLAMA_KEEP_ALIVE=24h`
-     - `OLLAMA_KV_CACHE_TYPE=q8_0`
-     - `OLLAMA_FLASH_ATTENTION=1`
-   - Confirm in the server log's config line. Warn other sessions before restarting Ollama.
-2. [ ] **`local-worker` skill and wrapper** in `skills/local-worker/`.
+1. [x] **Ollama tuning** (machine-local). Done: 0.40.25, the four settings applied through the `local.ollama-env` LaunchAgent and confirmed in the server log.
+   - Still open: the Homebrew `ollama` service is also installed and races Ollama.app for port 11434 at login. Only the user can decide whether to disable it; it is unloaded for the current login only.
+2. [ ] **`local-worker` skill and wrapper** (built and tested on all backends; waiting for the paired skill eval, blocked on an expired Claude credential in the Keychain) in `skills/local-worker/`.
    - Script interface: `local-worker <investigate|verify|implement> --backend <claude|opencode|completion> <worktree> <brief-file>`, plus `continue <id> <note>` for one rework round.
    - One isolated profile per backend:
      - claude: a `CLAUDE_CONFIG_DIR` with the worker CLAUDE.md and sandbox settings
@@ -39,15 +33,12 @@ without losing quality.
    - It returns a compact report: status, the test exit code and output tail, a diffstat, denied tool calls, and the worker's final line fenced as untrusted.
    - Refuses worktrees under `~/.claude`.
    - Persistent doc: `docs/local-model-worker.md`, covering the setup, the evidence and the gotchas.
-3. [ ] **Benchmark** in `evals/local-worker/`.
+3. [x] **Benchmark** in `evals/local-worker-bench/` (`run.py`); results are in `docs/local-model-worker.md`.
    - Port the existing implement tasks (5 Python tasks with hidden graders), then add investigate tasks: find a bug from a symptom, explain a failing test, find all callers.
    - Score file:line accuracy and report length per backend.
-4. [ ] **Routing rule** in `AGENTS.md`:
-   - investigate by default
-   - the implement bar: complete spec, a test command, 3 files or fewer and about 150 lines or fewer, one objective, at least about 30 changed lines with a brief much shorter than the code
-   - what never goes local
-   - verify and escalate: one rework round, then Claude does it
-   - log every delegation
+4. [ ] **Triggering.** The delegation bar, the never-local list and the verify and escalate rules live in the skill, not AGENTS.md (skill-specific rules stay out of AGENTS.md).
+   - Measure how often agents pick the skill when they should, using the local-worker eval suite and the run log.
+   - Only if triggering is weak: add a one-line AGENTS.md pointer, proven by the agents-md eval suite.
 5. [ ] **Measure for two weeks on real work.**
    - Compare modes and backends by Claude tokens per verified success, the trigger rate and the escalation rate.
    - Record a default backend per task type, and narrow or drop any category that doesn't save tokens.
