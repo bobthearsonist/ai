@@ -1,0 +1,16 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+  // Permissions and hooks only: instructions, skills and MCP servers are delivered by
+  // scripts/sync.sh and the mcpx gateway.
+  "targets": {
+    // Native command rules.
+    "claudecode": ["permissions"],
+    // OpenCode applies the last match, and its own asks (opencode.permission["*"]) land after the
+    // shared denies. The guard hook runs first, so a deny still wins.
+    "opencode": ["permissions", "hooks"],
+    // No user-level command rules (Copilot CLI: URLs only, Goose: whole tools only), so these run
+    // the guard hook. Leave "permissions" off copilotcli: it would allow every URL.
+    "copilotcli": ["hooks"],
+    "goose": ["hooks"],
+  },
+}
