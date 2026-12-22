@@ -8,7 +8,7 @@ This gives them a shared record of who holds what, and a way to wait their turn.
 
 ## Core requirements
 
-1. Sessions never trample each other's live work.
+1. Sessions on one machine never trample each other's live work.
 2. Registering a resource is enough to manage it: no skill, plugin, code or file changes.
 3. Every session finds the same resource under the same name.
 4. Each kind of resource has a limit on how many run at once, which sessions can agree to change.
