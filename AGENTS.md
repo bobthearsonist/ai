@@ -30,6 +30,7 @@ This applies even if a session summary is provided. Summaries may be stale.
 | Repeat a failed approach                                                  | Stop after first failure, rethink, try a different approach                                   |
 | Ask "want me to delete X?" about leftovers you created and no longer need | Clean them up yourself and report a **Removed:** list (see Session Cleanup)                   |
 | Delete branches, worktrees or files you did not create, or that hold unmerged work | Ask first - list exactly what and why                                                |
+| Write a credential value into a tracked file (compose default, config, script, connection string) | Reference it (`${VAR:?}`) and keep the value in a gitignored `.env`, Docker secrets or Keeper; load the `security` skill |
 | Guess at CLI/infrastructure commands                                      | Check skills first - they contain tested syntax                                               |
 | Run broad glob patterns (`**/*.ts` from root)                             | Ask user to narrow scope or use grep instead                                                  |
 | Tail or stream long-running commands (builds, tests, docker)              | Pipe to a temp file and read it after completion (see Long-Running Commands)                  |
