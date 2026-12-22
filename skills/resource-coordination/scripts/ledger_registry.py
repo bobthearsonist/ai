@@ -83,9 +83,9 @@ def _pool(item: Any) -> tuple[str, dict[str, Any]]:
           and not set(item) - {"name", "kind", "size", "max", "locked"},
           f"a pool is a name with optional kind, size, max and locked: {item!r}")
     name = item["name"].casefold()
-    pool = {"kind": item.get("kind", "instance"), "size": item.get("size"), "max": item.get("max"),
+    pool = {"kind": item.get("kind"), "size": item.get("size"), "max": item.get("max"),
             "locked": item.get("locked", False)}
-    _need(pool["kind"] in ("instance", "slot"), f"pool {name}: kind must be instance or slot")
+    _need(pool["kind"] in (None, "instance", "slot"), f"pool {name}: kind must be instance or slot")
     for key in ("size", "max"):
         _need(pool[key] is None or type(pool[key]) is int and pool[key] > 0, f"pool {name}: {key} must be 1 or more")
     _need(pool["max"] is None or pool["size"] is None or pool["max"] >= pool["size"],

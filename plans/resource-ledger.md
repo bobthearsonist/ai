@@ -57,7 +57,7 @@ The README opens with these, and every review checks against them.
   directory, so `<apphost=.>` works. A pattern needs a program and one more word.
 - A guarded command needs an exclusive claim on the key it names, or on the type
   root when the name can't be read (`$X`, `--all`, xargs, no part in the pattern).
-  `starts` also needs the instance recorded with `start`; that check is skipped when
+  `starts`, which names every part or none, also needs the instance recorded with `start`; that check is skipped when
   the name can't be read.
 - Overlap compares positional words after expanding alternatives, flags aside. If
   two types still match one command, both claims are needed.
@@ -65,7 +65,7 @@ The README opens with these, and every review checks against them.
 | Action | Request | Result and refusals |
 |---|---|---|
 | `register` | `definition`, `expectedGeneration?`, `reason?`, `distinctFrom?: {"<type>": "<why>"}`, `newPool?: true` | `{type, changed}`. Identical: success, `changed: false`. Different without a generation, or an alias's name: `Registered`. Stale generation: `Generation`. A change needs `reason` and posts a host message. Shared words: `Overlap`. Pool not known: `UnknownPool`, unless `newPool` creates it with size 1. Parts or pool changed in use: `Conflict` |
-| `unregister` | `type`, `reason`, `into?` | `{removed, into}`. In use: `Conflict`. `into` needs the same part kinds; it keeps the old name as an alias, moves notes, and re-points older aliases. Naming an alias removes the alias |
+| `unregister` | `type`, `reason`, `into?` | `{removed, into, dropped}`. In use: `Conflict`. `dropped` lists patterns of the old type that `into` lacks. `into` needs the same part kinds; it keeps the old name as an alias, moves notes, and re-points older aliases. Naming an alias removes the alias |
 | `report` | `type`, `running: [<key>]` | `{unmanaged, absent, cleared}`. Flags instances nobody started; clears one that two reports at least 60 s apart both miss, never while a live session's claim covers it or within 60 s of its `start` |
 | `run` | adds `newPool?: true` | Creates the named slot pool with size 1 |
 | `join`, `inspect` | | Also return `types` (each definition with `generation` and `aliases`) and `warnings` |

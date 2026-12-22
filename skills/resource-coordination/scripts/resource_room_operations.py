@@ -138,7 +138,7 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     with ledger.txn("unregister", owner) as state:
         session = ledger.session(state, owner)
         types, _ = ledger_types.load(state)
-        aliases, at = state["aliases"], ledger._now()
+        aliases, at, dropped = state["aliases"], ledger._now(), []
         if name in aliases:
             if into:
                 fail("Invalid", f"{name!r} is an alias; unregister it without into.")
@@ -160,6 +160,8 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                         aliases[old] = into
                 aliases[name] = into
                 _move_notes(state, name, into)
+                kept = {pattern.source for pattern in types[into].guard + types[into].starts}
+                dropped = [p.source for p in types[name].guard + types[name].starts if p.source not in kept]
             else:
                 state["aliases"] = {old: target for old, target in aliases.items() if target != name}
             del state["types"][name]
@@ -171,9 +173,9 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                         distinct.setdefault(into, why)
                     record["distinctFrom"] = distinct
             _announce(state, session, at, f"Type {name} " + (f"merged into {into}" if into else "removed"),
-                      {"type": name, "into": into}, reason)
+                      {"type": name, "into": into, "dropped": dropped}, reason)
         add_event(state, "unregister", owner, name, at)
-        return {"removed": name, "into": into}
+        return {"removed": name, "into": into, "dropped": dropped}
 
 
 def _move_notes(state: dict[str, Any], old: str, new: str) -> None:
@@ -197,7 +199,8 @@ def _instance_key(ledger: Ledger, state: dict[str, Any], identity: Any) -> tuple
 
 def _owns_exclusive(ledger: Ledger, state: dict[str, Any], owner: str, key: str) -> bool:
     probe = {"kind": "key", "identity": key, "mode": "exclusive"}
-    return any(claim["owner"] == owner and claim["state"] == "held" and claim["suspendedBy"] is None
+    # A claim that needs attention still counts: the repair may take a stop or a start.
+    return any(claim["owner"] == owner and claim["state"] in ("held", "attention") and claim["suspendedBy"] is None
                and ledger.covers(claim["resources"], probe) for claim in state["claims"])
 
 
@@ -212,7 +215,7 @@ def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         pool_name = kind.pool
         template["pool"] = {"name": pool_name, "instance": key}
         if not _owns_exclusive(ledger, state, owner, key):
-            fail("Owner", f"start needs your own exclusive held claim covering {key}.")
+            fail("Owner", f"start needs your own exclusive claim covering {key}, not suspended.")
         at = ledger._now()
         existing = next((item for item in state["instances"] if item["key"] == key), None)
         if existing is not None:
@@ -566,17 +569,18 @@ def _begin_run(ledger: Ledger, room_id: str, owner: str, requested: list[dict[st
 
 def _record_outcome(ledger: Ledger, *finished: Any) -> dict[str, Any]:
     """Record a finished run; a ledger that cannot be written must not hide what the script did."""
-    for attempt in range(1, RECORD_ATTEMPTS + 1):
+    problem = ""
+    for _ in range(RECORD_ATTEMPTS):
         try:
             _finish_run(ledger, *finished)
             return {"recorded": True}
         except LockBusy as error:
-            if attempt == RECORD_ATTEMPTS:
-                return {"recorded": False, "recordError": str(error)}
+            problem = str(error)
             ledger.sleep(1.0)
         except (RoomError, OSError) as error:
-            return {"recorded": False, "recordError": str(error)}
-    return {"recorded": False, "recordError": "No attempt was made."}
+            problem = str(error)
+            break
+    return {"recorded": False, "recordError": problem}
 
 
 def _finish_run(ledger: Ledger, owner: str, claim_id: str | None, runner: dict[str, Any],

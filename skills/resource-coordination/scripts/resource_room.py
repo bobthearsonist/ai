@@ -156,8 +156,6 @@ def _canonical_path(raw: str, *, must_exist: bool = False, file: bool = False) -
     if _is_windows():
         if not re.match(r"^[A-Za-z]:\\", raw) or "/" in raw or re.search(r'[*?"<>|]', raw):
             fail("Path", "Use a fully qualified local drive path with backslashes, without wildcards or alternate streams.")
-        if re.search(r"^[A-Za-z]:\\", raw) is None:
-            fail("Path", "UNC and device paths are unsupported.")
         for part in raw[3:].split("\\"):
             if (part in (".", "..") or part.endswith((" ", "."))
                     or re.match(r"(?i)^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$)", part)):
@@ -825,6 +823,10 @@ class Ledger:
         resolved.mkdir(parents=True, exist_ok=True)
         self.root = _canonical_path(str(resolved), must_exist=True)
         self.host = _host_identity()
+
+    def verify(self) -> None:
+        """Raise what any action on this root would raise, without the lock."""
+        RoomStore(self.root, self.host, "", "inspect", "", None)._read()
 
     # ------------------------------------------------------------------ plumbing
 

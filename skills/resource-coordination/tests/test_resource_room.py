@@ -1060,7 +1060,7 @@ class TypeTests(LedgerCase):
         self.fails("Invalid", agent.call, "unregister", type="old", reason="r", into="broker")
         self.fails("Invalid", agent.call, "unregister", type="old", reason="r", into="oldest")
         result = agent.call("unregister", type="old", reason="same thing", into="k3d-cluster")
-        self.assertEqual(result, {"removed": "old", "into": "k3d-cluster"})
+        self.assertEqual(result, {"removed": "old", "into": "k3d-cluster", "dropped": []})
         self.assertEqual(self.state()["aliases"], {"old": "k3d-cluster", "oldest": "k3d-cluster"})
         self.assertEqual(self.state()["notes"]["k3d-cluster:x"][0]["text"], "kept")
         held = agent.claim("Oldest:x")
@@ -1106,6 +1106,10 @@ class TypeTests(LedgerCase):
         self.assertEqual(agent.call("set-policy", pool="jobs", size=2, reason="two")["kind"], "slot")
         self.fails("Invalid", agent.run, script, pool="vms")
         self.fails("Invalid", agent.register, definition("job", pool="jobs"))
+
+        self.registry = {"pools": {"jobs": {"kind": None, "size": None, "max": 1, "locked": False}}}
+        capped = self.agent("b").ledger.call("inspect", {})["pools"][0]
+        self.assertEqual((capped["name"], capped["kind"], capped["size"]), ("jobs", "slot", 1))
 
 
 class FolderKeyTests(LedgerCase):

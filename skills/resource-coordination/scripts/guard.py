@@ -134,6 +134,22 @@ def read_ledger(root: Path) -> dict | None:
     return state
 
 
+def engine_refusal(root: Path) -> str | None:
+    """Why the coordinator would refuse this ledger (another machine's, a damaged one), if it would.
+
+    A deny is only fair while the requests it prints can work.
+    """
+    import resource_room
+    deadline = time.monotonic() + READ_RETRY
+    while True:
+        try:
+            return resource_room.Ledger(root).verify()
+        except resource_room.RoomError as error:
+            if time.monotonic() >= deadline:
+                return f"{error.code}: {error}"
+            time.sleep(0.02)
+
+
 def my_sessions(state: dict, client_session: str) -> list[str]:
     return [s["id"] for s in state.get("sessions", [])
             if s.get("clientSession") == client_session and not s.get("left")]
@@ -212,7 +228,7 @@ def holder_lines(state: dict, mine: list[str], wanted: list[str], call) -> list[
             elif active(claim) and not keys_of(claim, exclusive_only=True):
                 lines.append(f"- You hold only a shared claim on {shown}. Changing it needs an exclusive one: "
                              "release this one first, then claim exclusively:")
-                lines += call("release", sessionId=owner, claimIds=[claim.get("id")])
+                lines += call("release", owner, claimIds=[claim.get("id")])
             continue
         session = sessions.get(owner, {})
         status = claim.get("state", "held") + (", busy" if claim.get("busy") else "")
@@ -233,17 +249,22 @@ def holder_lines(state: dict, mine: list[str], wanted: list[str], call) -> list[
 def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Path, session_id: str,
                 powershell: bool) -> str:
     """``unmet`` holds (need, keys with no claim, instances not recorded)."""
-    rooms = [(room, member) for member in mine for room in state.get("rooms", [])
-             if member in room.get("members", [])]
-    session = rooms[0][1] if rooms else "<sessionId>"
-    room = rooms[0][0]["id"] if rooms else "<roomId>"
+    rooms: dict[str, str] = {}  # each ledger session of this client session, and a room it is in
+    for room in state.get("rooms", []):
+        rooms.update((member, room["id"]) for member in room.get("members", []) if member in mine)
+    session = next(iter(rooms), "<sessionId>")
     missing = list(dict.fromkeys(key for _, keys, _ in unmet for key in keys))
     unstarted = list(dict.fromkeys(key for _, _, keys in unmet for key in keys))
     wanted = list(dict.fromkeys(missing + unstarted))
 
-    def call(action: str, **request) -> list[str]:
-        request = {"sessionId": session, **({"roomId": room} if action != "release" else {}), **request}
-        return coordinator_call(root, powershell, action, **request)
+    def call(action: str, owner: str = session, **request) -> list[str]:
+        place = {"roomId": rooms.get(owner, "<roomId>")} if action != "release" else {}
+        return coordinator_call(root, powershell, action, sessionId=owner, **place, **request)
+
+    def holder(key: str) -> str:
+        """The session of mine whose claim covers the key: only that one may start it."""
+        return next((claim["owner"] for claim in state.get("claims", []) if claim.get("owner") in rooms
+                     and active(claim) and covered(keys_of(claim, exclusive_only=True), key)), session)
 
     lines = ["Resource guard: this command changes a shared resource, so take access to it first."]
     for need, keys, starting in unmet:
@@ -272,7 +293,7 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
         lines += ["", "This command starts an instance. Record it with `start` first (it takes a place in the pool, "
                       "if the type has one), and call `stopped` once it is gone:"]
         for key in unstarted:
-            lines += call("start", instance=key)
+            lines += call("start", holder(key), instance=key)
     held = holder_lines(state, mine, wanted, call)
     if held:
         lines += ["", "In the way:", *held]
@@ -407,6 +428,9 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
             unmet.append((need, missing, unstarted))
     if not unmet:
         return None, {**record, "decision": "allow-held"}, warnings
+    refusal = engine_refusal(root)
+    if refusal:
+        return None, None, [f"Resource guard is off: the coordinator refuses the ledger at {root} ({refusal})."]
     reason = deny_reason(unmet, types, state, mine, root, session_id, powershell)
     record["types"] = list(dict.fromkeys(need.type for need, _, _ in unmet))
     return shape(reason), {**record, "decision": "deny"}, warnings

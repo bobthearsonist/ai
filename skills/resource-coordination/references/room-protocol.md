@@ -49,7 +49,7 @@ keep their exact casing.
 | `record`, `message` | `roomId`, then `key`, `value: {}`; or `text`, `data?` | Immutable room metadata under a unique key, or a note to the room (`roomId: null`: every session sees it) |
 | `claim` | `roomId`, `resources`, `purpose?`, `wait?` | `claimId` and the claim. All or none |
 | `register` | `definition`, `expectedGeneration?`, `reason?`, `distinctFrom?`, `newPool?` | `{type, changed}`; see [Types](types.md) |
-| `unregister` | `type`, `reason`, `into?` | `{removed, into}` |
+| `unregister` | `type`, `reason`, `into?` | `{removed, into, dropped}` |
 | `report` | `type`, `running: [<key>]` | `{unmanaged, absent, cleared}`: every running instance of the type, as full keys; see [`listing` and `report`](types.md#listing-and-report) |
 | `release` | `claimIds` and/or `requestIds` | Releases your claims or cancels your request. An `attention` claim also needs `resolved`, saying what you checked or repaired. Refuses a `freeze` claim (`thaw` it), a claim a freeze suspends, and a claim whose `run` script still runs (`Busy`) |
 | `cohort` | `roomId`, `expectedGeneration`, `candidate`, `cohort: [sessionIds]`, `resources` | Defines a barrier over `resources` for the listed room members; the caller becomes its owner |

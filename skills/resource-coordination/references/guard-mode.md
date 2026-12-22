@@ -44,7 +44,8 @@ session may, even while the type is in use.
   backticks and script blocks, in `bash -c`, `pwsh -Command` and `cmd /c`, and in
   a heredoc fed to a shell. Text that is only quoted, searched or printed is not a
   command.
-- `cd`, `pushd`, `popd` and `Set-Location` set the folder for later commands.
+- `cd`, `pushd`, `popd` and `Set-Location` set the folder for later commands, up to the
+  end of a Bash subshell.
 - A `PowerShell` call is read with PowerShell quoting.
 - A command with `--help` is not judged, unless it also has a `--`.
 - Calls to `resource_room.py` and `guard.py` are never judged.
@@ -54,6 +55,7 @@ session may, even while the type is in use.
 
 No ledger means the guard does nothing. The call is also allowed, with a
 `systemMessage` saying why, when the ledger or the host file cannot be read, the
+coordinator would refuse the ledger (damaged, or made on another machine), the
 hook gets no session ID, or the guard itself fails. A stored definition that does
 not validate is skipped with a warning; register over it to repair it.
 
@@ -95,7 +97,9 @@ disagreement, then turn shadow off and remove the other hook in one change.
 
 ## Limits
 
-A change made inside a script, through an alias, by
-an ID no pattern names, in a string handed to `eval` or `Invoke-Expression`, or
-from a client whose hooks it does not see gets past it. It backs up the claim
+A change gets past the guard when it is made inside a script, through an alias, by
+an ID no pattern names, from a client whose hooks it does not see, or by handing the
+command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
+`find -exec`, `uv run`, `wsl`, `ssh`, or text piped into a shell. It does not read the arms
+of a `case`, nor the folder given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

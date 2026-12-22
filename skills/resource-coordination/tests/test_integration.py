@@ -147,6 +147,24 @@ class TypeTests(harness.Case):
         self.denied(session, "labctl stop one", "box:one")
 
 
+    def test_a_ledger_the_coordinator_refuses_denies_nothing(self):
+        session = self.host.client("a")
+        self.register(session, BOX)
+        self.denied(session, "labctl stop one")
+        file = self.host.root / "state.json"
+        whole = file.read_text(encoding="utf-8")
+        file.write_text(whole.replace("labctl boxes", "labctl b0xes"), encoding="utf-8")
+        session.refused("inspect", "State")
+        self.assertIn("integrity", self.guard(session, "labctl stop one")["systemMessage"])
+
+    def test_merging_names_the_words_the_target_lacks(self):
+        session = self.host.client("a")
+        self.register(session, BROKER)
+        self.register(session, {"type": "queue", "about": "queue servers", "guard": ["qadmin purge <name>"]})
+        merged = session.call("unregister", type="queue", into="broker", reason="the same servers")
+        self.assertEqual(["qadmin purge <name>"], merged["dropped"])
+
+
 class QueueTests(harness.Case):
     def setUp(self):
         super().setUp()
@@ -280,6 +298,10 @@ class BuildTests(harness.Case):
         partial = captain.call("run", parameters={"marker": str(marker), "outcome": "partial"}, **run)
         self.assertEqual("attention", self.host.claim_record(partial["claimId"])["state"])
         self.assertEqual(2, len(marker.read_text(encoding="utf-8").split()))
+        captain.call("release", claimIds=[stack])
+        captain.call("start", instance="box:app")  # a repair may need it
+        self.assert_allowed(captain, "labctl up app")
+        captain.call("stopped", instance="box:app")
         captain.refused("release", "Conflict", claimIds=[partial["claimId"]])
         captain.call("release", claimIds=[partial["claimId"]], resolved="checked the box and the checkout")
         self.assert_allowed(captain, command)
@@ -288,7 +310,6 @@ class BuildTests(harness.Case):
         captain.call("thaw", **step)
         self.assert_allowed(member, command)
         member.call("release", claimIds=[edits])
-        captain.call("release", claimIds=[stack])
         self.assertEqual([], self.host.state()["claims"])
         outsider.call("claim", resources=[path(checkout)])
 

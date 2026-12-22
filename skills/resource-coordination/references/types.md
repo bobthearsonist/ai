@@ -84,7 +84,8 @@ pattern's words in order.
 - `<_>`: a word, or a flag's value, that names nothing. Declare each flag of the
   tool that takes a value and is not a name, or the value can be read as one
   (`docker stop -t 5 web` would also name `5`).
-- A flag with no `<part>` after it must be present for the pattern to match.
+- A flag with no `<part>` after it must be present for the pattern to match; `-af`
+  counts as `-a` and `-f`.
 - The last positional part takes every further word: `docker stop a b` names two.
 - A script is written by its file name (`labctl.py`); the pattern also matches it
   run through `python`, `node` or a shell. A pattern cannot start with the
@@ -98,7 +99,8 @@ part for it. The command then needs a claim on `type:`.
 
 `guard` commands need an exclusive claim on the key they name: stop, delete,
 rebuild, deploy. `starts` commands also need the instance recorded with `start`,
-which takes its pool place (not checked when the name cannot be read). Leave
+which takes its pool place (not checked when the name cannot be read). A `starts`
+pattern names every part, or none. Leave
 read-only commands out of both.
 
 ## Overlap
@@ -137,7 +139,9 @@ a bad pattern.
 
 `unregister` removes a type that is not in use. With `into`, which needs the same
 part kinds, the old name becomes an alias: its keys resolve to the new type, its
-notes move there, and older aliases follow. `unregister` on an alias removes the
+notes move there, and older aliases follow. `dropped` in the result lists the old
+type's patterns that the new one does not have: add them to it, or nothing guards
+those commands. `unregister` on an alias removes the
 alias.
 
 ## `listing` and `report`
@@ -188,4 +192,5 @@ Optional, and edited only by a person: never create or change it. It is
 | `shadow` | The guard logs decisions and enforces nothing |
 | `pools` | `name`, `kind`, `size`, `max`, `locked`: `set-policy` cannot change a locked pool or exceed `max` |
 
-Other keys are ignored, with one warning that names them.
+A pool without `kind` keeps the kind it has in the ledger, else `instance`. Other
+keys are ignored, with one warning that names them (`version` without one).
