@@ -325,13 +325,13 @@ commands:
     - "rmdir*"  # not-claude
     - "del*"
     - "rd*"
-    - "mv*"
+    - "mv*"  # not-claude
     - "move*"
     - "cp*"     # not-claude
     - "copy*"
     - "mkdir*"  # not-claude
     - "touch*"  # not-claude
-    - "chmod*"
+    - "chmod*"  # not-claude
     - "chown*"
     - "chgrp*"
     - "kill*"
