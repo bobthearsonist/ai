@@ -18,7 +18,7 @@
 | Goal                          | Correct Tool              | Wrong Tool                    |
 | ----------------------------- | ------------------------- | ----------------------------- |
 | Find files by exact text      | `grep` with regex         | `glob **/*` then read each    |
-| Find a topic, plan or decision | semantic search, if an index covers it | `grep` with a list of synonyms |
+| Find a topic, or the write-up behind a decision | semantic search, if an index covers it | `grep` with a list of synonyms |
 | Read a known file             | `read` directly           | `glob` to find it first       |
 | Find files by name            | `glob` with specific path | `glob **/*` from root         |
 | Explore project structure     | Ask user                  | Recursive glob                |
