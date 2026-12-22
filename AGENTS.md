@@ -169,20 +169,33 @@ not that the current client is allowed to see its tools.
 
 Four distinct durable/working-memory systems on this machine. Pick by the **shape of the question**, not the name of the tool.
 
-Tool names below are the **exact callable MCP tool names**. Match on these verbatim — the older
-short forms (`memory_*`, `qdrant-notes-work_*`) are not real and will match nothing in your tool list.
+MCP tool names below are the **exact callable names**. Match on these verbatim — the older
+short form (`memory_*`) is not real and will match nothing in your tool list.
 
 | Question shape                                             | Tool                                                                                                                             | What it is                                                                 | Persistence                          |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------ |
 | "What did we decide? What does the user prefer?"           | **Memory MCP** (`mcp__mcpx__memory__*`, e.g. `mcp__mcpx__memory__search_nodes`)                                                   | Cross-session knowledge graph — entities + observations + relations        | Forever, across all agents/providers |
-| "Find code/notes similar to X"                             | **Qdrant** (`mcp__mcpx__qdrant-notes-work__*`, `mcp__mcpx__qdrant-code-work__*`, `mcp__mcpx__qdrant-code-public__*`)              | Vector RAG — semantic similarity search                                    | As long as indexers run              |
+| "What do we have on topic X?"                               | **Semantic search** (see "Searching by topic or by exact text")                                                                  | Search by meaning over indexed notes and code                              | As long as indexers run              |
 | "Where is X called from? What's the path between A and B?" | **Graphify** (`graphify query/path/explain`)                                                                                     | Structural code graph — call/dependency relationships, community detection | As long as the graph file exists     |
 | "I need to reason through this step-by-step right now"     | **Sequential thinking** (`mcp__mcpx__sequential-thinking__sequentialthinking`)                                                    | Working memory for the current turn only — NOT durable                     | This turn only                       |
 
-### Confusable pairs — read these before routing
+### Searching by topic or by exact text
 
-- **Qdrant vs Graphify.** Both index code. Qdrant is _semantic_ ("find things like X"). Graphify is _structural_ ("find callers of X"). **When in doubt:** ask "is the answer a list of similar items (Qdrant) or a connected subgraph (Graphify)?" — both are valid; question shape determines which.
-- **Qdrant calling itself "memory."** Qdrant MCP tool descriptions call themselves "memory" — this is a naming mistake. Qdrant is a RAG index. Don't confuse with Memory MCP.
+Grep finds the characters you type. Semantic search finds passages by meaning, so it works when you
+don't know which words the author used.
+
+- **A topic, plan, decision or "have we done this before"**, in notes, docs or code: semantic search
+  first. If you are about to grep for a list of synonyms, you are here.
+- **An exact string, identifier, error, ID, filename or known file, or every occurrence of
+  something**: grep.
+- **What calls X, or how A reaches B**: Graphify.
+
+This includes searches you start partway through a task, not only ones the user asks for.
+
+See which semantic indexes you have: check your tool list, including tools that are not loaded yet,
+and read what each one covers. Use the one that covers what you're searching; if none does, use grep.
+Open the source file before relying on a passage. A poor result doesn't prove something is absent, so
+follow up with grep. An index whose tool calls itself "memory" is still a search index, not Memory MCP.
 
 ### RETIRED LAYERS — do not route here
 
@@ -191,7 +204,7 @@ summary, or muscle memory. Never send a question to either one; there is nothing
 
 - **Auto-memory** (`~/.claude/projects/.../memory/`) — **disabled 2026-07-02** (`autoMemoryEnabled: false`).
   It used to be the first stop for "how do we work in THIS repo." It no longer runs, so that question
-  now goes to **Memory MCP** (see routing rule 5). Do not read, write, or cite these files.
+  now goes to **Memory MCP** (see routing rule 4). Do not read, write, or cite these files.
 - **`remember` plugin** — retired. Superseded by Memory MCP. Its skills may still appear in a skill
   listing; that is a stale registration, not a live layer. Do not invoke it to store or recall facts.
 
@@ -200,33 +213,11 @@ If you catch yourself about to route to either, the correct destination is **Mem
 
 ### Routing rules (deterministic)
 
-1. **Startup memory check** → Memory MCP only (`mcp__mcpx__memory__search_nodes`). Never Qdrant.
-2. **"Search for past sessions / notes / project docs"** → `mcp__mcpx__qdrant-notes-work__qdrant-find`.
-3. **"Where in code is X / what calls Y / path from A to B"** → Graphify first, then the Qdrant code tools if needed for prose-style search.
-4. **"Find code similar to this pattern" / "examples of usage"** → `mcp__mcpx__qdrant-code-work__qdrant-find` (Work) or `mcp__mcpx__qdrant-code-public__qdrant-find` (personal AI tooling).
-5. **"What did the user prefer / how do we do X here"** → **Memory MCP** (`mcp__mcpx__memory__search_nodes`). This used to say "Auto-memory first"; Auto-memory was disabled 2026-07-02 and is now a RETIRED LAYER — go straight to Memory MCP.
-6. **Hard reasoning task (debugging, architecture)** → Sequential thinking is *recommended*, not required (see Sequential Thinking, per the 2026-07-09 decision). Use other tools as the chain demands.
-
-### Collection scope cheat sheet
-
-These are the **live** collection names and the MCP tool that serves each one. Verified against
-`ai-infrastructure/mcps/qdrant-mcp/servers.json` and the running Qdrant on `localhost:6333`.
-
-| Collection         | Served by                                 | Source                        | What's in it                                                    |
-| ------------------ | ----------------------------------------- | ----------------------------- | --------------------------------------------------------------- |
-| `notes-work`       | `mcp__mcpx__qdrant-notes-work__qdrant-find`  | Obsidian vault `0 Work/*` | Captain's log, AI sessions, project notes, meeting notes        |
-| `code-work__jina`  | `mcp__mcpx__qdrant-code-work__qdrant-find`   | Work canonical repos      | repo-a, repo-b, repo-c, repo-d, repo-e, etc.                 |
-| `code-public__jina`| `mcp__mcpx__qdrant-code-public__qdrant-find` | bobthearsonist GitHub repos   | ai, ai-infrastructure, ai-private, opencode, visual-notes, etc. |
-| `notes-personal`   | `mcp__mcpx__qdrant-notes-personal__qdrant-find` | Obsidian vault outside `0 Work` | Personal notes, AI sessions, and home documentation |
-
-Gotchas that have burned agents before:
-
-- **`notes-public` does not exist.** It was never created. Do not route to it.
-- **The `__jina` suffix is load-bearing.** The code collections are `code-work__jina` /
-  `code-public__jina`. The bare `code-work` / `code-public` were the older minilm generation, wired to
-  no MCP server; they were **deleted 2026-08-18** (1.9 GB, 65% of the store). If you see those names in
-  a doc or a skill, that doc is stale.
-- **`notes-personal` is the home-machine catch-all notes scope.** `0 Work` remains isolated in `notes-work`; all other eligible vault notes route to `notes-personal`.
+1. **Startup memory check** → Memory MCP only (`mcp__mcpx__memory__search_nodes`). Never a semantic index.
+2. **Topic lookup in notes, docs or code** → semantic search, then grep (see "Searching by topic or by exact text").
+3. **"Where in code is X / what calls Y / path from A to B"** → Graphify first; grep for an exact name.
+4. **"What did the user prefer / how do we do X here"** → **Memory MCP** (`mcp__mcpx__memory__search_nodes`). This used to say "Auto-memory first"; Auto-memory was disabled 2026-07-02 and is now a RETIRED LAYER — go straight to Memory MCP.
+5. **Hard reasoning task (debugging, architecture)** → Sequential thinking is *recommended*, not required (see Sequential Thinking, per the 2026-07-09 decision). Use other tools as the chain demands.
 
 ### Graphify — the structural code graph
 

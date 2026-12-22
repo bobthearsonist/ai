@@ -6,7 +6,7 @@
 
 1. Checked memory for previously learned project structure
 2. Considered if you already know the file path (use `read` directly)
-3. Considered if `grep` is better (searching for content, not filenames)
+3. Considered if semantic search (a topic) or `grep` (exact text) is better than a filename search
 4. Constrained the search to a specific subdirectory
 
 **If you don't know where files are located, ASK THE USER.**
@@ -17,7 +17,8 @@
 
 | Goal                          | Correct Tool              | Wrong Tool                    |
 | ----------------------------- | ------------------------- | ----------------------------- |
-| Find files by content/pattern | `grep` with regex         | `glob **/*` then read each    |
+| Find files by exact text      | `grep` with regex         | `glob **/*` then read each    |
+| Find a topic, plan or decision | semantic search, if an index covers it | `grep` with a list of synonyms |
 | Read a known file             | `read` directly           | `glob` to find it first       |
 | Find files by name            | `glob` with specific path | `glob **/*` from root         |
 | Explore project structure     | Ask user                  | Recursive glob                |
@@ -60,5 +61,7 @@ Agent: *runs glob **/*.ts, then reads 50 files*
 User: "Find where the auth logic is"
 Agent: "Is your auth code in a specific directory like src/auth or lib/auth?"
 - OR -
-Agent: *runs grep "authenticate\|authorization" --include="*.ts"*
+Agent: *searches a semantic index that covers the repo for "how users are authenticated"*
+- OR, when the exact name is known -
+Agent: *runs grep "class AuthService" in src/*
 ```
