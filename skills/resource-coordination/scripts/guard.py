@@ -211,7 +211,8 @@ def coordinator_call(root: Path, powershell: bool, action: str, **request) -> li
             f"{cli(root, True)} --action {action} --request-file $request"]
 
 
-def holder_lines(state: dict, mine: list[str], wanted: list[str], call) -> list[str]:
+def holder_lines(state: dict, mine: list[str], session: str, wanted: list[str], missing: list[str],
+                 call) -> list[str]:
     """What stands between the session and the keys, with the call that clears it where one does."""
     sessions = {s["id"]: s for s in state.get("sessions", [])}
     lines = []
@@ -229,6 +230,11 @@ def holder_lines(state: dict, mine: list[str], wanted: list[str], call) -> list[
                 lines.append(f"- You hold only a shared claim on {shown}. Changing it needs an exclusive one: "
                              "release this one first, then claim exclusively:")
                 lines += call("release", owner, claimIds=[claim.get("id")])
+            elif owner != session and overlapping(theirs, missing):
+                lines.append(f"- {shown} is held by another ledger session of yours. Release it there once its work "
+                             "is done:")
+                repaired = {"resolved": "<what you repaired>"} if claim.get("state") == "attention" else {}
+                lines += call("release", owner, claimIds=[claim.get("id")], **repaired)
             continue
         session = sessions.get(owner, {})
         status = claim.get("state", "held") + (", busy" if claim.get("busy") else "")
@@ -294,7 +300,7 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
                       "if the type has one), and call `stopped` once it is gone:"]
         for key in unstarted:
             lines += call("start", holder(key), instance=key)
-    held = holder_lines(state, mine, wanted, call)
+    held = holder_lines(state, mine, session, wanted, missing, call)
     if held:
         lines += ["", "In the way:", *held]
     lines += ["", "If these words are wrong for this command, any session may change them at any time: edit "

@@ -177,6 +177,14 @@ class DecisionTest(GuardTestCase):
         self.snapshot(CLUSTER, claims=[claim("k3s:dev", kind="freeze")])
         self.assertIsNone(self.hook("k3d cluster delete dev"))
 
+    def test_a_claim_of_my_other_ledger_session_is_named(self):
+        for status in ("held", "attention"):
+            self.snapshot(CLUSTER, sessions=[session(), session("S2")], claims=[claim("k3s:dev", owner="S2", status=status)])
+            reason = self.denied("k3d cluster delete --all")
+            self.assertIn("another ledger session of yours", reason)
+            release = self.requests(reason)["release"]
+            self.assertEqual((release["sessionId"], "resolved" in release), ("S2", status == "attention"))
+
     def test_a_start_under_a_claim_in_attention_asks_for_a_claim_first(self):
         self.snapshot(CLUSTER, claims=[claim("k3s:dev", status="attention")])
         requests = self.requests(self.denied("k3d cluster start dev"))

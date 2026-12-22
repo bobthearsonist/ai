@@ -99,7 +99,8 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                  data={"type": ledger.type_entry(state, types[target]) if target in types else None})
         record, current = state["types"].get(name), types.get(name)
         distinct = {**_distinct(record), **given}
-        if current is not None and current.data == new.data and distinct == _distinct(record):
+        lost_pool = create and new.pool is not None and new.pool not in ledger.pool_names(state)
+        if current is not None and current.data == new.data and distinct == _distinct(record) and not lost_pool:
             return {"type": ledger.type_entry(state, current), "changed": False}
         generation = record.get("generation") if isinstance(record, dict) else None
         if "expectedGeneration" in request:
@@ -132,9 +133,11 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         if current is not None and (current.pool != new.pool or [(p["name"], p["kind"]) for p in current.parts]
                                     != [(p["name"], p["kind"]) for p in new.parts]):
             _refuse_in_use(ledger, state, name, current, "its parts and pool cannot change")
-        if record is not None and current is None and not all(_fits(key, new) for key in _live_keys(state, name)):
-            fail("Conflict", f"Keys of {name!r} are in use and do not fit these parts; register the parts they have.",
-                 data={"type": None})
+        if current is None:  # version 0.5.0 lets sessions use keys of a type before it is registered
+            unfit = next((key for key in _live_keys(state, name) if not _fits(key, new)), None)
+            if unfit:
+                fail("Conflict", f"{unfit!r} is in use and does not fit these parts. Register the parts it has, or "
+                     "wait until it is released (and `stopped`, if it is a recorded instance).", data={"type": None})
         at = ledger._now()
         if create_pool:
             ledger.require_pool(state, new.pool, "instance", owner, True)

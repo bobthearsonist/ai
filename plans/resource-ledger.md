@@ -34,7 +34,7 @@ The README opens with these, and every review checks against them.
 | R5 | Guard words can always be changed, because that is the way out of a bad rule. Parts, pool and removal are refused while the type is in use |
 | R6 | The guard reads the ledger snapshot directly, without the lock or a second process. No ledger, or an unreadable one, means allow |
 | R7 | The host file is optional and holds only what a person fixes: root, guard owner, clients, shadow, and locked or capped pools |
-| R8 | This replaces the file mechanism. Schema stays 3 with no migration: version 0.5.0 (`d2459dd`), already installed on real hosts, and this one can share a root, because each keeps the fields the other needs. Keys in use when a type is first registered are adopted. A host file left over from 0.5.0 is a normal case |
+| R8 | This replaces the file mechanism. Schema stays 3 with no migration: version 0.5.0 (`d2459dd`), already installed on real hosts, and this one can share a root, because each keeps the fields the other needs. A 0.5.0 session does not see aliases or parts, so it can still write a second key for one resource. Keys in use when a type is first registered are adopted. A host file left over from 0.5.0 is a normal case |
 
 ## Interface
 

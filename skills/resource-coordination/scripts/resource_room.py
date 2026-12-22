@@ -1210,7 +1210,7 @@ class Ledger:
         """A pool as the ledger records it, under what the host file fixes."""
         if name not in self.pool_names(state):
             fail("UnknownPool", f"Unknown pool {name!r}. Known: {', '.join(self.pool_names(state)) or 'none'}. "
-                 "Pass newPool: true to create it.", data={"pools": self.pool_names(state)})
+                 "`register` or `run` with newPool: true creates it.", data={"pools": self.pool_names(state)})
         stored, host = state["pools"].get(name, {}), self.registry["pools"].get(name, {})
         kind = host.get("kind") or stored.get("kind") or "instance"
         locked, cap = bool(host.get("locked")), host.get("max")

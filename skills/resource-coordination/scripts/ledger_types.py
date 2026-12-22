@@ -368,7 +368,7 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
         for starts, group in ((True, kind.starts), (False, kind.guard)):
             for pattern in group:
                 patterns.setdefault(pattern.program, []).append((kind, pattern, starts))
-    found = []
+    found = {}
     for command in ledger_shell.commands(text, cwd, powershell, patterns.keys()):
         if "--help" in command.args and "--" not in command.args:  # after `--` it is another program's
             continue
@@ -380,6 +380,5 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
             keys = kind.keys(names, command.cwd) if spelled else None
             need = Need(kind.name, keys or [ledger_keys.root(kind.name)], keys is not None,
                         starts and keys is not None, pattern.source)
-            if need not in found:
-                found.append(need)
-    return found
+            found.setdefault((need.type, tuple(need.keys), need.spelled, need.starts, need.pattern), need)
+    return list(found.values())
