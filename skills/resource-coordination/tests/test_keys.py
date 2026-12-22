@@ -50,7 +50,8 @@ class KeyTests(unittest.TestCase):
             finally:
                 os.rmdir(link) if os.name == "nt" else link.unlink()
 
-    def test_spaces_around_a_name_do_not_make_another_key(self):
+    def test_spaces_and_accent_spelling_do_not_make_another_key(self):
+        self.assertEqual(keys.canonical("k3d-cluster:cafe\u0301"), keys.render(CLUSTER, ["caf\u00e9"]))
         self.assertEqual(keys.canonical("k3d-cluster: Spine "), keys.render(CLUSTER, ["spine"]))
         with self.assertRaises(keys.KeyFormatError):
             keys.canonical("k3d-cluster: ")
@@ -59,6 +60,9 @@ class KeyTests(unittest.TestCase):
     def test_git_bash_and_windows_paths_give_one_key(self):
         self.assertEqual(keys.part_value("/c/Repos/App", "path"), keys.part_value("C:\\Repos\\App", "path"))
         self.assertEqual(keys.part_value("/c", "path"), keys.part_value("C:/", "path"))
+        self.assertEqual(keys.part_value("\\\\?\\C:\\Repos", "path"), keys.part_value("C:\\Repos", "path"))
+        with self.assertRaises(keys.KeyFormatError):  # Git Bash puts /tmp somewhere else than Windows does
+            keys.part_value("/tmp/x", "path")
 
     def test_a_hand_written_folder_key_must_be_canonical(self):
         good = keys.render(FLEET, {"apphost": "."})
@@ -92,7 +96,7 @@ class KeyTests(unittest.TestCase):
                          "docker-image:acme%2Fweb/dev")
 
     def test_invalid_identities(self):
-        for bad in ("no-type", "a:x//y", "a:", ":x", "a b:x", "a:x\ny", 7):
+        for bad in ("no-type", "a\n:x", "a:x//y", "a:", ":x", "a b:x", "a:x\ny", 7):
             if bad == "a:":
                 self.assertEqual(keys.parse(bad), ("a", []))
                 continue

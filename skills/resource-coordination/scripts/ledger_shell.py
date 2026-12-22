@@ -18,18 +18,19 @@ MAX_FOLDER = 4096      # a longer working directory counts as unknown
 MAX_NESTING = 5        # substitutions and `shell -c` scripts inside one another
 COORDINATOR_SCRIPTS = {"resource_room.py", "guard.py"}
 
-HEREDOC = re.compile(r"""<<-?\s*(?P<q>['"]?)(?P<tag>[A-Za-z_]\w*)(?P=q)""")
+HEREDOC = re.compile(r"""<<-?\s*(?:(?P<q>['"])|(?P<escaped>\\))?(?P<tag>[A-Za-z_][\w.-]*)(?(q)(?P=q))""")
 # An unterminated quote runs to the end, so neither pattern ever has to back up.
 QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)""", re.S)
 WORD = re.compile(r"""\s*((?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)|[^\s"']+)+)""", re.S)
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
-            "&", "!", "{", "(", "."}
+            "&", "!", "{", "(", ".", "return"}
 ASSIGNMENT = re.compile(r"(?:[A-Za-z_]\w*\+?=|\$[\w:]+=)")
-VARIABLE = re.compile(r"\s*\$[\w:]+\s*=\s*")
+VARIABLE = re.compile(r"\s*(?:\[[\w.]+(?:\[\])?\]\s*)?\$[\w:.]+(?:\[[^\]\s]*\])?\s*[-+*/]?=\s*")
 # Programs that run the command that follows them, with their options that take a value.
 WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"}, "gsudo": {"-u"},
             "env": {"-u", "-C", "--chdir"}, "time": {"-o", "-f"}, "nice": {"-n"}, "nohup": set(),
             "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
+            "watch": {"-n", "--interval"}, "npx": {"-p", "--package"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"},
             "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
@@ -38,6 +39,8 @@ SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
 SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
 BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
+POWERSHELL_BLOCK = re.compile(r"(?<=[\s)%?])\{")
+BACKSLASHES = re.compile(r"""\\+["']?""")
 CD_NAMES = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
 POPD_NAMES = {"popd", "pop-location"}
 
@@ -79,26 +82,42 @@ def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[s
     """Every command as (text from its command word, working directory)."""
     if depth > MAX_NESTING:
         return
+    if powershell:
+        # A backslash escapes nothing here, so `"C:\data\"` ends at its quote.
+        text = BACKSLASHES.sub(lambda m: m.group() if m.group()[-1] == "\\" else m.group().replace("\\", "/"), text)
     stack: list[str] = []
+    outer: list[str] = []  # the directory to return to when each open subshell closes
+
+    def brackets(masked: str) -> None:
+        """A Bash subshell keeps its directory changes to itself."""
+        nonlocal cwd
+        opened = 0 if powershell else masked.count("(") - masked.count(")")
+        if opened > 0:
+            outer.extend([cwd] * opened)
+        elif opened < 0 and outer:
+            cwd = outer[max(opened, -len(outer))]
+            del outer[opened:]
+
     for part in split_command(text, powershell):
         for inner in substitutions(part, powershell):
             yield from _walk(inner, cwd, powershell, depth + 1)
-        moved = change_directory(part, cwd, stack)
-        if moved is not None:
-            cwd = moved
-            continue
         masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), part)
-        starts = [0] + [m.end() for m in BLOCK.finditer(masked)]
+        starts = [0] + [m.end() for m in (POWERSHELL_BLOCK if powershell else BLOCK).finditer(masked)]
         for start, end in zip(starts, starts[1:] + [len(part) + 1]):
             head, piped = strip_wrappers(part[start:end - 1])
+            command_at = end - 1 - len(head)
+            brackets(masked[start:command_at])
             head = trim_brackets(within_block(head))
-            if not head:
-                continue
-            # xargs adds arguments nobody can read here.
-            yield head + (" $xargs" if piped else ""), cwd
-            script = inner_script(head)
-            if script:
-                yield from _walk(script[0], cwd, script[1], depth + 1)
+            moved = change_directory(head, cwd, stack)
+            if moved is not None:
+                cwd = moved
+            elif head:
+                # xargs adds arguments nobody can read here.
+                yield head + (" $xargs" if piped else ""), cwd
+                script = inner_script(head)
+                if script:
+                    yield from _walk(script[0], cwd, script[1], depth + 1)
+            brackets(masked[command_at:end - 1])
 
 
 # Splitting -----------------------------------------------------------------
@@ -193,7 +212,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         elif not powershell and command.startswith("<<", i) and command[i + 2:i + 3] != "<" \
                 and command[i - 1:i] != "<" and not arithmetic and HEREDOC.match(command, i):
             opener = HEREDOC.match(command, i)
-            heredocs.append((opener.group("tag"), bool(opener.group("q"))))
+            heredocs.append((opener.group("tag"), bool(opener.group("q") or opener.group("escaped"))))
             i = opener.end()
             continue
         elif char == "\n":
@@ -225,15 +244,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
             current.append(char)
         i += 1
     flush()
-    cleaned = []
-    for part in parts:
-        part = part.strip()
-        # Subshells, groups and negation do not change what the command does.
-        part = part[len(re.match(r"^(?:[({!]\s*)*", part).group(0)):]
-        part = trim_brackets(part)
-        if part:
-            cleaned.append(part)
-    return cleaned + extra, quote is not None
+    return [part.strip() for part in parts if part.strip()] + extra, quote is not None
 
 
 def within_block(head: str) -> str:
@@ -282,7 +293,7 @@ def closing(text: str, start: int, powershell: bool) -> int:
             continue
         elif char == "\n" and heredocs:
             for tag in heredocs:
-                end = re.compile(rf"^[ \t]*{tag}[ \t\r]*$", re.M).search(text, i + 1)
+                end = re.compile(rf"^[ \t]*{re.escape(tag)}[ \t\r]*$", re.M).search(text, i + 1)
                 i = end.end() if end else len(text)
             heredocs = []
             continue

@@ -22,7 +22,7 @@ class CommandPositionTests(unittest.TestCase):
                      "(cd /srv && docker restart web)", 'echo "$(docker restart web)"', "echo `docker restart web`",
                      "cat <<EOF\n$(docker restart web)\nEOF", "bash <<'EOF'\ndocker restart web\nEOF",
                      "docker \\\nrestart web", "grep x f # it's fine\ndocker restart web",
-                     'git commit -m "$(docker restart web)"', "cat <(docker restart web)",
+                     'git commit -m "$(docker restart web)"', "cat <(docker restart web)", "watch -n 5 docker restart web",
                      'cd "C:\\repo\\" && docker restart web', 'docker "restart" \'web\'',
                      "docker restart web 2>/dev/null", "docker restart web>out.txt", "docker restart 2>err web",
                      "x=$(date) docker restart web", 'cmd /c "docker restart web"'):
@@ -33,7 +33,10 @@ class CommandPositionTests(unittest.TestCase):
                      "if ($x) { docker restart web }", "docker restart `\n  web",
                      'cd "C:\\repo\\"; docker restart web', "$x = @'\nit's\n'@\ndocker restart web",
                      "try { docker restart web } catch {}", "try {docker restart web} catch { exit }",
-                     "docker restart web *> $null", "docker restart web *>&1",
+                     "'a' | %{docker restart web}", "'a' | ForEach-Object {docker restart web}",
+                     "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
+                     "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
+                     "$h.out = docker restart web", "docker restart web *> $null", "docker restart web *>&1",
                      "$out = docker restart web", '$x = @"\n$(docker restart web)\n"@'):
             self.assertEqual(read(text, True), ["docker restart web"], text)
         for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
@@ -43,6 +46,7 @@ class CommandPositionTests(unittest.TestCase):
         for text in ("echo 'use `docker restart web`'", 'grep -r "docker restart" .', "echo docker restart web",
                      "cat <<'EOF'\ndocker restart web $(docker restart web)\nEOF", "command -v docker restart",
                      'gh pr create --body "$(cat <<\'EOF\'\nit\'s "`docker restart web`"\n\ndocker restart web\nEOF\n)"',
+                     "cat <<\\EOF > n.md\ndocker restart web\nEOF", "cat <<'END-DOC' > n.md\ndocker restart web\nEND-DOC",
                      "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box 'docker restart web'",
                      'echo "say \\"hi; docker restart web\\""', "x=$(echo docker restart web)", "# docker restart web"):
             self.assertEqual(read(text), [], text)
@@ -75,6 +79,18 @@ class DirectoryTests(unittest.TestCase):
         for text in ("Set-Location /srv/web; up", "sl -Path '/srv/web'; up", "Push-Location -LiteralPath /srv/web; up"):
             self.assertEqual(self.where(text, powershell=True), "/srv/web", text)
 
+    def test_a_subshell_keeps_its_directory_to_itself(self):
+        for text in ("(cd /srv && ls); up", "(cd /srv; (cd /tmp; ls); ls) && up", "x=$(cd /srv; ls); up", "(cd /srv); up"):
+            self.assertEqual(self.where(text), "/work/a", text)
+        self.assertEqual(self.where("(cd /srv && up)"), "/srv")
+        self.assertEqual(self.where("cd $(dirname f) && up"), "")
+
+    def test_directory_changes_inside_blocks_are_followed(self):
+        for text in ("for d in x; do cd /srv; up; done", "if true; then cd /srv; fi; up", "{ cd /srv; up; }"):
+            self.assertEqual(self.where(text), "/srv", text)
+        for text in ("if ($x) { Set-Location /srv; up }", "try { Push-Location /srv; up } finally { Pop-Location }"):
+            self.assertEqual(self.where(text, powershell=True), "/srv", text)
+
     def test_unknown_directories_are_unknown(self):
         for text in ("cd $HOME; up", "cd -; up", "cd; up", "popd; up"):
             self.assertEqual(self.where(text), "", text)
@@ -88,7 +104,7 @@ class LinearTimeTests(unittest.TestCase):
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
-                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} "):
+                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b="):
             for powershell in (False, True):
                 began = time.monotonic()
                 try:
