@@ -1,4 +1,4 @@
-"""Pool, instance, listing and run actions for the resource ledger engine."""
+"""Type, pool, instance and run actions for the resource ledger engine."""
 
 from __future__ import annotations
 
@@ -12,168 +12,187 @@ from typing import Any
 
 import ledger_keys
 import ledger_proc
+import ledger_types
 from resource_room import (
-    NOTE_LIMIT, Blocked, Ledger, LockBusy, RoomError, _canonical_path, add_event, add_history, assert_no_state_overlap,
-    convert_resources, epoch_of, fail, get_room, iso, key_identity, require_map, required, text,
+    NOTE_LIMIT, Blocked, Ledger, LockBusy, RoomError, _canonical_path, add_event, add_history, assert_generation,
+    assert_no_state_overlap, convert_resources, epoch_of, fail, get_room, new_id, require_map, required, text,
 )
 
 OUTCOME_PREFIX = "RESOURCE_LEDGER_OUTCOME "
 # Each attempt already waits for the lock; the script's work is done, so recording it is worth minutes.
 RECORD_ATTEMPTS = 60
 TAIL_CHARS = 4000
-
-
-# ---------------------------------------------------------------------- listings
-
-def _truthy(value: Any) -> bool:
-    if isinstance(value, str):
-        return value.strip().casefold() not in ("", "0", "false", "no", "none", "null")
-    return bool(value)
-
-
-def parse_listing(type_def: dict[str, Any], output: str) -> list[dict[str, Any]]:
-    """Turn a listing command's stdout into ``[{key, running}]`` using the type's mapping."""
-    listing = type_def["listing"]
-    names = [part["name"] for part in type_def["parts"]]
-    form = listing.get("format", "json-array")
-    try:
-        if form == "lines":
-            rows = [{names[0]: line.strip()} for line in output.splitlines() if line.strip()]
-            mapping = {names[0]: names[0]}
-        else:
-            if form == "json-array":
-                rows = json.loads(output)
-            elif form == "json-lines":
-                rows = [json.loads(line) for line in output.splitlines() if line.strip()]
-            else:
-                raise ledger_proc.ListingError(f"Unknown listing format {form!r}.")
-            if not isinstance(rows, list):
-                raise ledger_proc.ListingError("The listing did not produce a JSON array.")
-            mapping = listing.get("parts") or {}
-    except json.JSONDecodeError as error:
-        raise ledger_proc.ListingError(f"Listing output is not valid JSON: {error}") from error
-    if set(mapping) != set(names):
-        raise ledger_proc.ListingError("listing.parts must map every part of the type.")
-    running_field = listing.get("running")
-    seen: dict[str, bool] = {}
-    for row in rows:
-        if not isinstance(row, dict) or any(row.get(field) is None for field in mapping.values()):
-            continue
-        try:
-            key = ledger_keys.render(type_def, {part: str(row[field]) for part, field in mapping.items()})
-        except ledger_keys.KeyFormatError:
-            continue
-        running = True if not running_field else _truthy(row.get(running_field))
-        seen[key] = seen.get(key, False) or running
-    return [{"key": key, "running": running} for key, running in seen.items()]
-
-
-def run_type_listing(ledger: Ledger, type_def: dict[str, Any]) -> dict[str, Any]:
-    """Run one type's listing outside the state lock; failures become a recorded, non-fatal result."""
-    listing = type_def["listing"]
-    at = ledger.clock()
-    timeout = listing.get("timeoutSeconds", 20)
-    timeout = float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else 20.0
-    timeout = min(max(timeout, 1.0), 60.0)
-    try:
-        output = ledger.listing_runner(list(listing["command"]), timeout)
-        return {"at": iso(at), "ok": True, "error": None, "seen": parse_listing(type_def, output)}
-    except ledger_proc.ListingError as error:
-        return {"at": iso(at), "ok": False, "error": str(error)[:500], "seen": []}
-
-
+# Two reports this far apart must both miss an instance to clear it, and a `stopped` outweighs a report this long.
+REPORT_GAP_SECONDS = 60
 REMOVED_LIMIT = 200
 
 
-def _stamp(state: dict[str, Any]) -> int:
-    """The revision this transaction will commit."""
-    return state["revision"] + 1
+def _flag(request: dict[str, Any], name: str) -> bool:
+    value = request.get(name, False)
+    if not isinstance(value, bool):
+        fail("Invalid", f"{name} must be a boolean.")
+    return value
 
 
-def _remove_instance(state: dict[str, Any], instance: dict[str, Any]) -> None:
-    state["instances"].remove(instance)
-    removed = state.setdefault("removed", {})
-    removed.pop(instance["key"], None)
-    removed[instance["key"]] = _stamp(state)
-    for key in list(removed)[:-REMOVED_LIMIT]:
-        del removed[key]
+def _pool_name(value: Any) -> str:
+    try:
+        return ledger_types.pool_name(value)
+    except ledger_types.DefinitionError as error:
+        fail("Invalid", str(error))
 
 
-def merge_listing(ledger: Ledger, state: dict[str, Any], name: str, record: dict[str, Any], *,
-                  since: int, clear_now: tuple[str, ...] = ()) -> None:
-    """Record a listing and reconcile instances against it.
+def _announce(state: dict[str, Any], session: dict[str, Any], at: str, body: str, data: dict[str, Any],
+              reason: str) -> None:
+    """A host message every session sees, naming who changed something and why."""
+    state["messages"].append({
+        "id": new_id(), "roomId": None, "owner": session["id"], "created": at,
+        "text": f"{body} by session {session['purpose']!r}" + (f": {reason}" if reason else ""),
+        "data": {**data, "reason": reason}})
 
-    A failed listing is only recorded. A successful one flags unlisted-but-running
-    instances as unmanaged and clears a recorded instance only after two listings
-    at least one TTL apart both missed it. A key started or stopped after revision
-    ``since``, when the listing began, is left alone: the listing is older.
-    """
-    state["listings"][name] = record
-    if not record["ok"]:
-        return
-    ttl = ledger.registry["listingTtlSeconds"]
-    at = record["at"]
-    now = epoch_of(at)
-    running = {item["key"] for item in record["seen"] if item["running"]}
-    live = {item["id"] for item in state["sessions"] if not item["left"]}
-    changed = {key for key, revision in state.get("removed", {}).items() if revision > since}
-    changed.update(item["key"] for item in state["instances"] if item.get("since", 0) > since)
-    for instance in list(state["instances"]):
-        if instance["type"] != name or instance["key"] in changed:
-            continue
-        if instance["key"] in running:
-            instance["absentSince"] = None
-            continue
-        claimed = any(claim["owner"] in live for claim in ledger.claims_covering_key(state, instance["key"]))
-        if instance["key"] in clear_now:
-            clear = not claimed and (instance["source"] != "managed" or now - epoch_of(instance["startedAt"]) >= ttl)
-        elif instance["absentSince"] is None:
-            instance["absentSince"] = at
-            clear = False
+
+# ---------------------------------------------------------------------- types
+
+def _in_use(state: dict[str, Any], name: str) -> bool:
+    """Whether a claim, queued request, barrier or recorded instance has a key of the type."""
+    holders = [*state["claims"], *state["requests"], *(room["barrier"] for room in state["rooms"] if room["barrier"])]
+    keys = [item["identity"] for holder in holders for item in holder["resources"] if item["kind"] == "key"]
+    keys += [item["pool"]["instance"] for item in state["requests"] if item["pool"]]
+    keys += [item["key"] for item in state["instances"]]
+    return any(key.startswith(name + ":") for key in keys)
+
+
+def _refuse_in_use(ledger: Ledger, state: dict[str, Any], name: str, kind: ledger_types.Type | None,
+                   what: str) -> None:
+    if _in_use(state, name):
+        fail("Conflict", f"Type {name!r} is in use (a claim, queued request, barrier or recorded instance has a key "
+             f"of it), so {what}.", data={"type": ledger.type_entry(state, kind) if kind else None})
+
+
+def _distinct(record: Any) -> dict[str, str]:
+    value = record.get("distinctFrom") if isinstance(record, dict) else None
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    try:
+        new = ledger_types.Type(required(request, "definition"))
+    except ledger_types.DefinitionError as error:
+        fail("Invalid", str(error))
+    given = require_map(request.get("distinctFrom", {}), "distinctFrom")
+    create = _flag(request, "newPool")
+    name = new.name
+    with ledger.txn("register", owner) as state:
+        session = ledger.session(state, owner)
+        types, _ = ledger_types.load(state)
+        if name in state["aliases"]:
+            target = state["aliases"][name]
+            fail("Registered", f"{name!r} is an alias of {target!r}; use that type.",
+                 data={"type": ledger.type_entry(state, types[target]) if target in types else None})
+        record, current = state["types"].get(name), types.get(name)
+        if current is not None and current.data == new.data:
+            return {"type": ledger.type_entry(state, current), "changed": False}
+        generation = record.get("generation") if isinstance(record, dict) else None
+        if "expectedGeneration" in request:
+            if record is None:
+                fail("Generation", f"Type {name!r} is not registered; register it without expectedGeneration.")
+            assert_generation(generation, request["expectedGeneration"])
+        elif current is not None:
+            fail("Registered", f"Type {name!r} is already registered differently. Use it as it is, or change it with "
+                 f"expectedGeneration {generation} and a reason.", data={"type": ledger.type_entry(state, current)})
+        reason = text(request, "reason") if current is not None or "reason" in request else ""
+        for other, why in given.items():
+            if other == name or other not in types or not isinstance(why, str) or not why.strip():
+                fail("Invalid", "distinctFrom must map other registered type names to non-empty reasons.")
+        distinct = {**_distinct(record), **given}
+        create_pool = False
+        if new.pool is not None:
+            create_pool = create and new.pool not in ledger.pool_names(state)
+            if not create_pool:
+                ledger.require_pool(state, new.pool, "instance", owner, False)
+        for other, kind in sorted(types.items()):
+            if other == name or other in distinct or name in _distinct(state["types"][other]):
+                continue
+            pair = new.overlap(kind)
+            if pair:
+                fail("Overlap", f"{name!r} pattern {pair[0]!r} and type {other!r} pattern {pair[1]!r} can match one "
+                     f'command. Use type {other!r}, or pass distinctFrom: {{"{other}": "<why they differ>"}}.',
+                     data={"type": ledger.type_entry(state, kind)})
+        if current is not None and (current.pool != new.pool or [(p["name"], p["kind"]) for p in current.parts]
+                                    != [(p["name"], p["kind"]) for p in new.parts]):
+            _refuse_in_use(ledger, state, name, current, "its parts and pool cannot change")
+        at = ledger._now()
+        if create_pool:
+            ledger.require_pool(state, new.pool, "instance", owner, True)
+        state["types"][name] = {"definition": new.data, "generation": generation + 1 if isinstance(generation, int)
+                                else 1, "by": owner, "at": at, "reason": reason, "distinctFrom": distinct}
+        if record is not None:
+            _announce(state, session, at, f"Type {name} changed", {"type": name}, reason)
+        add_event(state, "register", owner, name, at)
+        return {"type": ledger.type_entry(state, new), "changed": True}
+
+
+def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    name = ledger_keys.type_name(text(request, "type"))
+    reason = text(request, "reason")
+    into = ledger_keys.type_name(text(request, "into")) if "into" in request else None
+    with ledger.txn("unregister", owner) as state:
+        session = ledger.session(state, owner)
+        types, _ = ledger_types.load(state)
+        aliases, at = state["aliases"], ledger._now()
+        if name in aliases:
+            if into:
+                fail("Invalid", f"{name!r} is an alias; unregister it without into.")
+            target = aliases.pop(name)
+            _announce(state, session, at, f"Alias {name} of type {target} removed", {"type": name}, reason)
+        elif name not in state["types"]:
+            ledger.unregistered(types, name)
         else:
-            clear = (now - epoch_of(instance["absentSince"]) >= ttl and now - epoch_of(instance["startedAt"]) >= ttl
-                     and not claimed)
-        if clear:
-            _remove_instance(state, instance)
-            add_history(state, at, "instance-cleared", key=instance["key"])
-    known = {item["key"] for item in state["instances"]} | changed
-    pool = ledger.registry["types"][name].get("pool")
-    for key in sorted(running - known):
-        state["instances"].append({"key": key, "type": name, "pool": pool, "state": "running", "source": "unmanaged",
-                                   "startedBy": None, "startedAt": at, "absentSince": None, "since": _stamp(state)})
-        add_history(state, at, "instance-found", key=key)
+            _refuse_in_use(ledger, state, name, types.get(name), "it cannot be removed")
+            if into:
+                into = aliases.get(into, into)
+                if into not in types:
+                    ledger.unregistered(types, into)
+                if into == name or name not in types or ([p["kind"] for p in types[name].parts]
+                                                         != [p["kind"] for p in types[into].parts]):
+                    fail("Invalid", f"into needs another type with the same part kinds as {name!r}.")
+                for old, target in list(aliases.items()):
+                    if target == name:
+                        aliases[old] = into
+                aliases[name] = into
+                _move_notes(state, name, into)
+            else:
+                state["aliases"] = {old: target for old, target in aliases.items() if target != name}
+            del state["types"][name]
+            for other, record in state["types"].items():
+                distinct = _distinct(record)
+                if name in distinct:
+                    why = distinct.pop(name)
+                    if into and other != into:
+                        distinct.setdefault(into, why)
+                    record["distinctFrom"] = distinct
+            _announce(state, session, at, f"Type {name} " + (f"merged into {into}" if into else "removed"),
+                      {"type": name, "into": into}, reason)
+        add_event(state, "unregister", owner, name, at)
+        return {"removed": name, "into": into}
 
 
-def detect(ledger: Ledger, owner: str) -> Any:
-    ttl = ledger.registry["listingTtlSeconds"]
-    with ledger.txn("inspect", owner, write=False) as state:
-        revision = state["revision"]
-        cached = dict(state["listings"])
-    results = {}
-    for name, type_def in ledger.registry["types"].items():
-        if not type_def.get("listing"):
-            continue
-        previous = cached.get(name)
-        if previous and previous["ok"] and ledger.clock() - epoch_of(previous["at"]) < ttl:
-            continue
-        results[name] = run_type_listing(ledger, type_def)
-    with ledger.txn("detect", owner) as state:
-        for name, record in results.items():
-            merge_listing(ledger, state, name, record, since=revision)
-        return {**ledger.view(state), "detected": sorted(results)}
+def _move_notes(state: dict[str, Any], old: str, new: str) -> None:
+    for key in [item for item in state["notes"] if item.startswith(old + ":")]:
+        target = new + key[len(old):]
+        merged = sorted(state["notes"].get(target, []) + state["notes"].pop(key), key=lambda item: item["at"])
+        state["notes"][target] = merged[-NOTE_LIMIT:]
 
 
 # ---------------------------------------------------------------------- instances and pools
 
-def _instance_type(ledger: Ledger, identity: Any) -> tuple[str, dict[str, Any]]:
-    key = key_identity(identity, ledger.registry["types"])
+def _instance_key(ledger: Ledger, state: dict[str, Any], identity: Any) -> tuple[str, ledger_types.Type]:
+    """The key of one instance, which needs every part of its type."""
+    types = ledger_types.load(state)[0]
+    key = ledger.resolve_key(state, identity, types)
     kind, parts = ledger_keys.parse(key)
-    type_def = ledger.registry["types"].get(kind)
-    if type_def is None:
-        fail("Invalid", f"Unknown resource type {kind!r}; types come from the host registry.")
-    if len(parts) != len(type_def["parts"]):
-        fail("Invalid", f"An instance of {kind} needs all {len(type_def['parts'])} parts, not a coarser key.")
-    return key, type_def
+    if len(parts) != len(types[kind].parts):
+        fail("Invalid", f"An instance of {kind} needs all {len(types[kind].parts)} parts, not a coarser key.")
+    return key, types[kind]
 
 
 def _owns_exclusive(ledger: Ledger, state: dict[str, Any], owner: str, key: str) -> bool:
@@ -184,17 +203,20 @@ def _owns_exclusive(ledger: Ledger, state: dict[str, Any], owner: str, key: str)
 
 def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     room_id = text(request, "roomId")
-    key, type_def = _instance_type(ledger, text(request, "instance"))
-    pool_name = type_def.get("pool")
+    identity = text(request, "instance")
+    template = {"roomId": room_id, "resources": [], "pool": None}
 
     def attempt(state: dict[str, Any], queued: dict[str, Any] | None) -> Any:
         get_room(state, room_id, owner)
+        key, kind = _instance_key(ledger, state, identity)
+        pool_name = kind.pool
+        template["pool"] = {"name": pool_name, "instance": key}
         if not _owns_exclusive(ledger, state, owner, key):
             fail("Owner", f"start needs your own exclusive held claim covering {key}.")
         at = ledger._now()
         existing = next((item for item in state["instances"] if item["key"] == key), None)
         if existing is not None:
-            existing.update(absentSince=None, since=_stamp(state))
+            existing.update(startedAt=at, absentSince=None)
             converted = existing["source"] == "unmanaged"
             if converted:
                 existing.update(source="managed", startedBy=owner)
@@ -219,21 +241,20 @@ def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
             if any(item["pool"] and item["pool"]["name"] == pool_name
                    for item in ledger.earlier_requests(state, owner, queued)):
                 return Blocked("Busy", f"An earlier request is queued for pool {pool_name}.")
-        instance = {"key": key, "type": type_def["type"], "pool": pool_name, "state": "running",
-                    "source": "managed", "startedBy": owner, "startedAt": at, "absentSince": None,
-                    "since": _stamp(state)}
+        instance = {"key": key, "type": kind.name, "pool": pool_name, "state": "running", "source": "managed",
+                    "startedBy": owner, "startedAt": at, "absentSince": None}
         state["instances"].append(instance)
         add_history(state, at, "instance-started", key=key, by=owner)
         return {"instance": instance, "converted": False}
 
-    template = {"roomId": room_id, "resources": [], "pool": {"name": pool_name, "instance": key}}
     return ledger.acquire("start", owner, request.get("wait"), attempt, template)
 
 
 def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
-    key = key_identity(text(request, "instance"), ledger.registry["types"])
+    identity = text(request, "instance")
     with ledger.txn("stopped", owner) as state:
         ledger.session(state, owner)
+        key = ledger.resolve_key(state, identity)
         covering = ledger.claims_covering_key(state, key)
         if any(claim["owner"] != owner for claim in covering) or not _owns_exclusive(ledger, state, owner, key):
             fail("Owner", f"stopped needs your exclusive, unsuspended claim on {key} and no other session's claim "
@@ -241,17 +262,23 @@ def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         at = ledger._now()
         recorded = next((item for item in state["instances"] if item["key"] == key), None)
         if recorded is not None:
-            _remove_instance(state, recorded)
+            state["instances"].remove(recorded)
+            removed = state.setdefault("removed", {})
+            removed.pop(key, None)
+            removed[key] = ledger.clock()
+            for old in list(removed)[:-REMOVED_LIMIT]:
+                del removed[old]
             add_history(state, at, "instance-stopped", key=key, by=owner)
         add_event(state, "stopped", owner, key, at)
         return {"instance": key, "wasRecorded": recorded is not None}
 
 
 def note(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
-    key = key_identity(text(request, "key"), ledger.registry["types"])
+    identity = text(request, "key")
     body = text(request, "text")
     with ledger.txn("note", owner) as state:
         ledger.session(state, owner)
+        key = ledger.resolve_key(state, identity)
         entries = state["notes"].setdefault(key, [])
         entries.append({"by": owner, "at": ledger._now(), "text": body})
         del entries[:-NOTE_LIMIT]
@@ -259,37 +286,73 @@ def note(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
 
 
 def set_policy(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
-    name = text(request, "pool")
+    name = _pool_name(text(request, "pool"))
     size = required(request, "size")
     reason = text(request, "reason")
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         fail("Invalid", "size must be an integer of at least 1.")
-    registered = ledger.registry["pools"].get(name)
-    if registered is None:
-        fail("Invalid", f"Unknown pool: {name}")
-    if registered["locked"]:
-        fail("Locked", f"Pool {name} is locked in the host registry; agents cannot change it.")
-    if registered["max"] is not None and size > registered["max"]:
-        fail("Locked", f"Pool {name} is capped at {registered['max']} by the host registry.")
     with ledger.txn("set-policy", owner) as state:
         session = ledger.session(state, owner)
-        before = ledger.pool_info(state, name)["size"]
+        before = ledger.pool_info(state, name)
+        if before["locked"]:
+            fail("Locked", f"Pool {name} is locked in the host registry; agents cannot change it.")
+        if before["max"] is not None and size > before["max"]:
+            fail("Locked", f"Pool {name} is capped at {before['max']} by the host registry.")
         at = ledger._now()
         previous = state["pools"].get(name)
-        state["pools"][name] = {"size": size, "by": owner, "reason": reason,
+        state["pools"][name] = {"kind": before["kind"], "size": size, "by": owner, "reason": reason,
                                 "generation": (previous["generation"] + 1) if previous else 1, "at": at}
-        state["messages"].append({
-            "id": ledger_new_id(), "roomId": None, "owner": owner, "created": at,
-            "text": f"Pool {name} resized from {before} to {size} by session {session['purpose']!r}: {reason}",
-            "data": {"pool": name, "from": before, "to": size, "reason": reason}})
+        _announce(state, session, at, f"Pool {name} resized from {before['size']} to {size}",
+                  {"pool": name, "from": before["size"], "to": size}, reason)
         add_event(state, "set-policy", owner, name, at)
         return ledger.pool_info(state, name)
 
 
-def ledger_new_id() -> str:
-    import uuid
-
-    return str(uuid.uuid4())
+def report(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
+    name = ledger_keys.type_name(text(request, "type"))
+    listed = required(request, "running")
+    if not isinstance(listed, list):
+        fail("Invalid", "running must be an array of keys.")
+    with ledger.txn("report", owner) as state:
+        ledger.session(state, owner)
+        types = ledger_types.load(state)[0]
+        name = state["aliases"].get(name, name)
+        if name not in types:
+            ledger.unregistered(types, name)
+        running = [_instance_key(ledger, state, identity)[0] for identity in listed]
+        if any(not key.startswith(name + ":") for key in running):
+            fail("Invalid", f"Every running key must be of type {name}.")
+        now, at = ledger.clock(), ledger._now()
+        live = {item["id"] for item in state["sessions"] if not item["left"]}
+        unmanaged, absent, cleared = [], [], []
+        for instance in [item for item in state["instances"] if item["type"] == name]:
+            key = instance["key"]
+            if key in running:
+                instance["absentSince"] = None
+            elif (instance["absentSince"] is not None
+                    and now - epoch_of(instance["absentSince"]) >= REPORT_GAP_SECONDS
+                    and now - epoch_of(instance["startedAt"]) >= REPORT_GAP_SECONDS
+                    and not any(claim["owner"] in live for claim in ledger.claims_covering_key(state, key))):
+                state["instances"].remove(instance)
+                add_history(state, at, "instance-cleared", key=key)
+                cleared.append(key)
+            else:
+                instance["absentSince"] = instance["absentSince"] or at
+                absent.append(key)
+        known = {item["key"]: item for item in state["instances"]}
+        removed = state.get("removed", {})
+        for key in dict.fromkeys(running):
+            if key not in known:
+                if key in removed and now - removed[key] < REPORT_GAP_SECONDS:
+                    continue
+                known[key] = {"key": key, "type": name, "pool": types[name].pool, "state": "running",
+                              "source": "unmanaged", "startedBy": None, "startedAt": at, "absentSince": None}
+                state["instances"].append(known[key])
+                add_history(state, at, "instance-found", key=key)
+            if known[key]["source"] == "unmanaged":
+                unmanaged.append(key)
+        add_event(state, "report", owner, name, at)
+        return {"unmanaged": unmanaged, "absent": absent, "cleared": cleared}
 
 
 def adopt(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
@@ -377,30 +440,19 @@ def _assert_no_live_holder(ledger: Ledger, state: dict[str, Any], taken: list[di
 
 
 def _adopt_instance(ledger: Ledger, request: dict[str, Any], room_id: str, owner: str) -> Any:
-    key, type_def = _instance_type(ledger, text(request, "instance"))
-    unmanaged = request.get("unmanaged")
-    if unmanaged is not None and not isinstance(unmanaged, bool):
-        fail("Invalid", "unmanaged must be a boolean.")
-    with ledger.txn("adopt", owner, write=False) as state:
-        since = state["revision"]
-    record = run_type_listing(ledger, type_def) if type_def.get("listing") else None
+    identity = text(request, "instance")
+    unmanaged = _flag(request, "unmanaged")
     with ledger.txn("adopt", owner) as state:
         ledger.session(state, owner)
         get_room(state, room_id, owner)
-        existed = any(item["key"] == key for item in state["instances"])
+        key, _ = _instance_key(ledger, state, identity)
         live = {item["id"] for item in state["sessions"] if not item["left"]}
         if any(claim["owner"] in live for claim in ledger.claims_covering_key(state, key)):
             fail("Conflict", f"A live session holds a claim covering {key}.")
-        if record is not None:
-            merge_listing(ledger, state, type_def["type"], record, since=since, clear_now=(key,))
         instance = next((item for item in state["instances"] if item["key"] == key), None)
         if instance is None:
-            if not existed:
-                fail("Invalid", f"{key} is not a recorded instance.")
-            # The refreshed listing no longer shows it, so the stale record is gone and nothing needs adopting.
-            add_event(state, "adopt", owner, key, ledger._now())
-            return {"instance": key, "cleared": True}
-        if instance["source"] == "unmanaged" and unmanaged is not True:
+            fail("Invalid", f"{key} is not a recorded instance.")
+        if instance["source"] == "unmanaged" and not unmanaged:
             fail("Invalid", f"{key} was not started through the ledger; pass unmanaged: true to take it over.")
         resources = [{"kind": "key", "identity": key, "mode": "exclusive"}]
         blockers = ledger.blockers(state, resources, owner=owner)
@@ -408,9 +460,9 @@ def _adopt_instance(ledger: Ledger, request: dict[str, Any], room_id: str, owner
             ledger.raise_blockers(state, blockers, "Adopting the instance")
         ledger.invalidate_readiness(state, resources)
         claim = ledger.new_claim(state, owner, room_id, "claim", resources, f"adopted {key}")
-        instance.update(source="managed", startedBy=owner, since=_stamp(state))
+        instance.update(source="managed", startedBy=owner)
         add_event(state, "adopt", owner, key, ledger._now())
-        return {"claimId": claim["id"], "instance": instance, "cleared": False}
+        return {"claimId": claim["id"], "instance": instance}
 
 
 # ---------------------------------------------------------------------- run
@@ -445,15 +497,12 @@ def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     parameters = request.get("parameters", {})
     if not isinstance(parameters, dict):
         fail("Invalid", "parameters must be an object.")
-    resources = convert_resources(request.get("resources", []), allow_empty=True, types=ledger.registry["types"])
-    pool = request.get("pool")
-    if pool is not None and not isinstance(pool, str):
-        fail("Invalid", "pool must be a pool name.")
+    wanted = convert_resources(request.get("resources", []), allow_empty=True)
+    pool = None if request.get("pool") is None else _pool_name(request["pool"])
+    create = _flag(request, "newPool")
     timeout = request.get("timeoutSeconds", 3600)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
         fail("Invalid", "timeoutSeconds must be an integer from 1 to 86400.")
-    if pool is not None and ledger.registry["pools"].get(pool, {}).get("kind") != "slot":
-        fail("Invalid", f"{pool!r} is not a slot pool.")
     try:
         content = script.read_bytes()
     except OSError as error:
@@ -468,28 +517,31 @@ def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         if hashlib.sha256(copy.read_bytes()).hexdigest().upper() != sha:
             fail("Invalid", "Run script changed while it was copied.")
         runner = ledger.caller_identity()
-        claim_id = _begin_run(ledger, room_id, owner, resources, pool, runner)
+        claim_id, resources = _begin_run(ledger, room_id, owner, wanted, pool, create, runner)
         try:
             result = ledger_proc.run_process(
                 # ASCII escapes survive whatever encoding the script's stdin decodes with.
                 [sys.executable, str(copy)], stdin_text=json.dumps(parameters, separators=(",", ":")),
                 timeout=timeout)
-        except ledger_proc.ListingError as error:
+        except (OSError, ValueError) as error:
             _finish_run(ledger, owner, claim_id, runner, resources, "release", str(error), room_id)
             fail("Command", f"Cannot invoke the run script: {error}")
         outcome, outcome_note = _parse_outcome(result.stdout, result.returncode, result.timed_out, timeout)
         unrecorded = _record_outcome(ledger, owner, claim_id, runner, resources, outcome, outcome_note, room_id)
-        return {**unrecorded,"outcome": outcome, "note": outcome_note, "exitCode": result.returncode, "claimId": claim_id,
-                "stdoutTail": _tail(result.stdout), "stderrTail": _tail(result.stderr)}
+        return {**unrecorded, "outcome": outcome, "note": outcome_note, "exitCode": result.returncode,
+                "claimId": claim_id, "stdoutTail": _tail(result.stdout), "stderrTail": _tail(result.stderr)}
     finally:
         shutil.rmtree(private, ignore_errors=True)
 
 
-def _begin_run(ledger: Ledger, room_id: str, owner: str, resources: list[dict[str, Any]], pool: str | None,
-               runner: dict[str, Any]) -> str | None:
+def _begin_run(ledger: Ledger, room_id: str, owner: str, requested: list[dict[str, Any]], pool: str | None,
+               create: bool, runner: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
     with ledger.txn("run", owner) as state:
         ledger.session(state, owner)
         get_room(state, room_id, owner)
+        resources = ledger.resolve(state, requested)
+        if pool is not None:
+            ledger.require_pool(state, pool, "slot", owner, create)
         assert_no_state_overlap(state, resources)
         mine = [item for claim in state["claims"] if claim["owner"] == owner and claim["state"] in ("held", "attention")
                 and claim["suspendedBy"] is None for item in claim["resources"]]
@@ -505,11 +557,11 @@ def _begin_run(ledger: Ledger, room_id: str, owner: str, resources: list[dict[st
                                        for item in ledger.earlier_requests(state, owner, None)):
                 fail("Busy", f"Slot pool {pool} has no free place ({info['used']}/{info['size']}).")
         if not resources and pool is None:
-            return None
+            return None, resources
         ledger.invalidate_readiness(state, wanted)
         claim = ledger.new_claim(state, owner, room_id, "run", resources, "run", runner=runner, pool=pool)
         add_event(state, "run", owner, claim["id"], ledger._now())
-        return claim["id"]
+        return claim["id"], resources
 
 
 def _record_outcome(ledger: Ledger, *finished: Any) -> dict[str, Any]:
@@ -542,6 +594,6 @@ def _finish_run(ledger: Ledger, owner: str, claim_id: str | None, runner: dict[s
             ledger._to_attention(state, claim, note_text, at)
         else:
             room = room_id if any(item["id"] == room_id for item in state["rooms"]) else None
-            state["messages"].append({"id": ledger_new_id(), "roomId": room, "owner": owner, "created": at,
+            state["messages"].append({"id": new_id(), "roomId": room, "owner": owner, "created": at,
                                       "text": f"run partial: {note_text}", "data": {}})
         ledger._prune_barriers(state)
