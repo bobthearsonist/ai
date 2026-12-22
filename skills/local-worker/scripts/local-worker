@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Run a bounded task on a local model and print a compact report.
+
+    local-worker investigate|verify|implement [--backend B] [--test-cmd CMD] WORKTREE BRIEF
+    local-worker continue SESSION_ID [--backend B] [--test-cmd CMD] WORKTREE NOTE
+    local-worker doctor
+
+BRIEF and NOTE are a file path or literal text. The worker never sees the
+caller's transcript; the caller never sees the worker's: it reads this report.
+
+Configuration (environment):
+    LOCAL_WORKER_MODEL      Ollama model name (required)
+    LOCAL_WORKER_BASE_URL   Ollama URL (default http://127.0.0.1:11434)
+    LOCAL_WORKER_BACKEND    default backend: claude | opencode | completion (default claude)
+    LOCAL_WORKER_STATE      state dir for profiles, sessions and the run log
+                            (default ~/.local/state/local-worker)
+"""
+import argparse, json, os, re, shutil, subprocess, sys, time, urllib.request, uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+PROFILES = HERE / "profiles"
+BASE_URL = os.environ.get("LOCAL_WORKER_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+STATE = Path(os.environ.get("LOCAL_WORKER_STATE", Path.home() / ".local/state/local-worker"))
+MAX_REPORT_WORDS = 150
+FINAL_TEXT_CHARS = 1500
+READ_ONLY_GIT = ["git diff", "git log", "git show", "git status", "git blame"]
+
+
+def die(msg, code=2):
+    print(f"local-worker: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def model():
+    m = os.environ.get("LOCAL_WORKER_MODEL")
+    if not m:
+        die("LOCAL_WORKER_MODEL is not set (the Ollama model the worker runs on)")
+    return m
+
+
+def read_text(arg):
+    p = Path(arg).expanduser()
+    return p.read_text() if p.is_file() else arg
+
+
+def git(worktree, *args):
+    return subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True)
+
+
+def check_worktree(worktree):
+    wt = Path(worktree).expanduser().resolve()
+    # Claude Code refuses edits anywhere under ~/.claude, and a worker there
+    # reports PASS against code it never changed.
+    if (Path.home() / ".claude").resolve() in [wt, *wt.parents]:
+        die(f"{wt} is under ~/.claude; run the worker in a worktree outside it")
+    if git(wt, "rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+        die(f"{wt} is not a git worktree")
+    return wt
+
+
+def changed_files(wt):
+    out = git(wt, "status", "--porcelain", "--untracked-files=all").stdout
+    return [l[3:] for l in out.splitlines() if l and "__pycache__" not in l]
+
+
+def mode_prompt(mode):
+    return (PROFILES / "modes" / f"{mode}.md").read_text()
+
+
+def allowed_shell(test_cmd, mode):
+    cmds = list(READ_ONLY_GIT)
+    if test_cmd:
+        cmds.append(test_cmd)
+    return cmds
+
+
+# ---------------------------------------------------------------- backends
+
+def run_claude(mode, wt, prompt, test_cmd, session, timeout):
+    cfg = STATE / "claude"
+    cfg.mkdir(parents=True, exist_ok=True)
+    for name in ("CLAUDE.md", "settings.json"):
+        shutil.copyfile(PROFILES / "claude" / name, cfg / name)
+    m = model()
+    tools = ["Read", "Glob", "Grep"] + [f"Bash({c}:*)" for c in allowed_shell(test_cmd, mode)]
+    if mode == "implement":
+        tools += ["Edit", "Write"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE"))}
+    env.update({
+        "CLAUDE_CONFIG_DIR": str(cfg), "PWD": str(wt),
+        "ANTHROPIC_BASE_URL": BASE_URL, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": m, "ANTHROPIC_DEFAULT_SONNET_MODEL": m,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": m, "CLAUDE_CODE_SUBAGENT_MODEL": m,
+        # A header that changes per request defeats the local server's prompt cache.
+        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0", "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
+    })
+    cmd = ["claude", "-p", prompt, "--model", m, "--max-turns", "12",
+           "--permission-mode", "default", "--allowedTools", *tools,
+           "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+           "--append-system-prompt", mode_prompt(mode),
+           "--output-format", "stream-json", "--verbose"]
+    if session:
+        cmd += ["--resume", session]
+    out, timed_out = _run(cmd, wt, env, timeout)
+    events = _jsonl(out)
+    final = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    tool_uses = [b for e in events if e.get("type") == "assistant"
+                 for b in e.get("message", {}).get("content", []) if b.get("type") == "tool_use"]
+    return {
+        "session": final.get("session_id") or next((e.get("session_id") for e in events if e.get("session_id")), None),
+        "final_text": final.get("result") or "",
+        "turns": final.get("num_turns"), "stop": final.get("subtype"),
+        "tool_calls": len(tool_uses),
+        "denied": [d.get("tool_name") for d in final.get("permission_denials", [])],
+        "timed_out": timed_out,
+    }
+
+
+def run_opencode(mode, wt, prompt, test_cmd, session, timeout):
+    base = STATE / "opencode"
+    for sub in ("config/opencode/agents", "data", "state", "cache"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    m = model()
+    (base / "config/opencode/opencode.json").write_text(json.dumps({
+        "$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
+        "provider": {"ollama": {"npm": "@ai-sdk/openai-compatible", "name": "Ollama",
+                                "options": {"baseURL": f"{BASE_URL}/v1"},
+                                "models": {m: {"name": m, "tool_call": True}}}},
+        "model": f"ollama/{m}", "small_model": f"ollama/{m}",
+    }, indent=2))
+    # Last matching rule wins: deny everything first, then allow. Denying
+    # `execute` turns off Code Mode, whose JavaScript tool runtime small models
+    # cannot drive.
+    rules = ['  - { action: "*", resource: "*", effect: deny }']
+    rules += [f'  - {{ action: {a}, resource: "*", effect: allow }}' for a in ("read", "glob", "grep")]
+    if mode == "implement":
+        rules.append('  - { action: edit, resource: "*", effect: allow }')
+    rules += [f'  - {{ action: shell, resource: {json.dumps(c + "*")}, effect: allow }}'
+              for c in allowed_shell(test_cmd, mode)]
+    agent = f"local-worker-{mode}"
+    (base / f"config/opencode/agents/{agent}.md").write_text(
+        "---\ndescription: local worker\nmode: primary\nsteps: 12\n"
+        f"model: ollama/{m}\npermissions:\n" + "\n".join(rules) + "\n---\n" + mode_prompt(mode))
+    env = {**os.environ, "PWD": str(wt),
+           "XDG_CONFIG_HOME": str(base / "config"), "XDG_DATA_HOME": str(base / "data"),
+           "XDG_STATE_HOME": str(base / "state"), "XDG_CACHE_HOME": str(base / "cache"),
+           "OPENCODE_DISABLE_AUTOUPDATE": "1"}
+    cmd = ["opencode", "run", "--standalone", "--auto", "--agent", agent,
+           "--model", f"ollama/{m}", "--format", "json"]
+    if session:
+        cmd += ["--session", session]
+    cmd += ["--", prompt]
+    out, timed_out = _run(cmd, wt, env, timeout)
+    events = _jsonl(out)
+    texts = [e["part"].get("text", "") for e in events if e.get("type") == "text"]
+    tools = [e for e in events if e.get("type") == "tool_use"]
+    return {
+        "session": next((e.get("sessionID") for e in events if e.get("sessionID")), None),
+        "final_text": texts[-1] if texts else "",
+        "turns": sum(1 for e in events if e.get("type") == "step_start"), "stop": None,
+        "tool_calls": len(tools),
+        "denied": [e["part"].get("tool") for e in tools
+                   if "Permission denied" in str(e["part"].get("state", {}).get("output", ""))],
+        "timed_out": timed_out,
+    }
+
+
+BLOCK = re.compile(r"FILE:\s*(?P<path>\S+)\s*\n(?:```\w*\n)?<<<<<<< SEARCH\n(?P<s>.*?)=======\n(?P<r>.*?)>>>>>>> REPLACE", re.S)
+WHOLE = re.compile(r"FILE:\s*(?P<path>\S+)\s*\n```\w*\n(?P<body>.*?)```", re.S)
+
+
+def run_completion(mode, wt, prompt, test_cmd, session, timeout, files=()):
+    def show(f):
+        text = (wt / f).read_text()
+        if mode == "implement":  # SEARCH blocks must copy the file verbatim
+            return text
+        # Read-only reports cite path:line, which the model can only do from numbered lines.
+        return "".join(f"{i:>4}| {line}" for i, line in enumerate(text.splitlines(True), 1))
+    ctx = "\n\n".join(f"FILE: {f}\n```\n{show(f)}```" for f in files)
+    body = {"model": model(), "stream": False, "think": False, "messages": [
+        {"role": "system", "content": mode_prompt(mode) + "\n\n" + mode_prompt("completion-format")
+         if mode == "implement" else mode_prompt(mode)},
+        {"role": "user", "content": f"{prompt}\n\nFiles:\n\n{ctx}" if ctx else prompt}]}
+    req = urllib.request.Request(f"{BASE_URL}/api/chat", json.dumps(body).encode(),
+                                 {"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = json.load(r)["message"]["content"]
+        timed_out = False
+    except TimeoutError:
+        text, timed_out = "", True
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).split("</think>")[-1]
+    applied = None
+    if mode == "implement" and text:
+        applied = _apply_blocks(wt, text)
+    return {"session": None, "final_text": text, "turns": 1, "stop": applied,
+            "tool_calls": 0, "denied": [], "timed_out": timed_out}
+
+
+def _apply_blocks(wt, text):
+    blocks = list(BLOCK.finditer(text))
+    if not blocks:
+        wholes = list(WHOLE.finditer(text))
+        if not wholes:
+            return "no edit blocks found"
+        for w in wholes:
+            _write(wt, w["path"], w["body"])
+        return f"{len(wholes)} whole file(s) written"
+    for b in blocks:
+        target = _safe(wt, b["path"])
+        if b["s"].strip() == "":
+            _write(wt, b["path"], b["r"])
+            continue
+        src = target.read_text() if target.exists() else ""
+        if src.count(b["s"]) != 1:
+            return f"{b['path']}: SEARCH matched {src.count(b['s'])} times, nothing applied after it"
+        target.write_text(src.replace(b["s"], b["r"], 1))
+    return f"{len(blocks)} block(s) applied"
+
+
+def _safe(wt, rel):
+    p = (wt / rel.strip("`")).resolve()
+    if wt not in [p, *p.parents]:
+        die(f"edit block path escapes the worktree: {rel}")
+    return p
+
+
+def _write(wt, rel, body):
+    p = _safe(wt, rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body)
+
+
+def _run(cmd, wt, env, timeout):
+    try:
+        p = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+        return p.stdout, False
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return out, True
+
+
+def _jsonl(out):
+    events = []
+    for line in out.splitlines():
+        if line.strip().startswith("{"):
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return events
+
+
+BACKENDS = {"claude": run_claude, "opencode": run_opencode, "completion": run_completion}
+
+# ---------------------------------------------------------------- report
+
+def rerun_tests(wt, test_cmd):
+    if not test_cmd:
+        return None
+    p = subprocess.run(test_cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=600)
+    return {"cmd": test_cmd, "exit": p.returncode, "tail": (p.stdout + p.stderr).strip()[-800:]}
+
+
+def report(args, mode, wt, res, before, wall):
+    after = changed_files(wt)
+    new_changes = sorted(set(after) - set(before))
+    tests = rerun_tests(wt, args.test_cmd)
+    text = res["final_text"].strip()
+    words = len(text.split())
+    flags = []
+    if res["timed_out"]:
+        flags.append("timed out")
+    if mode in ("investigate", "verify") and new_changes:
+        flags.append("read-only mode changed files")
+    if mode in ("investigate", "verify") and words > MAX_REPORT_WORDS:
+        flags.append(f"report is {words} words (limit {MAX_REPORT_WORDS})")
+    if mode in ("investigate", "verify") and not re.search(r"[\w./-]+:\d+|\bline\s+\d+", text, re.I):
+        flags.append("report has no file:line evidence")
+    if not text:
+        flags.append("no final text")
+    if mode == "implement":
+        if tests is None:
+            flags.append("no --test-cmd, so nothing was verified")
+        elif tests["exit"] != 0:
+            flags.append("test command failed")
+    status = "ok" if not flags else "check"
+    rep = {
+        "status": status, "flags": flags, "mode": mode, "backend": args.backend, "model": model(),
+        "session": res["session"], "wall_s": round(wall, 1), "turns": res["turns"],
+        "tool_calls": res["tool_calls"], "denied": res["denied"],
+        "changed_files": new_changes,
+        "diffstat": git(wt, "diff", "--stat").stdout.strip().splitlines()[-1:] or [],
+        "tests": tests, "worker_claim": "PASS" if "RESULT: PASS" in text else
+                 ("FAIL" if "RESULT: FAIL" in text else None),
+        "stop": res["stop"],
+    }
+    log = STATE / "runs.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as f:
+        f.write(json.dumps({**rep, "worktree": str(wt), "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                            "run": uuid.uuid4().hex[:8]}) + "\n")
+    print(json.dumps(rep, indent=2))
+    print("\n--- worker final text (untrusted: check facts before relying on them) ---")
+    print(text[:FINAL_TEXT_CHARS] + ("\n[truncated]" if len(text) > FINAL_TEXT_CHARS else ""))
+    print("--- end worker final text ---")
+    return 0 if status == "ok" else 1
+
+
+# ---------------------------------------------------------------- commands
+
+def doctor():
+    ok = True
+    try:
+        with urllib.request.urlopen(f"{BASE_URL}/api/version", timeout=5) as r:
+            print(f"ollama: {json.load(r)['version']} at {BASE_URL}")
+        with urllib.request.urlopen(f"{BASE_URL}/api/tags", timeout=5) as r:
+            names = [m["name"] for m in json.load(r)["models"]]
+        m = os.environ.get("LOCAL_WORKER_MODEL")
+        if not m:
+            print("LOCAL_WORKER_MODEL: not set"); ok = False
+        elif m not in names and f"{m}:latest" not in names:
+            print(f"model {m}: not pulled"); ok = False
+        else:
+            print(f"model {m}: available")
+    except OSError as e:
+        print(f"ollama: unreachable at {BASE_URL} ({e})"); ok = False
+    for tool in ("claude", "opencode", "git"):
+        print(f"{tool}: {shutil.which(tool) or 'not found'}")
+    return 0 if ok else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="local-worker")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("doctor", help="check Ollama, the model and the backend CLIs")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--backend", default=os.environ.get("LOCAL_WORKER_BACKEND", "claude"),
+                        choices=sorted(BACKENDS))
+    common.add_argument("--test-cmd", help="the only non-git shell command the worker may run; "
+                                           "the wrapper re-runs it afterwards")
+    common.add_argument("--timeout", type=int, default=600)
+    for mode in ("investigate", "verify", "implement"):
+        p = sub.add_parser(mode, parents=[common])
+        p.add_argument("worktree")
+        p.add_argument("brief", help="file path or literal text")
+        p.add_argument("--file", action="append", default=[],
+                       help="file to include in the prompt (completion backend only)")
+    p = sub.add_parser("continue", parents=[common], help="one rework round in the same session")
+    p.add_argument("session")
+    p.add_argument("worktree")
+    p.add_argument("brief", help="specific rework note: file path or literal text")
+    p.add_argument("--mode", default="implement", choices=["investigate", "verify", "implement"])
+    args = ap.parse_args()
+
+    if args.cmd == "doctor":
+        sys.exit(doctor())
+    resuming = args.cmd == "continue"
+    mode = args.mode if resuming else args.cmd
+    if resuming and args.backend == "completion":
+        die("the completion backend has no session to continue")
+    wt = check_worktree(args.worktree)
+    before = [] if resuming else changed_files(wt)
+    if mode == "implement" and before:
+        die("implement needs a clean worktree, so the report shows only the worker's changes")
+    brief = read_text(args.brief)
+    if args.test_cmd:
+        brief += f"\n\nTest command: {args.test_cmd}"
+    kwargs = {"files": getattr(args, "file", [])} if args.backend == "completion" else {}
+    start = time.time()
+    res = BACKENDS[args.backend](mode, wt, brief, args.test_cmd,
+                                 args.session if resuming else None, args.timeout, **kwargs)
+    sys.exit(report(args, mode, wt, res, before, time.time() - start))
+
+
+if __name__ == "__main__":
+    main()
