@@ -410,8 +410,16 @@ class ShadowTest(GuardTestCase):
         self.assertIn("k3s", out.getvalue())
 
     def test_a_long_run_of_digits_does_not_stall_the_hook(self):
+        for ledger in (False, True):
+            if ledger:
+                self.snapshot(CLUSTER)
+            for command in ("echo " + "0" * 100_000 + " | md5sum", "k3d cluster list; echo " + "0" * 90_000):
+                began = time.monotonic()
+                with mock.patch.object(guard, "redact", side_effect=AssertionError("nothing to log")):
+                    self.assertIsNone(self.hook(command))
+                self.assertLess(time.monotonic() - began, 2)
         began = time.monotonic()
-        self.assertIsNone(self.hook("echo " + "0" * 100_000 + " | md5sum"))
+        self.denied("k3d cluster delete dev; echo " + "0" * 90_000)
         self.assertLess(time.monotonic() - began, 2)
 
     def test_log_is_redacted(self):

@@ -403,8 +403,6 @@ def shape(reason: str) -> dict:
 def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[str]]:
     """Return (deny output or None, log record or None, warnings) for one shell command."""
     command = event["tool_input"]["command"]
-    record = {"session": event["session_id"], "text": redact(command), "cwd": event["cwd"],
-              "tool": event["tool_name"], "client": event["client"]}
     root = root_path(host)
     try:
         state = read_ledger(root)
@@ -418,7 +416,9 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
     needs = ledger_types.needs(types, command, event["cwd"], powershell)
     if not needs:
         return None, None, warnings
-    record["types"] = list(dict.fromkeys(need.type for need in needs))
+    record = {"session": event["session_id"], "text": redact(command), "cwd": event["cwd"],
+              "tool": event["tool_name"], "client": event["client"],
+              "types": list(dict.fromkeys(need.type for need in needs))}
     session_id = event["session_id"]
     if not session_id:
         output = {"systemMessage": f"Resource guard allowed a command on {', '.join(record['types'])} unchecked: "

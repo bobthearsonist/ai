@@ -118,6 +118,10 @@ class DirectoryTests(unittest.TestCase):
 
 class LinearTimeTests(unittest.TestCase):
     def test_many_heredocs_are_read_quickly(self):
+        text = "docker ps;" + "sh;" * 3000 + "sh <<a\n" + "x\n" * 3000 + "a\n"
+        began = time.monotonic()
+        self.assertEqual(len(ledger_shell.commands(text, "/w", False, ("docker",))), 1)
+        self.assertLess(time.monotonic() - began, 5)
         for line, body in (("bash <<A;", "x\nA\n"), ("cat <<A;", "x\nA\n"), ("bash <<A\n", ""), ("bash;", "")):
             count = 90_000 // len(line + body)
             text = line * count + " docker <<A\n" + body * count
