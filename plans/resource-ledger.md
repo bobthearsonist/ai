@@ -34,7 +34,7 @@ The README opens with these, and every review checks against them.
 | R5 | Guard words can always be changed, because that is the way out of a bad rule. Parts, pool and removal are refused while the type is in use |
 | R6 | The guard reads the ledger snapshot directly, without the lock or a second process. No ledger, or an unreadable one, means allow |
 | R7 | The host file is optional and holds only what a person fixes: root, guard owner, clients, shadow, and locked or capped pools |
-| R8 | This replaces the file mechanism; the two never run side by side. Schema stays 3 unless a real ledger exists when this lands |
+| R8 | This replaces the file mechanism. Schema stays 3 with no migration: version 0.5.0 (`d2459dd`), already installed on real hosts, and this one can share a root, because each keeps the fields the other needs. Keys in use when a type is first registered are adopted. A host file left over from 0.5.0 is a normal case |
 
 ## Interface
 
@@ -74,12 +74,13 @@ The README opens with these, and every review checks against them.
   `Unregistered` (a key of an unknown type, in any request) carries `data.types`;
   `UnknownPool` carries `data.pools`. `Registered` and `Overlap` exit 3, the other
   two exit 2.
+- A key has at most the declared parts; a slash inside a name is written `%2F`.
 - In use means a claim in any state, a queued request, a barrier or a recorded
   instance has a key of the type. Keys are resolved (alias, folder spelling) inside
   the transaction that uses them.
 - State: `types: {name: {definition, generation, by, at, reason, distinctFrom}}`,
-  `aliases: {old: name}`, `pools: {name: {kind, size, ...}}`. `listings` goes.
-  A snapshot without `types` or `aliases` reads as having none.
+  `aliases: {old: name}`, `pools: {name: {kind, size, ...}}`. `listings`
+  stays as an empty map, which 0.5.0 requires. A snapshot without `types` or `aliases` reads as having none.
 - Host file (`ledger_registry.load`): `root`, `log`, `guard`, `clients`, `shadow`,
   and `pools` (`name`, `kind?`, `size?`, `max?`, `locked?`). Any other key is
   ignored, with one warning that names them all.

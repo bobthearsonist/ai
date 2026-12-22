@@ -1,0 +1,224 @@
+{
+ "schema": 3,
+ "engine": "3.0.0",
+ "root": "<root>",
+ "host": "<host>",
+ "boot": "boot-1",
+ "revision": 12,
+ "sequence": 1,
+ "sessions": [
+  {
+   "id": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "purpose": "a",
+   "clientSession": null,
+   "client": {
+    "pid": 110,
+    "started": 1110,
+    "exe": "claude.exe"
+   },
+   "joined": "2027-01-15T08:00:00.000000Z",
+   "seen": "2027-01-15T08:00:00.000000Z",
+   "left": false
+  },
+  {
+   "id": "ec7f86d7-bd70-49f4-8e57-261174398906",
+   "purpose": "b",
+   "clientSession": null,
+   "client": {
+    "pid": 120,
+    "started": 1120,
+    "exe": "claude.exe"
+   },
+   "joined": "2027-01-15T08:00:00.000000Z",
+   "seen": "2027-01-15T08:00:00.750000Z",
+   "left": false
+  }
+ ],
+ "rooms": [
+  {
+   "id": "b1e35785-951f-4e4f-b86a-dadda70283ed",
+   "key": "SHARED-ROOM",
+   "name": "SHARED-ROOM",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "members": [
+    "658281c3-5fbc-4d9d-ae51-0292566d701e",
+    "ec7f86d7-bd70-49f4-8e57-261174398906"
+   ],
+   "generation": 0,
+   "barrier": null,
+   "created": "2027-01-15T08:00:00.000000Z"
+  }
+ ],
+ "claims": [
+  {
+   "id": "054d2ad0-a0d5-4a43-8767-f83680623155",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "roomId": "b1e35785-951f-4e4f-b86a-dadda70283ed",
+   "kind": "claim",
+   "resources": [
+    {
+     "kind": "key",
+     "identity": "sandbox:demo",
+     "mode": "exclusive"
+    }
+   ],
+   "purpose": null,
+   "created": "2027-01-15T08:00:00.000000Z",
+   "state": "held",
+   "busy": false,
+   "runner": null,
+   "note": null,
+   "suspendedBy": null,
+   "pool": null
+  },
+  {
+   "id": "da93b712-dab9-4988-b44a-190c9dc2d6c6",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "roomId": "b1e35785-951f-4e4f-b86a-dadda70283ed",
+   "kind": "run",
+   "resources": [
+    {
+     "kind": "key",
+     "identity": "repo:main",
+     "mode": "exclusive"
+    }
+   ],
+   "purpose": "run",
+   "created": "2027-01-15T08:00:00.000000Z",
+   "state": "attention",
+   "busy": false,
+   "runner": null,
+   "note": "half",
+   "suspendedBy": null,
+   "pool": null
+  }
+ ],
+ "requests": [
+  {
+   "id": "587d8a80-6737-4e05-ab47-3f99e777194c",
+   "owner": "ec7f86d7-bd70-49f4-8e57-261174398906",
+   "sequence": 1,
+   "roomId": "b1e35785-951f-4e4f-b86a-dadda70283ed",
+   "resources": [
+    {
+     "kind": "key",
+     "identity": "sandbox:demo",
+     "mode": "exclusive"
+    }
+   ],
+   "pool": null,
+   "waiter": {
+    "pid": 122,
+    "started": 1122
+   },
+   "created": "2027-01-15T08:00:00.000000Z",
+   "deadline": "2027-01-15T08:00:01.000000Z"
+  }
+ ],
+ "instances": [
+  {
+   "key": "sandbox:demo",
+   "type": "sandbox",
+   "pool": "stacks",
+   "state": "running",
+   "source": "managed",
+   "startedBy": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "startedAt": "2027-01-15T08:00:00.000000Z",
+   "absentSince": null,
+   "since": 4
+  }
+ ],
+ "pools": {
+  "stacks": {
+   "size": 2,
+   "by": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "reason": "room for two",
+   "generation": 1,
+   "at": "2027-01-15T08:00:00.000000Z"
+  }
+ },
+ "notes": {
+  "sandbox:demo": [
+   {
+    "by": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+    "at": "2027-01-15T08:00:00.000000Z",
+    "text": "built from main"
+   }
+  ]
+ },
+ "listings": {},
+ "records": [],
+ "messages": [
+  {
+   "id": "ba0f4202-0007-41bb-bdb4-f39d4dcb5c14",
+   "roomId": null,
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "created": "2027-01-15T08:00:00.000000Z",
+   "text": "Pool stacks resized from 1 to 2 by session 'a': room for two",
+   "data": {
+    "pool": "stacks",
+    "from": 1,
+    "to": 2,
+    "reason": "room for two"
+   }
+  }
+ ],
+ "events": [
+  {
+   "id": "67312334-a20f-4709-96ce-7305aba5e8f2",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "join",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "message": ""
+  },
+  {
+   "id": "f9af03b9-99a7-47fa-b17b-424b6c716c28",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "join",
+   "owner": "ec7f86d7-bd70-49f4-8e57-261174398906",
+   "message": ""
+  },
+  {
+   "id": "3aca37c8-6d8e-49ea-b16e-b60b8da6b374",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "claim",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "message": ""
+  },
+  {
+   "id": "d8be1e69-9d23-433f-b2c0-875c0d2e1ce1",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "start",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "message": ""
+  },
+  {
+   "id": "7d6337ce-55f2-4c72-b39f-397079ccbdc8",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "set-policy",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "message": "stacks"
+  },
+  {
+   "id": "17809ea6-19b5-4610-b3e4-ec1e6cccb94b",
+   "at": "2027-01-15T08:00:00.000000Z",
+   "action": "run",
+   "owner": "658281c3-5fbc-4d9d-ae51-0292566d701e",
+   "message": "da93b712-dab9-4988-b44a-190c9dc2d6c6"
+  }
+ ],
+ "history": [
+  {
+   "at": "2027-01-15T08:00:00.000000Z",
+   "what": "instance-started",
+   "key": "sandbox:demo",
+   "by": "658281c3-5fbc-4d9d-ae51-0292566d701e"
+  },
+  {
+   "at": "2027-01-15T08:00:00.000000Z",
+   "what": "claim-attention",
+   "claimId": "da93b712-dab9-4988-b44a-190c9dc2d6c6",
+   "note": "half"
+  }
+ ]
+}

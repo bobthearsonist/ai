@@ -34,7 +34,8 @@ Then claim `sandbox:demo`, `start` it and run `labctl up demo`; another session'
 | `starts` | Patterns of commands that start one |
 | `listing` | Text telling agents how to see what is running |
 
-A definition is at most 4 KB.
+A definition is at most 4 KB, counted with its defaults filled in; a `distinctFrom`
+reason at most 500 characters.
 
 ## Keys
 
@@ -45,6 +46,10 @@ every instance: claims on `pod:test` and `pod:test/web` conflict, claims on
 
 A `path` part is one folder or file, resolved against the working directory, and
 does not cover what is inside it; to claim a subtree, use a `path` resource.
+
+Between parts `/` separates; inside a name it is written `%2F`: the image `org/app` is
+`image:org%2Fapp`, and a folder on Linux is `app:%2Fsrv%2Fapp`. A key with more parts
+than the type declares is refused, with the key to use.
 
 ### Choose parts
 
@@ -124,7 +129,8 @@ A command that matches both types, such as `docker stop broker-a`, needs both cl
 
 Send the whole new definition with `expectedGeneration` (the type's `generation`
 from `inspect`) and a `reason`, which other sessions get as a host message.
-Registering an identical definition succeeds with `changed: false`.
+Registering an identical definition succeeds with `changed: false`; with a new
+`distinctFrom`, it adds that reason.
 
 While the type is in use (a claim, a queued request, a barrier or a recorded
 instance has one of its keys), `parts` and `pool` cannot change and the type

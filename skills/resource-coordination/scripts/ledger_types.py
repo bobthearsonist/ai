@@ -236,12 +236,7 @@ class Type:
     def __init__(self, raw: Any) -> None:
         if not isinstance(raw, Mapping):
             raise DefinitionError("a definition must be a JSON object")
-        try:
-            size = len(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
-        except (TypeError, ValueError) as error:
-            raise DefinitionError(f"a definition must be plain JSON: {error}") from error
-        if size > MAX_DEFINITION:
-            raise DefinitionError(f"a definition is at most {MAX_DEFINITION} bytes; this one has {size}")
+        _limit(raw)
         _known(raw, FIELDS, "definition")
         try:
             self.name = ledger_keys.type_name(raw.get("type"))
@@ -263,6 +258,7 @@ class Type:
         self.data = {"type": self.name, "about": self.about, "parts": self.parts, "pool": self.pool,
                      "guard": [p.source for p in self.guard], "starts": [p.source for p in self.starts],
                      "listing": self.listing}
+        _limit(self.data)
 
     def overlap(self, other: "Type") -> tuple[str, str] | None:
         """The first pair of patterns one command could match in both types."""
@@ -284,6 +280,15 @@ class Type:
             except ledger_keys.KeyFormatError:
                 return None
         return list(dict.fromkeys(found))
+
+
+def _limit(definition: Mapping) -> None:
+    try:
+        size = len(json.dumps(definition, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError) as error:
+        raise DefinitionError(f"a definition must be plain JSON: {error}") from error
+    if size > MAX_DEFINITION:
+        raise DefinitionError(f"a definition is at most {MAX_DEFINITION} bytes; this one has {size}")
 
 
 def pool_name(value: Any) -> str:

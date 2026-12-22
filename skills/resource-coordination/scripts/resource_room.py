@@ -496,6 +496,7 @@ def _new_state(root: pathlib.Path, host: str, boot: str) -> dict[str, Any]:
         "revision": 0, "sequence": 0,
         "sessions": [], "rooms": [], "claims": [], "requests": [], "instances": [],
         "pools": {}, "notes": {}, "types": {}, "aliases": {},
+        "listings": {},  # unused, but version 0.5.0 on the same root refuses a state without it
         "records": [], "messages": [], "events": [], "history": [],
     }
 
@@ -709,13 +710,6 @@ def _iso_key(value: str) -> str:
     return unicodedata.normalize("NFC", value).upper()
 
 
-def key_identity(identity: Any) -> str:
-    try:
-        return ledger_keys.canonical(identity)
-    except ledger_keys.KeyFormatError as error:
-        fail("Invalid", str(error))
-
-
 def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: bool = False) -> list[dict[str, str]]:
     """Validate requested resources. ``Ledger.resolve`` then settles their keys inside the transaction."""
     if not isinstance(resources, list) or (not resources and not allow_empty):
@@ -732,8 +726,6 @@ def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: b
             ident = str(_safe_resource_path(ident))
             if _is_windows():
                 ident = ident.upper()
-        else:
-            ident = key_identity(ident)
         result.append({"kind": kind, "identity": ident, "mode": "exclusive" if exclusive else mode})
     return result
 
@@ -1172,12 +1164,18 @@ class Ledger:
         """The canonical key of a registered type, with an alias replaced by the type it points at."""
         types = ledger_types.load(state)[0] if types is None else types
         try:
+            kind, _, rest = str(identity).partition(":")
+            kind = kind.casefold()
+            known = types.get(state["aliases"].get(kind, kind))
+            if rest.startswith("/") and known and [part["kind"] for part in known.parts] == ["path"]:
+                right = ledger_keys.render(known.data, {known.parts[0]["name"]: rest})
+                fail("Invalid", f"A folder in a key is written with its slashes encoded; use {right!r}.")
             kind, _, rest = ledger_keys.canonical(identity).partition(":")
             kind = state["aliases"].get(kind, kind)
             if kind not in types:
                 self.unregistered(types, kind)
             key = kind + ":" + rest
-            ledger_keys.check_paths(key, types[kind].data)
+            ledger_keys.check_parts(key, types[kind].data)
         except ledger_keys.KeyFormatError as error:
             fail("Invalid", str(error))
         return key
@@ -1230,6 +1228,9 @@ class Ledger:
 
     def require_pool(self, state: dict[str, Any], name: str, kind: str, owner: str, create: bool) -> None:
         """``name`` must be a pool of ``kind``; ``create`` adds a missing one with one place."""
+        stored = state["pools"].get(name)
+        if stored and "kind" not in stored and not self.registry["pools"].get(name, {}).get("kind"):
+            stored["kind"] = kind  # resized by version 0.5.0, which kept kinds in the host file
         if create and name not in self.pool_names(state):
             state["pools"][name] = {"kind": kind, "size": 1, "generation": 1, "by": owner, "at": self._now(),
                                     "reason": "created with newPool"}

@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
-from typing import Mapping, Sequence
+from typing import Mapping
 
 TYPE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?:/|$)")
@@ -94,10 +94,10 @@ def canonical(identity: object) -> str:
     return kind + ":" + "/".join(part_value(_decode(part)) for part in parts)
 
 
-def check_paths(identity: str, type_def: Mapping) -> None:
-    """Refuse a hand-written key whose folder part is not the spelling ``render`` gives.
+def check_parts(identity: str, type_def: Mapping) -> None:
+    """Refuse a hand-written key with an unencoded slash or a folder not spelled as ``render`` does.
 
-    Two spellings of one folder would otherwise be two keys, and both could be
+    Two spellings of one name would otherwise be two keys, and both could be
     claimed exclusively. The error names the key to use.
     """
     kind, parts = parse(canonical(identity))
@@ -110,34 +110,31 @@ def check_paths(identity: str, type_def: Mapping) -> None:
         whole = part_value("/".join(_decode(part) for part in tail), "path")
         right = kind + ":" + "/".join([*parts[:index], whole])
         raise KeyFormatError(f"Part {spec['name']!r} of {identity!r} is not a canonical folder path; use {right!r}.")
+    if len(parts) > len(declared):
+        right = kind + ":" + "/".join(parts[:len(declared) - 1] + ["%2F".join(parts[len(declared) - 1:])])
+        raise KeyFormatError(f"{identity!r} has more parts than type {kind} declares. A slash inside a name is "
+                             f"written %2F; use {right!r}.")
 
 
 def root(kind: str) -> str:
     return type_name(kind) + ":"
 
 
-def render(type_def: Mapping, parts: Mapping[str, object] | Sequence[object] = ()) -> str:
-    """Build an identity from a registry type definition and part values.
+def render(type_def: Mapping, parts: Mapping[str, object]) -> str:
+    """Build an identity from a type definition and part values by name.
 
-    ``parts`` may be a mapping by part name or a sequence in declared order. It may
-    supply a leading prefix of the declared parts (a coarser key), but never a later
+    ``parts`` may name only the first declared parts (a coarser key), but never a later
     part without an earlier one.
     """
     declared = list(type_def.get("parts") or [])
     kind = type_name(type_def.get("type"))
-    if isinstance(parts, Mapping):
-        unknown = set(parts) - {item["name"] for item in declared}
-        if unknown:
-            raise KeyFormatError(f"Unknown parts for type {kind}: {', '.join(sorted(unknown))}.")
-        values = [parts.get(item["name"]) for item in declared]
-    else:
-        values = list(parts)
-        if len(values) > len(declared):
-            raise KeyFormatError(f"Type {kind} has only {len(declared)} parts.")
-        values += [None] * (len(declared) - len(values))
+    unknown = set(parts) - {item["name"] for item in declared}
+    if unknown:
+        raise KeyFormatError(f"Unknown parts for type {kind}: {', '.join(sorted(unknown))}.")
     encoded: list[str] = []
     missing = False
-    for spec, value in zip(declared, values):
+    for spec in declared:
+        value = parts.get(spec["name"])
         if value is None:
             missing = True
             continue
