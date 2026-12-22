@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -386,6 +387,11 @@ class ShadowTest(GuardTestCase):
             guard.main(["report"])
         self.assertIn("1/2 agree, 1 reference errors", out.getvalue())
         self.assertIn("k3s", out.getvalue())
+
+    def test_a_long_run_of_digits_does_not_stall_the_hook(self):
+        began = time.monotonic()
+        self.assertIsNone(self.hook("echo " + "0" * 100_000 + " | md5sum"))
+        self.assertLess(time.monotonic() - began, 2)
 
     def test_log_is_redacted(self):
         self.snapshot(CLUSTER)
