@@ -149,6 +149,22 @@ atomic on 2026-08-18; do not reintroduce the failure from the other end.
 The same rule applies to any store a service owns while running: `graphify-out/graph.json`, the Qdrant
 collections, and the indexer state files. Go through the owning process.
 
+### MCP gateway tool visibility
+
+If an MCP backend exists and is healthy but its tools are missing from the client, check the mcpx
+gateway configuration before debugging or bypassing the backend:
+
+1. Confirm the backend is registered in `~/Repositories/ai-infrastructure/mcps/mcpx/mcp.json`.
+2. Confirm `app.yaml` includes the backend in a `toolGroups` entry.
+3. Confirm that group is allowed for the active consumer (`copilot-cli`, `vscode-insiders-copilot`,
+   `claude-code`, `opencode`, and so on).
+4. Restart mcpx after configuration changes, then refresh the client's tool inventory. The restart drops
+   every session's MCP tools, so coordinate with the other sessions first.
+
+This is a two-layer visibility gate: mcpx silently drops tools when either the group mapping or consumer
+allow-list is missing. A healthy backend and `UpstreamHandler initialized` log line prove connectivity,
+not that the current client is allowed to see its tools.
+
 ### Which tool for what
 
 Four distinct durable/working-memory systems on this machine. Pick by the **shape of the question**, not the name of the tool.
@@ -201,7 +217,7 @@ These are the **live** collection names and the MCP tool that serves each one. V
 | `notes-work`       | `mcp__mcpx__qdrant-notes-work__qdrant-find`  | Obsidian vault `0 Work/*` | Captain's log, AI sessions, project notes, meeting notes        |
 | `code-work__jina`  | `mcp__mcpx__qdrant-code-work__qdrant-find`   | Work canonical repos      | repo-a, repo-b, repo-c, repo-d, repo-e, etc.                 |
 | `code-public__jina`| `mcp__mcpx__qdrant-code-public__qdrant-find` | bobthearsonist GitHub repos   | ai, ai-infrastructure, ai-private, opencode, visual-notes, etc. |
-| `personal`         | `mcp__mcpx__qdrant-personal__qdrant-find`    | (not yet indexed)             | **EMPTY — 0 points.** Pending a routing decision; expect no results. Do not treat an empty result as "nothing exists." |
+| `notes-personal`   | `mcp__mcpx__qdrant-notes-personal__qdrant-find` | Obsidian vault outside `0 Work` | Personal notes, AI sessions, and home documentation |
 
 Gotchas that have burned agents before:
 
@@ -210,7 +226,7 @@ Gotchas that have burned agents before:
   `code-public__jina`. The bare `code-work` / `code-public` were the older minilm generation, wired to
   no MCP server; they were **deleted 2026-08-18** (1.9 GB, 65% of the store). If you see those names in
   a doc or a skill, that doc is stale.
-- **`personal` is empty**, so a miss there means "not indexed", not "not true".
+- **`notes-personal` is the home-machine catch-all notes scope.** `0 Work` remains isolated in `notes-work`; all other eligible vault notes route to `notes-personal`.
 
 ### Graphify — the structural code graph
 
