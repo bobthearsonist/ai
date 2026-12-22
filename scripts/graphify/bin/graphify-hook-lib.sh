@@ -211,6 +211,38 @@ graphify_request_incremental() {
         mv -f "$_gri_m.$$.tmp" "$_gri_m" 2>/dev/null
 }
 
+# graphify_pause_rebuilds <pause file> <reason>
+graphify_pause_rebuilds() {
+    [ -n "$1" ] || return 0
+    mkdir -p "$(dirname "$1")" 2>/dev/null
+    echo "$2; fix the cause, then delete this file to resume rebuilds" > "$1" 2>/dev/null
+    echo "[graphify-workspace] $2; paused rebuilds ($1)"
+}
+
+# graphify_after_rebuild <status> <workspace> <changed> <pause file> <log> <log lines before>
+#   Keeps the work of a rebuild that did not finish properly, and pauses when a
+#   retry would only fail the same way. The rebuild script keeps its own change
+#   set when it fails in an orderly way, but a time limit, a kill or a native
+#   crash ends it before it can; queueing twice is harmless.
+graphify_after_rebuild() {
+    if [ "$1" -eq 0 ]; then
+        # graphify reports success after skipping files it had no memory for.
+        if tail -n "+$(($6 + 1))" "$5" 2>/dev/null | grep -q 'warning: skipped .*(MemoryError'; then
+            graphify_request_incremental "$2" "retry files skipped at the memory cap"
+            graphify_pause_rebuilds "$4" "rebuild skipped files at the memory cap (GRAPHIFY_JOB_MEMORY_MB)"
+        fi
+        return 0
+    fi
+    [ -z "$3" ] || graphify_queue_pending "$2" "$3" > /dev/null
+    graphify_request_incremental "$2" "retry after a rebuild that ended with status $1"
+    case "$1" in
+        1|2|124) ;;
+        75) graphify_pause_rebuilds "$4" "rebuild failed at the memory cap (GRAPHIFY_JOB_MEMORY_MB)" ;;
+        *) graphify_pause_rebuilds "$4" "rebuild crashed with status $1, possibly at the memory cap" ;;
+    esac
+    return "$1"
+}
+
 # --- python detection -------------------------------------------------------
 graphify_python_imports() {
     [ -n "$1" ] &&
@@ -796,6 +828,11 @@ graphify_launch_rebuild() {
             _glr_n=$(graphify_queue_pending "$_ws" "$_changed") || _glr_n=0
             echo "[graphify-workspace] paused by $_pause; queued $_glr_n changed paths" >> "$_log" 2>/dev/null || true
         fi
+        # Someone asked for this rebuild by hand; do not let it look done.
+        if [ "${GRAPHIFY_REBUILD_MODE:-auto}" != "auto" ]; then
+            echo "[graphify-workspace] rebuilds are paused; delete $_pause, then run this again" >&2
+            return 1
+        fi
         return 0
     fi
 
@@ -871,6 +908,7 @@ graphify_launch_rebuild() {
     GRAPHIFY_REBUILD_PY="$(graphify_native_path "$_bin/graphify-workspace-rebuild.py")" \
     GRAPHIFY_JOB_PY="$_jobpy" \
     GRAPHIFY_PAUSE_PATH="$_pause" \
+    GRAPHIFY_REBUILD_LOG="$_log" \
     GRAPHIFY_JOB_MEMORY_MB="$_jmem" \
     GRAPHIFY_JOB_CPU_PERCENT="$_jcpu" \
     GRAPHIFY_MAX_WORKERS="${_jwrk:-2}" \
@@ -896,9 +934,7 @@ graphify_launch_rebuild() {
         # must import exactly as it did when graphify_detect_python chose
         # this interpreter, PYTHONPATH and user site included.
         # With the job wrapper the rebuild runs inside the wrapper process,
-        # so it also gets no -I. Exit 75 means the rebuild failed at the
-        # memory cap; every retry would grow to the cap and fail again, so
-        # rebuilds pause until someone raises the cap.
+        # so it also gets no -I.
         _run_python() {
             # A pause can start while this launch waits for the lock, for
             # example when the holder fails at the memory cap. Queue the
@@ -907,22 +943,21 @@ graphify_launch_rebuild() {
                 if [ -n "$GRAPHIFY_CHANGED" ]; then
                     graphify_queue_pending "$GRAPHIFY_WORKSPACE_PATH" "$GRAPHIFY_CHANGED" > /dev/null
                 fi
-                echo "[graphify-workspace] paused while waiting for the lock; queued the change set"
+                if [ "${GRAPHIFY_REBUILD_MODE:-auto}" != "auto" ]; then
+                    echo "[graphify-workspace] paused while waiting for the lock; the $GRAPHIFY_REBUILD_MODE rebuild did NOT run"
+                    return 1
+                fi
+                echo "[graphify-workspace] paused while waiting for the lock; kept the changes for later"
                 return 0
             fi
             if [ -z "$GRAPHIFY_JOB_PY" ]; then
                 "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_REBUILD_PY"
                 return
             fi
+            _rp_lines=$(wc -l < "$GRAPHIFY_REBUILD_LOG" 2>/dev/null || echo 0)
             "$GRAPHIFY_PY" -X utf8 "$GRAPHIFY_JOB_PY" --in-process -- "$GRAPHIFY_REBUILD_PY"
-            _rp_rc=$?
-            if [ "$_rp_rc" -eq 75 ] && [ -n "$GRAPHIFY_PAUSE_PATH" ]; then
-                mkdir -p "$(dirname "$GRAPHIFY_PAUSE_PATH")" 2>/dev/null
-                echo "rebuild failed at GRAPHIFY_JOB_MEMORY_MB; raise it, then delete this file" \
-                    > "$GRAPHIFY_PAUSE_PATH" 2>/dev/null
-                echo "[graphify-workspace] rebuild hit the memory cap; paused rebuilds ($GRAPHIFY_PAUSE_PATH)"
-            fi
-            return "$_rp_rc"
+            graphify_after_rebuild "$?" "$GRAPHIFY_WORKSPACE_PATH" "$GRAPHIFY_CHANGED" \
+                "$GRAPHIFY_PAUSE_PATH" "$GRAPHIFY_REBUILD_LOG" "$_rp_lines"
         }
         # The path was verified readable before launch, so reaching here means
         # it became unreadable in between, or sourcing failed part-way. Either

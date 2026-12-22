@@ -673,6 +673,37 @@ REBUILD full"
         fi
         rm -f "$GRAPHIFY_PAUSE_FILE" "$WS/graphify-out/.pending_changes"
 
+        : > "$GRAPHIFY_PAUSE_FILE"
+        if (. "$GRAPHIFY_HOOK_LIB" && GRAPHIFY_REBUILD_MODE=full graphify_launch_rebuild "" "$(graphify_resolve_scan_root)") 2> "$T/paused.err"; then
+            bad "a manual rebuild while paused fails$2"
+        elif grep -q "rebuilds are paused" "$T/paused.err"; then
+            ok "a manual rebuild while paused fails$2"
+        else
+            bad "a manual rebuild while paused fails$2"
+        fi
+        rm -f "$GRAPHIFY_PAUSE_FILE"
+
+        # after <status> <log text>: run the end-of-rebuild step on its own.
+        after() {
+            rm -f "$GRAPHIFY_PAUSE_FILE" "$MARKER" "$WS/graphify-out/.pending_changes"
+            printf 'warning: skipped old.cs (MemoryError: )\n%s\n' "$2" > "$T/after.log"
+            (. "$GRAPHIFY_HOOK_LIB" && graphify_after_rebuild "$1" "$WS" "beta/src/Z.cs" "$GRAPHIFY_PAUSE_FILE" "$T/after.log" 1) > "$T/after.out" 2>&1
+            _state=""
+            grep -q "Z.cs" "$WS/graphify-out/.pending_changes" 2>/dev/null && _state="queued "
+            [ ! -f "$MARKER" ] || _state="${_state}retry "
+            [ ! -f "$GRAPHIFY_PAUSE_FILE" ] || _state="${_state}paused"
+        }
+        check_after() {
+            after "$1" "$2"
+            if [ "$_state" = "$3" ]; then ok "$4"; else bad "$4 (got: $_state)"; fi
+        }
+        check_after 0 "fine" "" "a clean rebuild leaves nothing behind$2"
+        check_after 0 "  warning: skipped a.cs (MemoryError: )" "retry paused" "files skipped for memory pause and ask for a retry$2"
+        check_after 124 "" "queued retry " "a timed-out rebuild keeps its changes without pausing$2"
+        check_after 75 "" "queued retry paused" "a rebuild that hit the cap keeps its changes and pauses$2"
+        check_after 139 "" "queued retry paused" "a crashed rebuild keeps its changes and pauses$2"
+        rm -f "$GRAPHIFY_PAUSE_FILE" "$MARKER" "$WS/graphify-out/.pending_changes"
+
         # Only a Job Object can make the stub fail at the cap.
         case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*)

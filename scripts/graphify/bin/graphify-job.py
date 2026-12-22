@@ -184,7 +184,10 @@ class _Job:
             rate.CpuRate = min(cpu_percent, 100) * 100
             if not k.SetInformationJobObject(self.handle, JobObjectCpuRateControlInformation,
                                              ctypes.byref(rate), ctypes.sizeof(rate)):
-                fail("SetInformationJobObject(cpu rate)")
+                # Fair-share scheduling (Remote Desktop hosts) refuses this;
+                # the memory and time limits still matter.
+                print("[graphify-job] WARNING: no CPU cap: WinError "
+                      f"{ctypes.get_last_error()}", flush=True)
 
         # Windows posts JOB_OBJECT_MSG_JOB_MEMORY_LIMIT to this port when the
         # cap refuses an allocation; that tells a cap hit from any other
@@ -211,9 +214,9 @@ class _Job:
         return None
 
     def memory_limit_refused(self):
-        """True when Windows reported that the memory cap refused an allocation."""
+        """Whether the memory cap refused an allocation; None when unknown."""
         if not self._port:
-            return False
+            return None
         from ctypes import byref, c_size_t
         from ctypes.wintypes import DWORD, LPVOID
         refused = False
@@ -286,10 +289,11 @@ def main(argv=None):
     if job is not None:
         peak = job.peak_mb()
         refused = job.memory_limit_refused()
-        # A refused allocation can also count toward the peak, so the peak may
-        # read above the cap; it is only a fallback when no port is available.
-        hit = bool(memory_mb) and (refused or memory_error
-                                   or (peak is not None and peak >= memory_mb * 0.98))
+        if refused is None:  # no port to ask, so infer it from the peak
+            refused = peak is not None and peak >= memory_mb * 0.98
+        # A refused allocation can count toward the peak, which may then read
+        # above the cap.
+        hit = bool(memory_mb) and (refused or memory_error)
         print(f"[graphify-job] exit {status}; peak job memory {peak} MB"
               f"{' (hit the cap)' if hit else ''}", flush=True)
         if status != 0 and hit:
