@@ -359,6 +359,8 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
                 patterns.setdefault(pattern.program, []).append((kind, pattern, starts))
     found = []
     for command in ledger_shell.commands(text, cwd, powershell, patterns.keys()):
+        if "--help" in command.args and "--" not in command.args:  # after `--` it is another program's
+            continue
         for kind, pattern, starts in patterns[command.program]:
             matched = pattern.match(command)
             if matched is None:

@@ -32,6 +32,8 @@ class CommandPositionTests(unittest.TestCase):
         for text in ("& 'C:\\Program Files\\docker.exe' restart web", 'pwsh -Command "docker restart web"',
                      "if ($x) { docker restart web }", "docker restart `\n  web",
                      'cd "C:\\repo\\"; docker restart web', "$x = @'\nit's\n'@\ndocker restart web",
+                     "try { docker restart web } catch {}", "try {docker restart web} catch { exit }",
+                     "docker restart web *> $null", "docker restart web *>&1",
                      "$out = docker restart web", '$x = @"\n$(docker restart web)\n"@'):
             self.assertEqual(read(text, True), ["docker restart web"], text)
         for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
@@ -86,7 +88,7 @@ class LinearTimeTests(unittest.TestCase):
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
-                      "bash -c '", "sudo ", "| xargs "):
+                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} "):
             for powershell in (False, True):
                 began = time.monotonic()
                 try:

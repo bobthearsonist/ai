@@ -14,6 +14,7 @@ import shlex
 from typing import Collection, Iterator, NamedTuple
 
 MAX_COMMAND = 100_000  # characters read of one tool call
+MAX_FOLDER = 4096      # a longer working directory counts as unknown
 MAX_NESTING = 5        # substitutions and `shell -c` scripts inside one another
 COORDINATOR_SCRIPTS = {"resource_room.py", "guard.py"}
 
@@ -90,7 +91,7 @@ def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[s
         starts = [0] + [m.end() for m in BLOCK.finditer(masked)]
         for start, end in zip(starts, starts[1:] + [len(part) + 1]):
             head, piped = strip_wrappers(part[start:end - 1])
-            head = trim_brackets(head)
+            head = trim_brackets(within_block(head))
             if not head:
                 continue
             # xargs adds arguments nobody can read here.
@@ -233,6 +234,16 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         if part:
             cleaned.append(part)
     return cleaned + extra, quote is not None
+
+
+def within_block(head: str) -> str:
+    """``head`` up to the brace that closes the block it is in, as in `stop web } catch {}`."""
+    depth = 0
+    for brace in re.finditer(r"[{}]", QUOTED.sub(lambda m: "_" * len(m.group(0)), head)):
+        depth += 1 if brace.group() == "{" else -1
+        if depth < 0:
+            return head[:brace.start()]
+    return head
 
 
 def trim_brackets(part: str) -> str:
@@ -405,8 +416,8 @@ def script_index(args: list[str]) -> int | None:
 
 def shell_words(text: str) -> list[str] | None:
     """Words as a shell reads them (quotes removed); None when the text does not parse.
-    Backslashes stay literal so Windows paths survive; `2>file` loses its descriptor."""
-    text = re.sub(r"(?<=\s)\d(?=[<>])", "", text)
+    Backslashes stay literal so Windows paths survive; `2>file` and `*>file` lose their stream."""
+    text = re.sub(r"(?<=\s)[\d*](?=[<>])", "", text)
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -442,7 +453,9 @@ def resolve(path: str, cwd: str) -> str:
     """``path`` as the command sees it, or "" when its directory is unknown."""
     if absolute(path):
         return path
-    return posixpath.normpath(f"{cwd}/{path}".replace("\\", "/")) if absolute(cwd) else ""
+    if not absolute(cwd) or len(cwd) > MAX_FOLDER:
+        return ""
+    return posixpath.normpath(f"{cwd}/{path}".replace("\\", "/"))
 
 
 def change_directory(part: str, cwd: str, stack: list[str]) -> str | None:

@@ -75,6 +75,11 @@ class MatchTests(unittest.TestCase):
                                   ("k3d cluster list", None), ("k3d node stop a", None), ("echo k3d cluster stop a", None)):
             self.assertEqual(keys(k3s, command), expected, command)
 
+    def test_asking_for_help_changes_nothing(self):
+        run = kind("appctl run <name=dev>")
+        self.assertIsNone(keys(run, "appctl run --help"))
+        self.assertIsNotNone(keys(run, "appctl run web -- --help"))
+
     def test_a_name_that_cannot_be_read_needs_the_type_root(self):
         k3s = kind("k3d cluster stop <name=dev>")
         for command in ("k3d cluster stop $NAME", "k3d cluster stop --all", "k3d cluster stop -a", "k3d cluster stop a*",

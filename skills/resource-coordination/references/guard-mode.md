@@ -46,6 +46,7 @@ session may, even while the type is in use.
   command.
 - `cd`, `pushd`, `popd` and `Set-Location` set the folder for later commands.
 - A `PowerShell` call is read with PowerShell quoting.
+- A command with `--help` is not judged, unless it also has a `--`.
 - Calls to `resource_room.py` and `guard.py` are never judged.
 - The first 100,000 characters are read.
 
