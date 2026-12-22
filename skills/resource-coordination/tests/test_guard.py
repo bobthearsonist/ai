@@ -194,6 +194,13 @@ class DecisionTest(GuardTestCase):
             release = self.requests(reason)["release"]
             self.assertEqual((release["sessionId"], "resolved" in release), ("S2", status == "attention"))
 
+    def test_my_own_claim_listed_after_another_holder_is_still_mine(self):
+        self.snapshot(CLUSTER, sessions=[session(), session("S2", "c-2")],
+                      claims=[claim("k3s:other", "S2"), claim("k3s:dev", ident="C2")])
+        reason = self.denied("k3d cluster delete --all")
+        self.assertIn('"work of S2"', reason)
+        self.assertNotIn("another ledger session of yours", reason)
+
     def test_a_start_under_a_claim_in_attention_asks_for_a_claim_first(self):
         self.snapshot(CLUSTER, claims=[claim("k3s:dev", status="attention")])
         requests = self.requests(self.denied("k3d cluster start dev"))
