@@ -27,7 +27,9 @@ KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finall
 ASSIGNMENT = re.compile(r"(?:[A-Za-z_]\w*\+?=|\$[\w:]+=)")
 VARIABLE = re.compile(r"\s*(?:\[[\w.]+(?:\[\])?\]\s*)?\$[\w:.]+(?:\[[^\]\s]*\])?\s*[-+*/]?=\s*")
 # Programs that run the command that follows them, with their options that take a value.
-WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"}, "gsudo": {"-u"},
+WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "--user", "--group", "--host",
+                     "--prompt", "--chdir"},
+            "uv": {"-p", "--python", "--with", "--project", "--directory"}, "gsudo": {"-u"},
             "env": {"-u", "-C", "--chdir"}, "time": {"-o", "-f"}, "nice": {"-n"}, "nohup": set(),
             "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
             "watch": {"-n", "--interval"}, "npx": {"-p", "--package"},
@@ -138,10 +140,10 @@ def split_command(command: str, powershell: bool = False) -> list[str]:
 
 def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[str], bool]:
     parts, current, quote, i = [], [], None, 0
-    line_start = 0  # index in parts where the current line began
     opened_at = 0   # where the current quoted string began
     arithmetic = False  # after `((`, where `<<` is a shift
     heredocs, extra = [], []
+    added: dict[int, list[str]] = {}  # heredoc bodies by the part whose shell reads them, last first
     continuation = "`" if powershell else "\\"
 
     def flush():
@@ -150,11 +152,16 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         current.clear()
         arithmetic = False
 
-    def fold(body: str, first: int):
-        folded = " '" + body.replace("'", '"') + "'"
-        for index in range(first, len(parts)):
-            if SHELL_NAME.search(parts[index]):
-                parts[index] += folded
+    def fold(bodies: list[tuple[int, str]]):
+        """Hand each body to the first shell from its opener on: `bash <<A` or `cat <<A | bash`."""
+        reader = None
+        at = len(parts)
+        for opened, body in reversed(bodies):
+            while at > opened:
+                at -= 1
+                reader = at if SHELL_NAME.search(parts[at]) else reader
+            if reader is not None:
+                added.setdefault(reader, []).append(" '" + body.replace("'", '"') + "'")
 
     while i < len(command):
         char = command[i]
@@ -212,31 +219,28 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         elif not powershell and command.startswith("<<", i) and command[i + 2:i + 3] != "<" \
                 and command[i - 1:i] != "<" and not arithmetic and HEREDOC.match(command, i):
             opener = HEREDOC.match(command, i)
-            heredocs.append((opener.group("tag"), bool(opener.group("q") or opener.group("escaped"))))
+            heredocs.append((opener.group("tag"), bool(opener.group("q") or opener.group("escaped")), len(parts)))
             i = opener.end()
             continue
         elif char == "\n":
             flush()
             if heredocs:
-                lines = command[i + 1:].split("\n")
-                used, bodies, row = 0, [], 0
-                for tag, quoted in heredocs:
+                bodies = []
+                for tag, quoted, opened in heredocs:
                     body = []
-                    while row < len(lines):
-                        line = lines[row]
-                        row += 1
-                        used += len(line) + 1
-                        if line.strip() == tag:
+                    while i + 1 < len(command):
+                        end = command.find("\n", i + 1)
+                        end = len(command) if end < 0 else end
+                        line, i = command[i + 1:end].strip(), end
+                        if line == tag:
                             break
-                        body.append(line.strip())
+                        body.append(line)
                     if not quoted:  # the shell runs substitutions in an unquoted heredoc
                         extra += [p for inner in substitutions("\n".join(body), False, quoted=True)
                                   for p in split_command(inner)]
-                    bodies.append("; ".join(b for b in body if b))
-                fold("; ".join(bodies), line_start)
+                    bodies.append((opened, "; ".join(b for b in body if b)))
+                fold(bodies)
                 heredocs = []
-                i += used
-            line_start = len(parts)
         elif char in ";&|":
             flush()
         else:
@@ -244,6 +248,8 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
             current.append(char)
         i += 1
     flush()
+    for index, bodies in added.items():
+        parts[index] += "".join(reversed(bodies))
     return [part.strip() for part in parts if part.strip()] + extra, quote is not None
 
 
@@ -349,6 +355,24 @@ def bare_name(word: str) -> str:
     return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", name, flags=re.I).casefold()
 
 
+def end_of_word(text: str, i: int) -> int:
+    """Where a word ends whose `$(...)` may hold spaces and quotes, as in `X="$(date +%F)"`."""
+    double = False
+    while i < len(text) and (double or not text[i].isspace()):
+        if text.startswith("$(", i):
+            i = closing(text, i + 2, False)
+        elif text[i] == "\\":
+            i += 1
+        elif text[i] == '"':
+            double = not double
+        elif text[i] == "'" and not double:
+            i = text.find("'", i + 1)
+            if i < 0:
+                return len(text)
+        i += 1
+    return min(i, len(text))
+
+
 def strip_wrappers(text: str) -> tuple[str, bool]:
     """``text`` from the first word that is not a keyword, assignment or wrapper, and
     whether xargs feeds it."""
@@ -366,11 +390,10 @@ def strip_wrappers(text: str) -> tuple[str, bool]:
             pos = found.start(1) + 1
             continue
         assigned = ASSIGNMENT.match(word)
-        substitution = word.find("$(") if assigned else -1
-        if substitution >= 0:  # its words are not the command that follows the assignment
-            pos = closing(text, found.start(1) + substitution + 2, False) + 1
+        if assigned:
+            pos = end_of_word(text, found.start(1))
             continue
-        if word in KEYWORDS or assigned:
+        if word in KEYWORDS:
             pos = found.end()
             continue
         name = bare_name(word)
@@ -386,7 +409,7 @@ def strip_wrappers(text: str) -> tuple[str, bool]:
                 pos = option.end()
                 if value in takes and (skipped := WORD.match(text, pos)):
                     pos = skipped.end()
-            elif duration:
+            elif duration or (name == "uv" and value == "run"):
                 pos, duration = option.end(), False
             else:
                 break
