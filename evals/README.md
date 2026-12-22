@@ -8,7 +8,7 @@ current evidence and limitations; [Teams draft](docs/ai-guild-teams-blurb.md).
 
 ### Engine dependency
 
-The current engine pin is `bea4be58e6813953ad87ece08a69546343648142`.
+The current engine pin is `9d88353dd28779f9067c11bc9e6e11d69776b3b3`.
 It provides shared semantic assertion-table actions, aggregate 50/50 scoring,
 direct suite judge scoring and parallel ACP sessions (up to `--concurrency`,
 each reading the current Claude sign-in); no engine implementation is
