@@ -717,8 +717,9 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
                          "then claim everything above in one call.")
         if any(r.resource.get("ambient") for r in claim_rules):
             lines.append("Every session depends on this without holding a claim: before the change, send the "
-                         "other sessions a heads-up through your client's session messaging (in Claude Code, "
-                         "ListAgents then SendMessage) and wait for 'ready' or 'hold'; send an all-clear after.")
+                         "other sessions a heads-up through your client's session messaging and wait for "
+                         "'ready' or 'hold'; send an all-clear after. Where the client has no session "
+                         "messaging, tell the user instead.")
     for rule in turn_rules:
         if rule.rule.get("reason"):
             lines += ["", f"`{rule.id}`: {rule.rule['reason']}"]
@@ -742,7 +743,8 @@ def deny_reason(rules: list[Rule], root: Path, session_id: str, state: dict, min
             lines += ["", f"Turn mode (`{rule.id}`): rebuilds and deploys of `{target}` run inside a prepared turn. "
                       "In order: --action cohort (define your candidate), a candidate-bound request, --action "
                       "prepare when first in the queue, then ready and freeze, run this command, activate the "
-                      "turn and verify, release the use, park, thaw, release-turn. See SKILL.md step 4.",
+                      "turn and verify, release the use, park, thaw, release-turn. See references/candidate-turns.md "
+                      "(Prepared turns).",
                       f"{cli(root)} --action request --request-json '{json.dumps(request)}'"]
     held = [line for r in rules for line in others(r, state, mine)]
     if held:

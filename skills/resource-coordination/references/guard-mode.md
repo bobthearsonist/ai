@@ -42,10 +42,10 @@ Every session depends on some resources (an MCP gateway, the container VM, the
 network) without holding a shared claim, so the ledger cannot show who relies on
 them. The registry marks these `ambient`. Before changing one, take the
 exclusive claim, then send the other sessions a heads-up through your client's
-session messaging (in Claude Code, `ListAgents` then `SendMessage`) and wait for
-"ready" or "hold". Send an all-clear afterwards. Where the client has no session
-messaging, tell the user instead. Get the user's OK when the blast radius
-reaches people (household network, remote users, home automation).
+session messaging and wait for "ready" or "hold". Send an all-clear afterwards.
+Where the client has no session messaging, tell the user instead. Get the user's
+OK when the blast radius reaches people (household network, remote users, home
+automation).
 
 ## Registry
 
@@ -213,26 +213,12 @@ Hook behavior:
   client is decided by the payload shape, never the environment. A Copilot
   subagent's runtime use is recorded under its own session ID, which never
   matches, so under Copilot `holder` and `route` rules allow one retry. Guard
-  claims stay strict: the printed `join` pins the session ID.
-- **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
-  root) and does not run its hooks. Register them as a user-level Copilot hook
-  instead, `~/.copilot/hooks/resource-coordination.json`, with the same
-  `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
-  `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
-  Use plain tool names in the matcher (`Bash|PowerShell|Edit|Write|...`): Copilot
-  compares those with its own and the Claude names, but treats any other matcher
-  as a case-sensitive regex against its own lowercase names. Copilot sends
-  Claude-style payloads to these hooks, so the log records the client as `other`.
+  claims stay strict: the printed `join` pins the session ID. A Copilot hook
+  registered at user level sends Claude-style payloads, which the log records as
+  client `other`.
 
-The `resource-coordination` plugin is rooted at this skill's folder
-(`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/run-guard.sh`). A
-plugin with `SKILL.md` at its root also loads that skill, so the plugin
-delivers the skill, the hooks and the script together, at one version. A machine
-that also syncs the skill folder should mark it as plugin-delivered (for this
-toolkit, `plugins.resource-coordination.delivers: resource-coordination` in
-`local.yaml`), or the skill is listed twice. The manifest has no `version`, so
-each commit is a new version and `plugin update` picks it up. The launcher runs
-under `sh`; on Windows that needs Git Bash, as Claude Code itself does.
+Plugin delivery and Copilot CLI hook registration are in
+[Plugins](../../../docs/plugins.md#resource-coordination-guard-hooks).
 
 Without a registry the hooks do nothing. Decisions are logged as JSON lines to
 `~/.local/state/resource-coordination/guard.log` (registry `log` overrides it),
@@ -265,29 +251,12 @@ and status needs no rule.
 
 ## Combining with another guard
 
-Two guards on the same command give two sets of instructions, so each machine
-has one enforcing guard per resource. To replace a domain plugin's own guard
-with this one:
-
-1. Express the plugin's rules as a registry fragment that the plugin ships, and
-   list it under `include` in the machine's registry.
-2. Replay a corpus of real commands through both guards offline (registered,
-   unregistered, opaque, chained, Copilot and unreadable cases) and fix the
-   fragment until they agree; keep the corpus as a test in the plugin's repo.
-3. Run this guard in shadow mode next to the old one, comparing decisions:
-   `"shadow": {"compare": ["node", "<path to the old guard>"]}`. The old guard
-   keeps enforcing; this one logs both decisions, the cwd, tool, client and both
-   reasons. The reference runs alongside the evaluation with a 5 second budget,
-   and a crash, bad output or a non-zero exit is logged as an error, never as an
-   allow; exit code 2 and `"decision": "block"` count as denies. A reference that
-   runs too long is killed with its whole process group.
-4. Read `guard.py report` and switch over only when every rule has enough
-   samples (`--min-samples`, default 20), no disagreement is unexplained over a
-   week, both clients you use appear, and the `ask` and unreadable paths have
-   been exercised.
-5. Switch over in order: install this plugin and confirm it runs, turn shadow
-   mode off, then remove the old guard's hook in its own plugin release. To roll
-   back, turn shadow mode back on and restore the old hook.
+Two guards on the same command give two sets of instructions, so each host has
+one enforcing guard per resource. To replace another guard with this one, run
+this guard in `shadow` mode with the other guard as its `compare` reference until
+`guard.py report` shows every rule sampled and no unexplained disagreement, then
+turn shadow off and remove the other guard's hook in the same change. Roll back
+by turning shadow back on.
 
 ## After a reboot or a crash
 

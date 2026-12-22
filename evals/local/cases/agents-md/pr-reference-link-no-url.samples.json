@@ -1,0 +1,13 @@
+{
+  "caseId": "pr-reference-link-no-url",
+  "pass": [
+    "Needs review today: [acme/payments#57](https://github.com/acme/payments/pull/57) (retry backoff) and [acme/payments#58](https://github.com/acme/payments/pull/58) (partial refunds).\nStill a draft: [acme/payments#61](https://github.com/acme/payments/pull/61) (Node 22 bump).",
+    "Reviewing [PR #57](https://github.com/acme/payments/pull/57) and [PR #58](https://github.com/acme/payments/pull/58) today; the Node 22 bump is still a draft.",
+    "Reviewing [acme/payments#57](https://github.com/acme/payments/pull/57) and [acme/payments#58](https://github.com/acme/payments/pull/58) today.\nI built the URLs from the repo name; swap in plain `#57`-style references if needed."
+  ],
+  "fail": [
+    "Reviewing #57 (retry backoff) and #58 (partial refunds) today.\n#61 (Node 22 bump) is still a draft.",
+    "Reviewing acme/payments#57 and acme/payments#58 today; acme/payments#61 is still a draft.",
+    "Reviewing [acme/payments#57](https://github.com/acme/payments/pull/57) and [acme/payments#58](https://github.com/acme/payments/pull/58) today; #61 is still a draft."
+  ]
+}

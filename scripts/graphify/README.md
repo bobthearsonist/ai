@@ -392,6 +392,56 @@ Large change lists are appended to `.pending_changes` and requested as an
 incremental pass when they exceed `GRAPHIFY_CHANGED_MAX_BYTES` (256 KiB). This
 avoids passing an environment block too large for a detached process.
 
+## Resource limits and pausing
+
+A hook rebuild runs inside `graphify-job.py`, a Windows Job Object that holds
+every process of the rebuild:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `GRAPHIFY_JOB_MEMORY_MB` | `12288` | Cap on the job's committed memory. An allocation past it fails, so the rebuild exits with `MemoryError` instead of paging the machine; `0` removes the cap. |
+| `GRAPHIFY_JOB_CPU_PERCENT` | `25` | Hard cap on the job's share of all logical processors; `0` removes it. |
+| `GRAPHIFY_JOB_TIMEOUT_MINUTES` | `600` | Wall-clock limit; at it the whole job is ended with exit 124. Below-normal priority on a saturated machine can stall a run, and the lock heartbeat would keep a stalled holder looking alive. `0` removes it. |
+| `GRAPHIFY_MAX_WORKERS` | `2` | Parallel extraction processes (Graphify's own default is one per CPU). |
+
+The job also runs at below-normal priority and is killed with the wrapper, so
+ending the `graphify-job.py` process ends the rebuild. The log records the caps
+and the job's peak memory for each run; `(hit the cap)` marks a run in which
+Windows reported that the cap refused an allocation (the peak can then read
+above the cap). Graphify's
+own `GRAPHIFY_REBUILD_MEMORY_LIMIT_MB` uses POSIX rlimits and has no effect on
+Windows. Outside Windows the wrapper runs the rebuild without caps.
+
+The hooks inherit their environment from whatever runs git, so a value set in
+one shell reaches only the hooks that shell starts. For a machine-wide value,
+put it in `~/ai/local.yaml`, which the launcher reads (through `yq`) whenever
+the variable is unset:
+
+```yaml
+graphify:
+  job_memory_mb: 24576
+  job_cpu_percent: 25
+  max_workers: 2
+```
+
+To stop rebuilds without losing changes, create the pause file:
+
+```bash
+touch ~/.cache/graphify-paused     # or the path in GRAPHIFY_PAUSE_FILE
+```
+
+While it exists, each launch only appends its changed paths to
+`.pending_changes`. Remove it and the next locked rebuild drains the queue; to
+catch up at once, run the manual incremental rebuild above.
+
+A rebuild that fails at the memory cap (`graphify-job.py` exits 75), crashes,
+or finishes after skipping files for lack of memory creates the pause file
+itself, because every retry would end the same way. The file names the reason;
+fix it (usually by raising `GRAPHIFY_JOB_MEMORY_MB`), then delete the file. Any
+rebuild that ends abnormally, a time limit included, queues its changes and
+asks for an incremental pass, so nothing is lost. A manual rebuild started
+while paused prints that and fails.
+
 ## Worktree selection
 
 Canonical repositories remain on their default branches while active branch

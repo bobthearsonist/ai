@@ -96,7 +96,7 @@ jobs:
           # A below-threshold exit is expected (the pass threshold is 1.0); the
           # gate below decides the outcome from per-case verdicts.
           if [ -n "$BASE" ]; then baseline=(--baseline "$BASE"); else baseline=(); fi
-          npm run eval:agents-md -- run "${baseline[@]}" --model sonnet --approve-sessions 60 --concurrency 3 || true
+          npm run eval:agents-md -- run "${baseline[@]}" --model sonnet --approve-sessions 72 --concurrency 3 || true
 
       - name: Gate on regressions
         if: steps.scope.outputs.run == 'true' && steps.secret.outputs.present == 'true'

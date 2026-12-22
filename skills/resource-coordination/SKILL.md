@@ -123,4 +123,4 @@ against the installed tool: a missing one is Blocked, and an in-flight source ch
 is not installed. The engine knows no product lifecycle commands or workflow policy:
 profiles and consumers own descriptor resolution, candidate identity, declared effects
 and domain-specific evidence. This is cooperative coordination, **not** an OS
-security boundary, distributed scheduler, daemon, or automatic legacy-room migration.
+security boundary, distributed scheduler, or daemon.
