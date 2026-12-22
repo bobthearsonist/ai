@@ -23,6 +23,7 @@ CLI = SCRIPTS / "resource_room.py"
 
 import ledger_keys  # noqa: E402
 import ledger_proc  # noqa: E402
+import ledger_registry  # noqa: E402
 import resource_room as rr  # noqa: E402
 import resource_room_operations as operations  # noqa: E402
 
@@ -1036,6 +1037,33 @@ class TypeTests(LedgerCase):
         agent.call("unregister", type="tool", reason="broken")
         self.assertEqual(agent.call("inspect")["warnings"], [])
 
+    def test_replacing_a_bad_definition_keeps_the_shape_of_keys_in_use(self):
+        agent = self.agent("a")
+        agent.claim("broker:h/q")
+        with agent.ledger.txn("test", agent.sid) as state:
+            state["types"]["broker"] = {"definition": {"type": "broker"}}
+        self.fails("Conflict", agent.register, definition("broker"))
+        agent.register(definition("broker", parts=[{"name": "host"}, {"name": "queue"}]))
+
+    def test_a_reason_for_an_overlap_can_be_added_later(self):
+        agent = self.agent("a")
+        one = definition("one", guard=["onectl stop <name>"])
+        agent.register(one)
+        agent.register(definition("two"))
+        self.assertTrue(agent.register(one, distinctFrom={"two": "another tool"})["changed"])
+        self.assertFalse(agent.register(one, distinctFrom={"two": "another tool"})["changed"])
+        agent.register(definition("two", guard=["onectl stop <name>"]), expectedGeneration=1, reason="same words")
+        self.fails("Invalid", agent.register, one, distinctFrom={"two": "x" * 501})
+
+    def test_a_slash_or_folder_typed_plainly_names_the_key_to_use(self):
+        agent = self.agent("a")
+        agent.register(definition("app", parts=[{"name": "dir", "kind": "path"}]))
+        self.assertIn("repo:org%2Fapp", str(self.fails("Invalid", agent.claim, "repo:org/app")))
+        folder = "/c/Repos/App" if os.name == "nt" else "/srv/App"
+        right = ledger_keys.render(definition("app", parts=[{"name": "dir", "kind": "path"}]), {"dir": folder})
+        self.assertIn(repr(right), str(self.fails("Invalid", agent.claim, "app:" + folder)))
+        agent.claim(right)
+
     def test_types_outlive_the_session_that_registered_them(self):
         first = self.agent("first")
         first.register(definition("mine"))
@@ -1110,6 +1138,59 @@ class TypeTests(LedgerCase):
         self.registry = {"pools": {"jobs": {"kind": None, "size": None, "max": 1, "locked": False}}}
         capped = self.agent("b").ledger.call("inspect", {})["pools"][0]
         self.assertEqual((capped["name"], capped["kind"], capped["size"]), ("jobs", "slot", 1))
+
+
+class ReleasedStateTests(LedgerCase):
+    """tests/support/released_state.json was written by version 0.5.0, which had no types in the ledger: session a
+    holds and started sandbox:demo and owes a repair on repo:main; session b waits for sandbox:demo."""
+
+    def setUp(self):
+        super().setUp()
+        self.seeded = True
+        host_file = self.tmp / "resource-coordination.json"  # as version 0.5.0 left it
+        host_file.write_text(json.dumps({
+            "version": 2, "clients": REGISTRY["clients"], "include": ["skills/*/resources.json"], "interactive": False,
+            "listingTtlSeconds": 60, "pools": [{"name": "stacks", "size": 1}],
+            "types": [{"type": "sandbox", "parts": [{"name": "name"}], "pool": "stacks"}],
+            "resources": [{"key": "sandbox:", "rules": []}]}), encoding="utf-8")
+        self.registry = ledger_registry.load(host_file)
+        self.a, self.b, self.c = (self.agent(name, join=False) for name in "abc")
+        self.released = json.loads((SCRIPTS.parent / "tests/support/released_state.json").read_text(encoding="utf-8"))
+        state = dict(self.released, root=rr._canonical_root(self.a.ledger.root), host=self.a.ledger.host)
+        for agent, record in zip((self.a, self.b), state["sessions"]):
+            agent.sid, agent.rid = record["id"], state["rooms"][0]["id"]
+        data = rr.compact_json(state)
+        (self.root / "state.json").write_text(
+            '{"schema":3,"sha256":"%s","data":%s}' % (rr.digest(data), data), encoding="utf-8")
+        self.held, self.owed = ({"claimId": item["id"]} for item in state["claims"])
+
+    def test_registering_a_type_in_use_adopts_what_is_there(self):
+        self.c.join()
+        self.fails("Unregistered", self.c.claim, "sandbox:demo")
+        self.assertTrue(self.c.register(definition("sandbox", pool="stacks"))["changed"])
+        view = self.c.call("inspect")
+        [pool] = view["pools"]
+        self.assertEqual((pool["kind"], pool["size"], pool["used"]), ("instance", 2, 1))
+        self.assertEqual(len(view["state"]["requests"]), 1)
+        self.fails("Conflict", self.c.claim, "sandbox:demo")
+        self.a.release(self.held)
+        self.fails("Busy", self.c.claim, "sandbox:demo")
+        self.b.claim("sandbox:demo", wait={"timeoutMs": 0})
+
+    def test_work_on_an_unregistered_type_can_be_finished(self):
+        self.assertTrue(self.a.call("stopped", instance="sandbox:demo")["wasRecorded"])
+        self.a.release(self.held)
+        self.a.call("release", claimIds=[self.owed["claimId"]], resolved="repaired")
+        self.b.call("release", requestIds=[self.released["requests"][0]["id"]])
+        state = self.state()
+        self.assertEqual((state["claims"], state["requests"], state["instances"]), ([], [], []))
+        self.assertEqual(state["pools"]["stacks"]["size"], 2)
+
+    def test_the_released_version_finds_every_field_it_requires(self):
+        self.root = self.tmp / "fresh"
+        self.seeded = True
+        self.agent("new")
+        self.assertLessEqual(set(self.released), set(self.state()))
 
 
 class FolderKeyTests(LedgerCase):
@@ -1426,9 +1507,9 @@ class HoldTests(LedgerCase):
 
     def test_adopting_takes_the_dead_sessions_overlapping_claims_together(self):
         dead, first, second = self.agent("dead"), self.agent("first"), self.agent("second")
-        one = dead.claim("repo:a")
-        two = dead.claim("repo:a", "repo:b")
-        three = dead.claim("repo:b/c")
+        one = dead.claim("broker:a")
+        two = dead.claim("broker:a", "broker:b")
+        three = dead.claim("broker:b/c")
         dead.die()
         result = first.call("adopt", roomId=first.rid, claimId=one["claimId"])
         self.assertEqual(sorted(result["also"]), sorted([two["claimId"], three["claimId"]]))
@@ -1796,6 +1877,7 @@ class CliTests(unittest.TestCase):
         registry.write_text(json.dumps({"root": str(from_registry)}), encoding="utf-8")
         from_env, explicit = self.tmp / "from-env", self.tmp / "explicit"
         env = dict(self.env, RESOURCE_COORDINATION_REGISTRY=str(registry))
+        env.pop("RESOURCE_LEDGER_ROOT", None)
         self.invoke("inspect", root=False, env=env)
         self.assertTrue((from_registry / "state.json").exists())
         env["RESOURCE_LEDGER_ROOT"] = str(from_env)
@@ -1803,7 +1885,9 @@ class CliTests(unittest.TestCase):
         self.assertTrue((from_env / "state.json").exists())
         self.invoke("inspect", root=explicit, env=env)
         self.assertTrue((explicit / "state.json").exists())
-        self.assertEqual(rr.resolve_root(None, {}), rr.DEFAULT_ROOT)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("RESOURCE_LEDGER_ROOT", None)
+            self.assertEqual(rr.resolve_root(None, {}), rr.DEFAULT_ROOT)
         with mock.patch.dict(os.environ, {"RESOURCE_LEDGER_ROOT": ""}):
             self.assertEqual(rr.resolve_root(None, {"root": "x"}), "x")
 

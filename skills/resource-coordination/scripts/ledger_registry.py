@@ -52,7 +52,7 @@ def load(path: Any = None) -> dict[str, Any]:
         raise RegistryError(f"{path}: {error}") from error
     ignored = sorted(set(data) - KNOWN - {"version"})
     if ignored:
-        host["warnings"].append(f"{path}: ignored {', '.join(ignored)}. Resource types and guard words are now "
+        host["warnings"].append(f"{path}: ignored {', '.join(ignored)}. Resource types and guard words are "
                                 "registered in the ledger.")
     return host
 

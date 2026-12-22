@@ -160,9 +160,9 @@ def keys_of(claim: dict, exclusive_only: bool = False) -> list[str]:
             if r.get("kind") == "key" and (not exclusive_only or r.get("mode") == "exclusive")]
 
 
-def active(claim: dict) -> bool:
+def active(claim: dict, states: tuple = HELD_STATES) -> bool:
     """A claim its owner may act on. One suspended by a frozen barrier waits for the thaw."""
-    return claim.get("state", "held") in HELD_STATES and not claim.get("suspendedBy")
+    return claim.get("state", "held") in states and not claim.get("suspendedBy")
 
 
 def covered(held: list[str], wanted: str) -> bool:
@@ -264,7 +264,7 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
     def holder(key: str) -> str:
         """The session of mine whose claim covers the key: only that one may start it."""
         return next((claim["owner"] for claim in state.get("claims", []) if claim.get("owner") in rooms
-                     and active(claim) and covered(keys_of(claim, exclusive_only=True), key)), session)
+                     and active(claim, ("held",)) and covered(keys_of(claim, exclusive_only=True), key)), session)
 
     lines = ["Resource guard: this command changes a shared resource, so take access to it first."]
     for need, keys, starting in unmet:
@@ -419,13 +419,18 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
                                    "the hook got no session id."}
         return output, {**record, "decision": "allow-no-session"}, warnings
     mine = my_sessions(state, session_id)
-    held = [key for claim in state.get("claims", []) if claim.get("owner") in mine and active(claim)
-            for key in keys_of(claim, exclusive_only=True)]
+
+    def keys_in(*states: str) -> list[str]:
+        return [key for claim in state.get("claims", []) if claim.get("owner") in mine and active(claim, states)
+                for key in keys_of(claim, exclusive_only=True)]
+
+    # The ledger records a start only under a `held` claim, so one in `attention` is not enough for it.
+    held, startable = keys_in(*HELD_STATES), keys_in("held")
     running = recorded(state)
     unmet = []
     for need in needs:
-        missing = [key for key in need.keys if not covered(held, key)]
         unstarted = [key for key in need.keys if need.starts and ledger_keys.canonical(key) not in running]
+        missing = [key for key in need.keys if not covered(startable if key in unstarted else held, key)]
         if missing or unstarted:
             unmet.append((need, missing, unstarted))
     if not unmet:

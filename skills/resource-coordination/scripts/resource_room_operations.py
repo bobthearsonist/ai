@@ -25,6 +25,7 @@ TAIL_CHARS = 4000
 # Two reports this far apart must both miss an instance to clear it, and a `stopped` outweighs a report this long.
 REPORT_GAP_SECONDS = 60
 REMOVED_LIMIT = 200
+REASON_LIMIT = 500
 
 
 def _flag(request: dict[str, Any], name: str) -> bool:
@@ -52,18 +53,26 @@ def _announce(state: dict[str, Any], session: dict[str, Any], at: str, body: str
 
 # ---------------------------------------------------------------------- types
 
-def _in_use(state: dict[str, Any], name: str) -> bool:
-    """Whether a claim, queued request, barrier or recorded instance has a key of the type."""
+def _live_keys(state: dict[str, Any], name: str) -> list[str]:
+    """The type's keys in claims, queued requests, barriers and recorded instances."""
     holders = [*state["claims"], *state["requests"], *(room["barrier"] for room in state["rooms"] if room["barrier"])]
     keys = [item["identity"] for holder in holders for item in holder["resources"] if item["kind"] == "key"]
     keys += [item["pool"]["instance"] for item in state["requests"] if item["pool"]]
     keys += [item["key"] for item in state["instances"]]
-    return any(key.startswith(name + ":") for key in keys)
+    return [key for key in keys if key.startswith(name + ":")]
+
+
+def _fits(key: str, kind: ledger_types.Type) -> bool:
+    try:
+        ledger_keys.check_parts(key, kind.data)
+    except ledger_keys.KeyFormatError:
+        return False
+    return True
 
 
 def _refuse_in_use(ledger: Ledger, state: dict[str, Any], name: str, kind: ledger_types.Type | None,
                    what: str) -> None:
-    if _in_use(state, name):
+    if _live_keys(state, name):
         fail("Conflict", f"Type {name!r} is in use (a claim, queued request, barrier or recorded instance has a key "
              f"of it), so {what}.", data={"type": ledger.type_entry(state, kind) if kind else None})
 
@@ -89,21 +98,24 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
             fail("Registered", f"{name!r} is an alias of {target!r}; use that type.",
                  data={"type": ledger.type_entry(state, types[target]) if target in types else None})
         record, current = state["types"].get(name), types.get(name)
-        if current is not None and current.data == new.data:
+        distinct = {**_distinct(record), **given}
+        if current is not None and current.data == new.data and distinct == _distinct(record):
             return {"type": ledger.type_entry(state, current), "changed": False}
         generation = record.get("generation") if isinstance(record, dict) else None
         if "expectedGeneration" in request:
             if record is None:
                 fail("Generation", f"Type {name!r} is not registered; register it without expectedGeneration.")
             assert_generation(generation, request["expectedGeneration"])
-        elif current is not None:
+        elif current is not None and current.data != new.data:
             fail("Registered", f"Type {name!r} is already registered differently. Use it as it is, or change it with "
                  f"expectedGeneration {generation} and a reason.", data={"type": ledger.type_entry(state, current)})
-        reason = text(request, "reason") if current is not None or "reason" in request else ""
+        changes = current is not None and current.data != new.data
+        reason = text(request, "reason") if changes or "reason" in request else ""
         for other, why in given.items():
-            if other == name or other not in types or not isinstance(why, str) or not why.strip():
-                fail("Invalid", "distinctFrom must map other registered type names to non-empty reasons.")
-        distinct = {**_distinct(record), **given}
+            if (other == name or other not in types or not isinstance(why, str) or not why.strip()
+                    or len(why) > REASON_LIMIT):
+                fail("Invalid", "distinctFrom must map other registered type names to non-empty reasons of at most "
+                     f"{REASON_LIMIT} characters.")
         create_pool = False
         if new.pool is not None:
             create_pool = create and new.pool not in ledger.pool_names(state)
@@ -120,11 +132,17 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         if current is not None and (current.pool != new.pool or [(p["name"], p["kind"]) for p in current.parts]
                                     != [(p["name"], p["kind"]) for p in new.parts]):
             _refuse_in_use(ledger, state, name, current, "its parts and pool cannot change")
+        if record is not None and current is None and not all(_fits(key, new) for key in _live_keys(state, name)):
+            fail("Conflict", f"Keys of {name!r} are in use and do not fit these parts; register the parts they have.",
+                 data={"type": None})
         at = ledger._now()
         if create_pool:
             ledger.require_pool(state, new.pool, "instance", owner, True)
         state["types"][name] = {"definition": new.data, "generation": generation + 1 if isinstance(generation, int)
                                 else 1, "by": owner, "at": at, "reason": reason, "distinctFrom": distinct}
+        for instance in state["instances"]:
+            if instance["type"] == name:  # recorded before the type was registered here
+                instance["pool"] = new.pool
         if record is not None:
             _announce(state, session, at, f"Type {name} changed", {"type": name}, reason)
         add_event(state, "register", owner, name, at)
@@ -199,8 +217,7 @@ def _instance_key(ledger: Ledger, state: dict[str, Any], identity: Any) -> tuple
 
 def _owns_exclusive(ledger: Ledger, state: dict[str, Any], owner: str, key: str) -> bool:
     probe = {"kind": "key", "identity": key, "mode": "exclusive"}
-    # A claim that needs attention still counts: the repair may take a stop or a start.
-    return any(claim["owner"] == owner and claim["state"] in ("held", "attention") and claim["suspendedBy"] is None
+    return any(claim["owner"] == owner and claim["state"] == "held" and claim["suspendedBy"] is None
                and ledger.covers(claim["resources"], probe) for claim in state["claims"])
 
 
@@ -215,7 +232,7 @@ def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         pool_name = kind.pool
         template["pool"] = {"name": pool_name, "instance": key}
         if not _owns_exclusive(ledger, state, owner, key):
-            fail("Owner", f"start needs your own exclusive claim covering {key}, not suspended.")
+            fail("Owner", f"start needs your own exclusive held claim covering {key}.")
         at = ledger._now()
         existing = next((item for item in state["instances"] if item["key"] == key), None)
         if existing is not None:
@@ -257,7 +274,10 @@ def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     identity = text(request, "instance")
     with ledger.txn("stopped", owner) as state:
         ledger.session(state, owner)
-        key = ledger.resolve_key(state, identity)
+        # A recorded instance can always be stopped, also one whose type nobody has registered here.
+        canonical = ledger_keys.canonical(identity)
+        key = next((item["key"] for item in state["instances"] if item["key"] in (identity, canonical)), None) \
+            or ledger.resolve_key(state, identity)
         covering = ledger.claims_covering_key(state, key)
         if any(claim["owner"] != owner for claim in covering) or not _owns_exclusive(ledger, state, owner, key):
             fail("Owner", f"stopped needs your exclusive, unsuspended claim on {key} and no other session's claim "

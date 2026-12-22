@@ -1,4 +1,5 @@
 """Definitions, literal patterns and overlap (scripts/ledger_types.py)."""
+import json
 import pathlib
 import sys
 import tempfile
@@ -63,6 +64,14 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(ledger_types.load({}), ({}, []))
         self.assertEqual(ledger_types.load({"types": []}), ({}, []))
 
+
+    def test_the_size_limit_counts_what_is_stored(self):
+        raw = {"type": "big", "about": ""}
+        raw["about"] = "x" * (ledger_types.MAX_DEFINITION - len(json.dumps(raw)))
+        with self.assertRaises(ledger_types.DefinitionError):
+            ledger_types.Type(raw)
+        raw["about"] = raw["about"][:-200]
+        ledger_types.Type(ledger_types.Type(raw).data)
 
     def test_a_start_names_every_part_or_none(self):
         parts = [{"name": "ns"}, {"name": "name"}]

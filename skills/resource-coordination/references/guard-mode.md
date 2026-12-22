@@ -11,7 +11,7 @@ MCP tools. It matches the command against the `guard` and `starts` patterns of
 the [registered types](types.md). Each key the command names needs your exclusive
 claim, `held` or `attention` and not suspended by a frozen barrier. A shared
 claim is not enough. A `starts` command also needs the instance recorded with
-`start`.
+`start`, under a `held` claim.
 
 Your claims are those of the sessions whose `clientSession` is the hook's session
 ID. Claude Code subagents share their parent's ID, so they share its claims and
@@ -100,6 +100,6 @@ disagreement, then turn shadow off and remove the other hook in one change.
 A change gets past the guard when it is made inside a script, through an alias, by
 an ID no pattern names, from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
-`find -exec`, `uv run`, `wsl`, `ssh`, or text piped into a shell. It does not read the arms
+`find -exec`, `wsl`, `ssh`, or text piped into a shell. It does not read the arms
 of a `case`, nor the folder given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

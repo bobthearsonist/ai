@@ -299,9 +299,13 @@ class BuildTests(harness.Case):
         self.assertEqual("attention", self.host.claim_record(partial["claimId"])["state"])
         self.assertEqual(2, len(marker.read_text(encoding="utf-8").split()))
         captain.call("release", claimIds=[stack])
-        captain.call("start", instance="box:app")  # a repair may need it
+        captain.refused("start", "Owner", instance="box:app")
+        printed = harness.printed_calls(self.denied(captain, "labctl up app", "--action claim"))
+        stack = self.ran(captain.shell(filled(printed["claim"][0], purpose="repair")))["claimId"]
+        self.ran(captain.shell(printed["start"][0]))
         self.assert_allowed(captain, "labctl up app")
         captain.call("stopped", instance="box:app")
+        captain.call("release", claimIds=[stack])
         captain.refused("release", "Conflict", claimIds=[partial["claimId"]])
         captain.call("release", claimIds=[partial["claimId"]], resolved="checked the box and the checkout")
         self.assert_allowed(captain, command)

@@ -173,6 +173,15 @@ class DecisionTest(GuardTestCase):
                 self.assertIn(text, reason)
         self.assertEqual(self.requests(reason)["release"], {"sessionId": "S1", "claimIds": ["C1"]})
 
+    def test_the_freeze_claim_is_access(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev", kind="freeze")])
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
+
+    def test_a_start_under_a_claim_in_attention_asks_for_a_claim_first(self):
+        self.snapshot(CLUSTER, claims=[claim("k3s:dev", status="attention")])
+        requests = self.requests(self.denied("k3d cluster start dev"))
+        self.assertLessEqual({"claim", "start"}, set(requests))
+
     def test_holders_are_named_and_orphans_can_be_adopted(self):
         sessions = [session(), session("S2", "c-2"), session("S3", "c-3", left=True)]
         self.snapshot(CLUSTER, sessions=sessions, claims=[claim("k3s:dev", "S2", busy=True, purpose="rebuilding")])
@@ -322,9 +331,13 @@ class FailOpenTest(GuardTestCase):
         self.assertIsNone(self.hook("k3d cluster delete dev"))
 
     def test_leftover_host_file_works_and_warns_once(self):
-        self.host(version=2, include=["x/*.json"], types=[{"type": "k3s"}], resources=[], ignore=[])
+        self.host(version=2, include=["x/*.json"], ignore=["^ls"], interactive=False, listingTtlSeconds=60,
+                  clients=[{"exe": "claude.exe"}, {"exe": "node.exe", "cmdline": "copilot"}],
+                  pools=[{"name": "local-stack", "size": 1, "max": 4}, {"name": "builds", "kind": "slot", "locked": True}],
+                  types=[{"type": "k3s", "parts": [{"name": "name"}], "pool": "local-stack"}],
+                  resources=[{"key": "k3s:", "rules": [{"id": "stop", "match": "k3d cluster stop", "mode": "claim"}]}])
         self.snapshot(CLUSTER, claims=[claim("k3s:dev")])
-        self.assertIn("ignored ignore, include, resources, types", self.message("ls"))
+        self.assertIn("ignored ignore, include, interactive, listingTtlSeconds, resources, types", self.message("ls"))
         self.assertIsNone(self.hook("ls"))
         self.denied("k3d cluster delete other")
 

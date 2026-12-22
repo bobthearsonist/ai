@@ -51,8 +51,8 @@ class KeyTests(unittest.TestCase):
                 os.rmdir(link) if os.name == "nt" else link.unlink()
 
     def test_spaces_and_accent_spelling_do_not_make_another_key(self):
-        self.assertEqual(keys.canonical("k3d-cluster:cafe\u0301"), keys.render(CLUSTER, ["caf\u00e9"]))
-        self.assertEqual(keys.canonical("k3d-cluster: Spine "), keys.render(CLUSTER, ["spine"]))
+        self.assertEqual(keys.canonical("k3d-cluster:cafe\u0301"), keys.render(CLUSTER, {"name": "caf\u00e9"}))
+        self.assertEqual(keys.canonical("k3d-cluster: Spine "), keys.render(CLUSTER, {"name": "spine"}))
         with self.assertRaises(keys.KeyFormatError):
             keys.canonical("k3d-cluster: ")
 
@@ -66,15 +66,21 @@ class KeyTests(unittest.TestCase):
 
     def test_a_hand_written_folder_key_must_be_canonical(self):
         good = keys.render(FLEET, {"apphost": "."})
-        keys.check_paths(good, FLEET)
-        keys.check_paths(good + "/logs", FLEET)
-        keys.check_paths("aspire-fleet:", FLEET)
+        keys.check_parts(good, FLEET)
+        keys.check_parts("aspire-fleet:", FLEET)
         with self.assertRaises(keys.KeyFormatError):
-            keys.check_paths("aspire-fleet:relative", FLEET)
+            keys.check_parts("aspire-fleet:relative", FLEET)
         if os.name == "nt":
             with self.assertRaises(keys.KeyFormatError) as caught:
-                keys.check_paths("aspire-fleet:C:/W/x/Foo.AppHost", FLEET)
+                keys.check_parts("aspire-fleet:C:/W/x/Foo.AppHost", FLEET)
             self.assertIn(repr(keys.render(FLEET, {"apphost": "C:\\W\\x\\Foo.AppHost"})), str(caught.exception))
+
+    def test_a_slash_inside_a_name_must_be_encoded(self):
+        keys.check_parts("docker-image:org%2Fapp/dev", IMAGE)
+        with self.assertRaisesRegex(keys.KeyFormatError, "'docker-image:org/app%2Fdev'"):
+            keys.check_parts("docker-image:org/app/dev", IMAGE)
+        with self.assertRaisesRegex(keys.KeyFormatError, "'k3d-cluster:org%2Fapp'"):
+            keys.check_parts("k3d-cluster:org/app", CLUSTER)
 
     def test_claim_overlaps_descendants_not_siblings(self):
         self.assertTrue(keys.overlaps("a:x", "a:x/y"))
