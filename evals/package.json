@@ -12,6 +12,6 @@
     "eval:agents-md": "node local/agents-md.mjs"
   },
   "devDependencies": {
-    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#bea4be58e6813953ad87ece08a69546343648142"
+    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#9d88353dd28779f9067c11bc9e6e11d69776b3b3"
   }
 }
