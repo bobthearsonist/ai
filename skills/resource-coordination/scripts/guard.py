@@ -320,6 +320,8 @@ SECRET = (r"(?i)(authorization[\"']?\s*[=:]\s*(?:bearer|basic|token|digest)?\s*)
 
 
 def redact(text: str, limit: int = 400) -> str:
+    text = text[:limit * 10]  # the token pattern takes quadratic time on a long run of digits
+
     def keep_prefix(match):
         return next((g for g in match.groups() if g), "") + "<redacted>"
     return re.sub(SECRET, keep_prefix, text)[:limit]
