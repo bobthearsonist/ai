@@ -25,28 +25,18 @@ without losing quality.
 
 1. [x] **Ollama tuning** (machine-local). Done: 0.40.25, the four settings applied through the `local.ollama-env` LaunchAgent and confirmed in the server log.
    - Still open: the Homebrew `ollama` service is also installed and races Ollama.app for port 11434 at login. Only the user can decide whether to disable it; it is unloaded for the current login only.
-2. [ ] **`local-worker` skill and wrapper** (built and tested on all backends; waiting for the paired skill eval, blocked on an expired Claude credential in the Keychain) in `skills/local-worker/`.
-   - Script interface: `local-worker <investigate|verify|implement> --backend <claude|opencode|completion> <worktree> <brief-file>`, plus `continue <id> <note>` for one rework round.
-   - One isolated profile per backend:
-     - claude: a `CLAUDE_CONFIG_DIR` with the worker CLAUDE.md and sandbox settings
-     - opencode: an XDG config with Code Mode denied, ordered V2 permissions, a step cap, and `PWD` set to the worktree
-   - It returns a compact report: status, the test exit code and output tail, a diffstat, denied tool calls, and the worker's final line fenced as untrusted.
-   - Refuses worktrees under `~/.claude`.
-   - Persistent doc: `docs/local-model-worker.md`, covering the setup, the evidence and the gotchas.
+2. [x] **`local-worker` skill and wrapper** in `skills/local-worker/` (PR #69): investigate, verify and implement modes; claude, opencode and completion backends from isolated profiles; compact report; `continue`; `doctor`; `stats`; `native-agents`. Paired skill eval: automatic triggering 0/18, guards unchanged.
 3. [x] **Benchmark** in `evals/local-worker-bench/` (`run.py`); results are in `docs/local-model-worker.md`.
-   - Port the existing implement tasks (5 Python tasks with hidden graders), then add investigate tasks: find a bug from a symptom, explain a failing test, find all callers.
-   - Score file:line accuracy and report length per backend.
-4. [ ] **Triggering.** The delegation bar, the never-local list and the verify and escalate rules live in the skill, not AGENTS.md (skill-specific rules stay out of AGENTS.md).
-   - Measure how often agents pick the skill when they should, using the local-worker eval suite and the run log.
-   - Only if triggering is weak: add a one-line AGENTS.md pointer, proven by the agents-md eval suite.
-5. [ ] **Measure for two weeks on real work.**
-   - Compare modes and backends by Claude tokens per verified success, the trigger rate and the escalation rate.
-   - Record a default backend per task type, and narrow or drop any category that doesn't save tokens.
-6. [ ] **Optional, after step 5:**
-   - native local agents for Copilot CLI and OpenCode via rulesync (`copilotcli` `modelPolicy: required`; `opencode` with the same four settings)
-   - a Delegent-style relay that routes by model name, so Claude Code's own subagents run locally; this needs a decision on subscription logins through a gateway first
+4. [x] **Triggering** (PR #71, stacked on #69): a one-line AGENTS.md pointer. agents-md eval: lift on test-run triage, the security guard unchanged, no other regressions.
+5. [ ] **Measure for two weeks on real work** (tooling done; measurement starts when #69 and #71 merge).
+   - `local-worker stats` gives runs, verified runs, honest claims, rework and escalation per mode and backend.
+   - Compare cloud tokens per verified success against doing the same kinds of task directly, using the client's own usage figures (method in `docs/local-model-worker.md`).
+   - Record a default backend per task type; narrow or drop any category that doesn't save tokens.
+6. Optional:
+   - [x] Native local agents for Copilot CLI and OpenCode: `local-worker native-agents` (installed on this machine). Not yet seen: a signed-in Copilot session handing work to the agent, because the Copilot quota was exhausted.
+   - [ ] A Delegent-style relay that routes by model name, so Claude Code's own subagents run locally. This needs the user's decision on sending a subscription login through a gateway.
 
 ## Open questions
 
-- Which Claude Code setting enables the Bash sandbox for the worker profile? Check the current docs in step 2.
-- Does Copilot CLI accept a `providers.json` model on a built-in subagent in `subagents.agents`? This is undocumented; check it in step 6.
+- Does Copilot CLI accept a `providers.json` model on a built-in subagent in `subagents.agents`? Undocumented and untested.
+- Should the Homebrew `ollama` service be disabled for good? It races Ollama.app for the port at login.
