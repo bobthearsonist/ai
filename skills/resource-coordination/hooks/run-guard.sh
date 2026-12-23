@@ -17,21 +17,37 @@ for candidate in "$base/guard.py" "$base/../scripts/guard.py" "$base/../skills/r
   fi
 done
 [ -n "$guard" ] || exit 0
-# Probing starts an interpreter, so the choice is remembered. Only the three known names are
-# accepted back, so the file cannot name anything else to run.
+# A version manager's shim (pyenv, asdf) takes several times longer to start than the guard takes
+# to run, so interpreters outside `shims` folders are tried first.
+direct=
+rest=$PATH:
+while [ -n "$rest" ]; do
+  folder=${rest%%:*}
+  rest=${rest#*:}
+  case "$folder" in ''|*/shims|*/shims/) ;; *) direct=$direct${direct:+:}$folder ;; esac
+done
+locate() { # direct|any, name
+  if [ "$1" = direct ]; then (PATH=$direct; command -v "$2"); else command -v "$2"; fi
+}
+# Probing starts an interpreter, so the choice is remembered. Only the known words are accepted
+# back, so the file cannot name anything else to run.
 cache=${RESOURCE_GUARD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/resource-guard}
-cached=
-[ ! -f "$cache/interpreter" ] || read -r cached < "$cache/interpreter"
-case "$cached" in
-  py|python3|python) ! command -v "$cached" >/dev/null 2>&1 || exec "$cached" "$guard" "$@" ;;
+where= name=
+[ ! -f "$cache/python" ] || read -r where name < "$cache/python"
+case "$where $name" in
+  "direct py"|"direct python3"|"direct python"|"any py"|"any python3"|"any python")
+    ! python=$(locate "$where" "$name") || exec "$python" "$guard" "$@" ;;
 esac
-for p in py python3 python; do
-  if [ "$p" = py ]; then
-    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) continue ;; esac
-  fi
-  if "$p" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
-    mkdir -p "$cache" 2>/dev/null && echo "$p" 2>/dev/null > "$cache/interpreter"
-    exec "$p" "$guard" "$@"
-  fi
+for where in direct any; do
+  for name in py python3 python; do
+    if [ "$name" = py ]; then
+      case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) continue ;; esac
+    fi
+    python=$(locate "$where" "$name") || continue
+    if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+      mkdir -p "$cache" 2>/dev/null && echo "$where $name" 2>/dev/null > "$cache/python"
+      exec "$python" "$guard" "$@"
+    fi
+  done
 done
 exit 0

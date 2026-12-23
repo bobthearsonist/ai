@@ -120,7 +120,9 @@ version.
 - **Launcher.** `run-guard.sh` runs under `sh`; on Windows that needs Git Bash, as
   Claude Code itself does. It runs the first `guard.py` it finds in the layouts
   below, with the first Python 3.9 or later on the machine, and exits 0 when it
-  finds no guard or no Python, so a missing piece never blocks a tool call.
+  finds no guard or no Python, so a missing piece never blocks a tool call. It runs
+  before every shell command and MCP call, so it prefers a Python outside `shims`
+  folders: a pyenv shim alone takes longer to start than the guard takes to run.
 
   | Layout | `guard.py` relative to `run-guard.sh` |
   |---|---|

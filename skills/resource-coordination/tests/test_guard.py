@@ -568,11 +568,38 @@ class RunGuardScriptTest(GuardTestCase):
         cache = self.tmp / "cache"
         script = self.layout("flat/run-guard.sh", "flat/guard.py")
         self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
-        chosen = (cache / "interpreter").read_text().strip()
-        self.assertIn(chosen, ("py", "python3", "python"))
-        (cache / "interpreter").write_bytes(b"false\n")
-        self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
-        self.assertEqual((cache / "interpreter").read_text().strip(), chosen)
+        chosen = (cache / "python").read_text().strip()
+        self.assertRegex(chosen, r"^(direct|any) (py|python3|python)$")
+        for unknown in (b"false\n", b"direct false\n", b"any /bin/false\n", b"python3\n"):
+            (cache / "python").write_bytes(unknown)
+            self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
+            self.assertEqual((cache / "python").read_text().strip(), chosen)
+
+    @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
+    def test_a_shim_runs_only_when_no_other_python_is_new_enough(self):
+        def python(folder, body):
+            path = self.tmp / folder / "python3"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+            return str(path.parent)
+        real = f'exec "{sys.executable}" "$@"'
+        shims = python("pyenv/shims", f'echo used >> "{self.tmp}/shim-used"\n{real}')
+        good, old = python("good", real), python("old", "exit 1")
+        tools = python("tools", "exit 1")  # what the launcher itself needs, and no other Python
+        for name in ("uname", "mkdir"):
+            (Path(tools) / name).symlink_to(shutil.which(name))
+        script = self.layout("flat/run-guard.sh", "flat/guard.py")
+        shell = shutil.which("sh")
+        for folders, chosen in (([shims, good], "direct python3"), ([shims, old], "any python3")):
+            shutil.rmtree(self.tmp / "cache", True)
+            for run in ("probed", "remembered"):
+                with self.subTest(chosen=chosen, run=run):
+                    done = subprocess.run([shell, script.as_posix(), "pre-tool"], capture_output=True, text=True, timeout=60,
+                                          env={**os.environ, "PATH": ":".join([*folders, tools])})
+                    self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
+                    self.assertEqual((self.tmp / "cache" / "python").read_text().strip(), chosen)
+                    self.assertEqual((self.tmp / "shim-used").exists(), chosen.startswith("any"))
 
     @unittest.skipUnless(os.name == "nt", "backslash script paths are a Windows spelling")
     def test_script_named_with_backslashes_finds_the_guard(self):
