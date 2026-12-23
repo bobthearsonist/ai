@@ -160,9 +160,10 @@ class TypeTests(harness.Case):
     def test_merging_names_the_words_the_target_lacks(self):
         session = self.host.client("a")
         self.register(session, BROKER)
-        self.register(session, {"type": "queue", "about": "queue servers", "guard": ["qadmin purge <name>"]})
+        self.register(session, {"type": "queue", "about": "queue servers", "guard": ["qadmin purge <name>"],
+                                "tools": ["queue-mcp__purge name=<name>"]})
         merged = session.call("unregister", type="queue", into="broker", reason="the same servers")
-        self.assertEqual(["qadmin purge <name>"], merged["dropped"])
+        self.assertEqual(["qadmin purge <name>", "queue-mcp__purge name=<name>"], merged["dropped"])
 
 
 class QueueTests(harness.Case):

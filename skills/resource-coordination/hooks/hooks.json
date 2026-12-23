@@ -1,9 +1,19 @@
 {
-  "description": "Checks shell commands against the resource ledger (no effect without one) and leaves the session's ledger sessions when it ends.",
+  "description": "Checks shell commands and MCP tool calls against the resource ledger (no effect without one) and leaves the session's ledger sessions when it ends.",
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-guard.sh\" pre-tool",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",

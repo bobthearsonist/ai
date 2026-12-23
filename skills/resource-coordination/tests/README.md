@@ -12,7 +12,7 @@ Run one suite at a time: parallel runs make the timing-sensitive tests time out.
 | Suite | Covers |
 |---|---|
 | `test_keys.py` | Resource keys: rendering, parsing, case folding, path parts, overlap and coverage |
-| `test_types.py` | Validating type definitions, command patterns, overlap between types |
+| `test_types.py` | Validating type definitions, command and tool patterns, overlap between types |
 | `test_shell.py` | Reading commands out of Bash and PowerShell lines |
 | `test_resource_room.py` | The engine in process, with fake processes, clock and boot: every action and the CLI envelope |
 | `test_registry.py` | Loading the optional host file |

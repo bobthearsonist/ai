@@ -29,6 +29,14 @@ ABOUT = "Local clusters that the team's sessions share \u2014 caf\u00e9 \u2019"
 CLUSTER = {"type": "k3s", "about": ABOUT, "guard": ["k3d cluster stop|delete <name=dev>"],
            "starts": ["k3d cluster start <name=dev>"]}
 BROKER = {"type": "broker", "about": "A message broker", "guard": ["brokerctl purge <queue>"]}
+HOME_ASSISTANT = {
+    "type": "home-assistant", "shared": True, "about": "Home Assistant: a restart or update pauses every automation",
+    "guard": ["ha core|host|os|supervisor restart|stop|update|rebuild|reboot|shutdown"],
+    "tools": ["hass-mcp__restart_ha",
+              "hass-mcp__call_service_tool domain=homeassistant|hassio service=restart|stop|host_reboot|host_shutdown",
+              "hass-mcp__call_service_tool domain=update service=install data.entity_id=all"
+              "|update.home_assistant_core_update|update.home_assistant_operating_system_update"
+              "|update.home_assistant_supervisor_update"]}
 # Overbroad on purpose: it matches every Python command, the coordinator's included.
 SCRIPTING = {"type": "scripting", "about": "Any Python run", "guard": ["python <name>"]}
 
@@ -140,7 +148,7 @@ class DecisionTest(GuardTestCase):
         self.snapshot(CLUSTER)
         self.denied("k3d cluster delete dev")
 
-    def test_only_shell_tools_are_judged(self):
+    def test_command_patterns_judge_only_shell_tools(self):
         self.snapshot(CLUSTER)
         for tool in ("Edit", "Write", "mcp__x__delete"):
             self.assertIsNone(self.hook("k3d cluster delete dev", tool=tool), tool)
@@ -276,6 +284,91 @@ class DecisionTest(GuardTestCase):
         self.assertEqual(result["permissionDecision"], "deny")
         self.assertIn("--request-file $request", result["permissionDecisionReason"])
         self.assertEqual(self.entries()[-1]["client"], "copilot")
+
+
+class ToolCallTest(GuardTestCase):
+    RESTART = "mcp__mcpx__hass-mcp__restart_ha"
+    SERVICE = "mcp__mcpx__hass-mcp__call_service_tool"
+    CORE = "update.home_assistant_core_update"
+
+    def call(self, tool, client="c-1", **arguments):
+        return self.hook(None, client, tool, tool_input=arguments)
+
+    def changes(self):
+        return [(self.RESTART, {}), ("mcpx-hass-mcp__restart_ha", {}),
+                *((self.SERVICE, {"domain": domain, "service": service}) for domain, service in (
+                    ("homeassistant", "restart"), ("homeassistant", "stop"), ("HomeAssistant", "Restart"),
+                    ("hassio", "host_reboot"), ("hassio", "host_shutdown"))),
+                *((self.SERVICE, {"domain": "update", "service": "install", "data": {"entity_id": entity}})
+                  for entity in (self.CORE, ["update.plug_firmware", self.CORE], "all"))]
+
+    def test_a_restart_needs_the_claim(self):
+        self.snapshot(HOME_ASSISTANT)
+        for tool, arguments in self.changes():
+            with self.subTest(tool=tool, **arguments):
+                result = self.call(tool, **arguments)
+                self.assertEqual((result or {}).get("permissionDecision"), "deny")
+        self.snapshot(HOME_ASSISTANT, claims=[claim("home-assistant:", mode="shared")])
+        self.assertEqual(self.call(self.RESTART)["permissionDecision"], "deny")
+        self.snapshot(HOME_ASSISTANT, claims=[claim("home-assistant:")])
+        for tool, arguments in self.changes():
+            with self.subTest(tool=tool, claimed=True, **arguments):
+                self.assertIsNone(self.call(tool, **arguments))
+
+    def test_ordinary_calls_pass_and_are_not_logged(self):
+        self.snapshot(HOME_ASSISTANT)
+        lamp = {"entity_id": "light.lamp"}
+        for tool, arguments in ((self.SERVICE, {"domain": "light", "service": "turn_on", "data": lamp}),
+                                (self.SERVICE, {"domain": "automation", "service": "reload"}),
+                                (self.SERVICE, {"domain": "update", "service": "install",
+                                                "data": {"entity_id": "update.plug_firmware"}}),
+                                ("mcp__mcpx__hass-mcp__entity_action", {"action": "on", **lamp}),
+                                ("mcp__mcpx__hass-mcp__get_version", {}), ("mcp__other__restart_ha", {}),
+                                ("mcp__notes__add", {"command": "ha core restart"})):
+            with self.subTest(tool=tool, **arguments):
+                self.assertIsNone(self.call(tool, **arguments))
+        self.assertEqual(self.entries(), [])
+
+    def test_the_command_line_needs_the_same_claim(self):
+        self.snapshot(HOME_ASSISTANT)
+        self.denied("ha core restart")
+        self.assertIsNone(self.hook("ha core info"))
+
+    def test_the_deny_speaks_of_a_tool_call(self):
+        self.snapshot(HOME_ASSISTANT)
+        reason = self.call(self.RESTART)["permissionDecisionReason"]
+        for text in ("this tool call changes", "needs `home-assistant:`", "run the tool call again", "edit `tools`",
+                     "rely on `home-assistant` without a claim"):
+            self.assertIn(text, reason)
+        self.assertNotIn("--all", reason)
+        requests = self.requests(reason)
+        self.assertEqual(requests["claim"]["resources"], [{"kind": "key", "identity": "home-assistant:", "mode": "exclusive"}])
+        self.assertEqual(requests["register"]["definition"], {**HOME_ASSISTANT, "parts": [{"name": "name", "kind": "text"}]})
+
+    def test_the_log_leaves_the_arguments_out(self):
+        self.snapshot(HOME_ASSISTANT)
+        arguments = {"domain": "homeassistant", "service": "restart", "data": {"note": "hunter2"}}
+        self.call(self.SERVICE, **arguments)
+        self.host(shadow=True)
+        self.assertIsNone(self.call(self.SERVICE, **arguments))
+        entries = self.entries()
+        self.assertEqual([(e.get("decision"), e["text"], e["patterns"]) for e in entries],
+                         [("deny", self.SERVICE, [HOME_ASSISTANT["tools"][1]])] * 2)
+        self.assertNotIn("hunter2", json.dumps(entries))
+
+    def test_copilot_names_and_payload(self):
+        self.snapshot(HOME_ASSISTANT)
+        for arguments in ("{}", "", None):
+            result = guard.pre_tool({"sessionId": "c-1", "toolName": "mcpx-hass-mcp__restart_ha", "toolArgs": arguments})
+            self.assertEqual(result["permissionDecision"], "deny", arguments)
+
+    def test_fails_open(self):
+        self.assertIsNone(self.call(self.RESTART))
+        self.snapshot(HOME_ASSISTANT)
+        self.assertIn("allowed a tool call", self.call(self.RESTART, client="")["systemMessage"])
+        self.assertIsNone(self.hook(None, tool=""))
+        self.snapshot(raw="{")
+        self.assertIn("cannot be read", self.call(self.RESTART)["systemMessage"])
 
 
 class PrintedCommandTest(GuardTestCase):
@@ -474,6 +567,14 @@ class CommandTest(GuardTestCase):
         self.host_file.write_text("{")
         self.assertEqual(self.run_main("validate")[0], 1)
 
+    def test_check_reads_a_tool_call(self):
+        self.snapshot(HOME_ASSISTANT)
+        self.assertIn("home-assistant: home-assistant:", self.run_main("check", "--tool", "mcp__x__hass-mcp__restart_ha", "{}")[1])
+        light = json.dumps({"domain": "light", "service": "turn_on"})
+        self.assertEqual(self.run_main("check", "--tool", "mcp__x__hass-mcp__call_service_tool", light), (0, ""))
+        for text in ("[]", "ha core restart"):
+            self.assertEqual(self.run_main("check", "--tool", "mcp__x__hass-mcp__restart_ha", text)[0], 1)
+
     def test_status(self):
         self.assertIn("no ledger", self.run_main("status")[1])
         self.snapshot(CLUSTER, claims=[claim("k3s:dev")], instances=["k3s:dev"])
@@ -607,10 +708,11 @@ class RunGuardScriptTest(GuardTestCase):
         done = subprocess.run(["sh", str(script), "pre-tool"], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.stdout.strip(), "guard ran: pre-tool")
 
-    def test_hooks_json_runs_both_events_for_shell_tools(self):
+    def test_hooks_json_runs_both_events_for_shell_and_mcp_tools(self):
         hooks = json.loads((HOOKS / "hooks.json").read_text())["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionEnd"])
-        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "Bash|PowerShell|Monitor")
+        self.assertEqual([entry["matcher"] for entry in hooks["PreToolUse"]], ["Bash|PowerShell|Monitor", "mcp__.*"])
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"], hooks["PreToolUse"][1]["hooks"])
         self.assertIn("run-guard.sh", json.dumps(hooks))
 
 

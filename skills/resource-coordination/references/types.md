@@ -1,7 +1,7 @@
 # Types
 
 A type says what kind of resource exists, how to name one and which commands
-change it. It is stored for the whole ledger root, outlives the session that
+and MCP tool calls change it. It is stored for the whole ledger root, outlives the session that
 registered it, and is inert: the ledger never runs anything in it.
 
 ## Two kinds of resource
@@ -48,6 +48,7 @@ Then claim `sandbox:demo`, `start` it and run `labctl up demo`; another session'
 | `pool` | The pool that limits how many run at once |
 | `guard` | Patterns of commands that change an instance |
 | `starts` | Patterns of commands that start one |
+| `tools` | [Patterns of MCP tool calls](#tools) that change an instance |
 | `shared` | `true` for one always-on instance that everybody shares. A deny then also asks to warn the other sessions. Default `false` |
 | `listing` | Text telling agents how to see what is running |
 
@@ -130,11 +131,43 @@ which takes its pool place (not checked when the name cannot be read). A `starts
 pattern names every part, or none. Leave
 read-only commands out of both.
 
+## `tools`
+
+A `tools` pattern names an MCP tool, then the arguments that must match. Like a
+`guard` command, a matching call needs an exclusive claim on the key it names.
+
+```json
+{"type": "home-hub", "about": "The home automation hub", "shared": true,
+ "guard": ["hubctl core restart|stop"],
+ "tools": ["hub-mcp__restart",
+           "hub-mcp__call_service domain=core|host service=restart|stop",
+           "hub-mcp__call_service domain=update service=install data.entity_id=all|update.core"]}
+```
+
+- The name matches the whole tool name, or its end after `__` or `-`, because clients put
+  the server's name first: `hub-mcp__restart` is `mcp__hub-mcp__restart` in Claude Code, or
+  `mcp__gateway__hub-mcp__restart` behind a gateway. Keep enough of the name to tell it from
+  other servers' tools.
+- Every `argument=value` must match, in any order; arguments the pattern does not name are
+  ignored. Values are literal words with `a|b` for alternatives, and ignore case. Argument
+  names do not ignore case.
+- Dots reach nested arguments: `data.entity_id`. In a list, or a text with commas, one
+  matching item is enough.
+- `<part>`, `<part=default>` and `prefix-<part>` name the instance as in commands:
+  `box-mcp__stop name=<name>`. When the name is missing or cannot be read, the call needs
+  `type:`.
+- There is no pattern for "any call without this argument".
+
+Versions of this skill from before `tools` skip a type that uses it, with a warning, and
+then guard none of its commands either. Update every session on the host before
+registering one. Types without `tools` are stored exactly as before.
+
 ## Overlap
 
 Two types may not own words that one command could match unless the registrar
 says why they differ; otherwise one resource gets two names. The comparison uses
-the positional words, not flags. `Overlap` shows the existing type in
+the positional words, not flags; for `tools`, the tool's name and the arguments
+both patterns name. `Overlap` shows the existing type in
 `data.type`. Use that type; or, when the two really differ, add the reason:
 
 ```json
@@ -156,7 +189,7 @@ Registering an identical definition succeeds with `changed: false`; with a new
 
 While the type is in use (a claim, a queued request, a barrier or a recorded
 instance has one of its keys), `parts` and `pool` cannot change and the type
-cannot be removed. `guard` and `starts` can always change: that is the way out of
+cannot be removed. `guard`, `starts` and `tools` can always change: that is the way out of
 a bad pattern.
 
 ## Remove or merge

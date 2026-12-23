@@ -94,7 +94,7 @@ reaches people, such as a household network or remote users.
 
 ## The guard
 
-The guard hook checks shell commands against the registered types. A deny names
+The guard hook checks shell commands and MCP tool calls against the registered types. A deny names
 the requests to make and the current holders: follow them, or wait. Never get
 around it with a script, an alias or another shell.
 

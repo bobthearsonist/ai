@@ -6,9 +6,10 @@ claims do not expire.
 
 ## What it checks
 
-It checks shell tools only (`Bash`, `PowerShell`, `Monitor`): not file edits or
-MCP tools. It matches the command against the `guard` and `starts` patterns of
-the [registered types](types.md). Each key the command names needs your exclusive
+It checks shell tools (`Bash`, `PowerShell`, `Monitor`) and MCP tools, not file
+edits. It matches a command against the `guard` and `starts` patterns of the
+[registered types](types.md), and an MCP call's name and arguments against their
+[`tools`](types.md#tools) patterns. Each key the command or call names needs your exclusive
 claim, `held` or `attention` and not suspended by a frozen barrier. A shared
 claim is not enough. A `starts` command also needs the instance recorded with
 `start`, under a `held` claim.
@@ -31,8 +32,8 @@ A deny names:
 
 Make those requests, or wait. Never get the same effect another way.
 
-When the words are wrong for the command (it only reads, or it acts on something
-else), change `guard` or `starts` with that `register` call and a `reason`. Any
+When the words are wrong for the call (it only reads, or it acts on something
+else), change `guard`, `starts` or `tools` with that `register` call and a `reason`. Any
 session may, even while the type is in use.
 
 ## How a command is read
@@ -80,13 +81,16 @@ Copilot CLI. The guard reads both Claude Code and Copilot payloads.
 | Command | Does |
 |---|---|
 | `guard.py check [--tool PowerShell] [--cwd D] "<command>"` | Prints the types, keys and patterns a command matches. Use it to test a registration |
+| `guard.py check --tool <full MCP tool name> '<arguments as JSON>'` | The same for an MCP call; `'{}'` when it takes no arguments |
 | `guard.py validate` | Checks the host file and the stored definitions |
 | `guard.py status` | Prints sessions, claims, instances and types, without writing |
 | `guard.py report [--since H]` | Summarises the log, including shadow-mode agreement |
 
 Decisions are logged as JSON lines to the host file's `log` path (default
 `~/.local/state/resource-coordination/guard.log`), readable by the owner only,
-with credentials and long tokens redacted.
+with credentials and long tokens redacted. For an MCP call the log holds the tool's
+name and the patterns it matched, never its arguments: they can be form values or
+messages.
 
 ## Shadow mode
 
@@ -102,7 +106,8 @@ disagreement, then turn shadow off and remove the other hook in one change.
 ## Limits
 
 A change gets past the guard when it is made inside a script, through an alias, by
-an ID no pattern names, from a client whose hooks it does not see, or by handing the
+an ID no pattern names, through an MCP argument no pattern names (a device or area
+instead of an entity), from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
 `find -exec`, `wsl`, a less common wrapper (`doas`, `ionice`), or text
 piped into a shell. It misreads an `ssh` call whose options are in a variable
