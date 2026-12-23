@@ -96,8 +96,10 @@ class RemoteTests(unittest.TestCase):
 
     def carried(self, text, powershell=False):
         carriers = {"ssh": True}
+        def read(words, body, shell, depth):
+            return ledger_shell.carried_commands(list(words), body, shell, carriers, depth)
         return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"}, carriers)
-                for target, inner in self.SSH._carried(command, carriers, 1)]
+                for target, inner in self.SSH._carried(command, read, 1)]
 
     def remote(self, text, powershell=False):
         return [" ".join([host, inner.program, *inner.args]) for host, inner in self.carried(text, powershell)]

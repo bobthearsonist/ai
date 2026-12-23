@@ -91,7 +91,8 @@ its text part `aliases`: the name that keys use, then the others.
 {"name": "host", "aliases": {"files": ["files.example", "192.0.2.10"]}}
 ```
 
-`server:192.0.2.10` is then the same key as `server:files`, in claims and in commands.
+`server:192.0.2.10` is then the same key as `server:files`, in claims and in commands. Write
+the plain names, not the `%2F` form that keys use.
 
 ## Patterns
 
@@ -126,7 +127,9 @@ pattern's words in order.
   run through `python`, `node` or a shell. A pattern cannot start with the
   interpreter, or with a wrapper such as `sudo`, `bash` or `cd`.
 - A pattern sees only the words of this machine's command. For one that runs on another
-  machine or in a container, use [`via`](#via).
+  machine or in a container, use [`via`](#via). A `guard` pattern such as `ssh <host> reboot`
+  misses quoted commands and options, and reads `me@box` as another name than `box`: move it
+  to `via`.
 
 The name cannot be read when the command spells it with `$`, a wildcard or a
 substitution, uses `-a` or `--all`, takes it from `xargs`, or the pattern has no
@@ -149,7 +152,8 @@ carries. The guard knows no such command by itself: `ssh`, `kubectl exec`, `dock
 ```json
 {"type": "server", "about": "Servers, by host name",
  "parts": [{"name": "host", "aliases": {"files": ["192.0.2.10"]}}, {"name": "area"}],
- "via": [{"command": "ssh <host> -i|-l|-o|-p <_>", "shell": true,
+ "via": [{"command": "ssh <host> -B|-b|-c|-D|-E|-e|-F|-I|-i|-J|-L|-l|-m|-O|-o|-P|-p|-Q|-R|-S|-W|-w <_>",
+          "shell": true,
           "after": ["://", "@"], "before": [":", "/"],
           "guard": ["docker restart|stop <_>", "reboot"]}]}
 ```
@@ -197,8 +201,8 @@ A `tools` pattern names an MCP tool, then the arguments that must match. Like a
 - The name matches the whole tool name, or its end after `__` or `-`, because clients put
   the server's name first: `hub-mcp__restart` is `mcp__hub-mcp__restart` in Claude Code, or
   `mcp__gateway__hub-mcp__restart` behind a gateway. A pattern with a server's name also matches
-  after one `_`, as in `mcp__plugin_home_hub-mcp__restart` from a plugin. Keep enough of the name to tell it from
-  other servers' tools.
+  after one `_`, as in `mcp__plugin_home_hub-mcp__restart` from a plugin. Keep enough of the
+  name to tell it from other servers' tools.
 - Every `argument=value` must match, in any order; arguments the pattern does not name are
   ignored. Values are literal words with `a|b` for alternatives, and ignore case. Argument
   names do not ignore case.
@@ -214,9 +218,13 @@ A `tools` pattern names an MCP tool, then the arguments that must match. Like a
 ## Fields that older versions refuse
 
 Versions of this skill from before `tools`, `via` and `aliases` skip a type that uses one of
-them, with a warning. They then guard none of its commands and refuse claims on it. Update
-every session on the host before registering one. Types without these fields are stored
-exactly as before.
+them, with a warning. They then guard none of its commands and refuse claims on it. They also
+let a session register a plain type over it without being asked for a generation, and two
+sessions can then hold one resource. **Update every session and client on the host before
+registering a type with these fields.** Types without them are stored exactly as before.
+
+This version refuses to replace a definition that it cannot read unless the request gives
+`expectedGeneration` and a `reason`.
 
 ## Overlap
 
@@ -261,8 +269,9 @@ they end, they can claim `mq:orders` beside your `broker:orders`.
 part kinds, the old name becomes an alias: its keys resolve to the new type, its
 notes move there, and older aliases follow. `dropped` in the result lists the old
 type's patterns that the new one does not have: add them to it, or nothing guards
-those commands. `unregister` on an alias removes the
-alias.
+those commands. The merge is refused while the old type's parts have `aliases` that the new
+one lacks, because one instance would get two keys: add them to the new type first.
+`unregister` on an alias removes the alias.
 
 ## `listing` and `report`
 

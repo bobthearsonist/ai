@@ -163,23 +163,50 @@ class TypeTests(harness.Case):
                   "via": [{"command": "ssh <host>", "shell": True, "guard": ["labctl stop <_>"]}]}
         generation = self.register(first, server)["type"]["generation"]
         held = first.call("claim", resources=[key("server:10.0.0.2")])["claimId"]
+        first.call("note", key="server:10.0.0.2", text="before the alias")
         named = {**server, "parts": [{"name": "host", "aliases": {"nas": ["10.0.0.2"]}}]}
         change = dict(definition=named, expectedGeneration=generation, reason="one server, two names")
         first.refused("register", "Conflict", **change)
         first.call("release", claimIds=[held])
         first.call("register", **change)
+        notes = second.call("note", key="server:nas", text="after it")
+        self.assertEqual(("server:nas", ["before the alias", "after it"]), (notes["key"], [n["text"] for n in notes["notes"]]))
         first.call("claim", resources=[key("server:10.0.0.2")])
         second.refused("claim", "Conflict", resources=[key("server:nas")])
         self.assertFalse(self.guard(first, "ssh nas 'labctl stop one'"))
         self.denied(second, "ssh 10.0.0.2 'labctl stop one'", "server:nas")
 
+    def test_the_order_of_aliases_can_change_while_a_type_is_in_use(self):
+        session = self.host.client("a")
+        def box(*names):
+            return {"type": "box", "about": "boxes", "parts": [{"name": "host", "aliases": {"nas": list(names)}}]}
+        generation = self.register(session, box("a", "b"))["type"]["generation"]
+        session.call("claim", resources=[key("box:a")])
+        change = dict(expectedGeneration=generation, reason="tidier")
+        session.refused("register", "Conflict", definition=box("a"), **change)
+        self.assertTrue(session.call("register", definition=box("b", "a"), **change)["changed"])
+
+    def test_a_merge_never_splits_one_instance_into_two_keys(self):
+        session = self.host.client("a")
+        self.register(session, {"type": "box", "about": "boxes", "parts": [{"name": "host", "aliases": {"nas": ["10.1"]}}]})
+        server = {"type": "server", "about": "servers", "parts": [{"name": "host", "aliases": {"files": ["nas"]}}]}
+        generation = self.register(session, server)["type"]["generation"]
+        merge = dict(type="box", into="server", reason="the same machines")
+        self.assertIn("'10.1'", session.refused("unregister", "Conflict", **merge)["message"])
+        self.register(session, {**server, "parts": [{"name": "host", "aliases": {"files": ["nas", "10.1"]}}]},
+                      expectedGeneration=generation, reason="aliases of box")
+        session.call("unregister", **merge)
+        session.call("claim", resources=[key("box:10.1")])
+        self.host.client("b").refused("claim", "Conflict", resources=[key("box:nas")])
+
     def test_merging_names_the_words_the_target_lacks(self):
         session = self.host.client("a")
         self.register(session, BROKER)
         self.register(session, {"type": "queue", "about": "queue servers", "guard": ["qadmin purge <name>"],
-                                "tools": ["queue-mcp__purge name=<name>"]})
+                                "tools": ["queue-mcp__purge name=<name>"],
+                                "via": [{"command": "ssh <name>", "guard": ["qadmin drop"]}]})
         merged = session.call("unregister", type="queue", into="broker", reason="the same servers")
-        self.assertEqual(["qadmin purge <name>", "queue-mcp__purge name=<name>"], merged["dropped"])
+        self.assertEqual(["qadmin purge <name>", "queue-mcp__purge name=<name>", "ssh <name>: qadmin drop"], merged["dropped"])
 
 
 class QueueTests(harness.Case):

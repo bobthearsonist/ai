@@ -1037,6 +1037,28 @@ class TypeTests(LedgerCase):
         agent.call("unregister", type="tool", reason="broken")
         self.assertEqual(agent.call("inspect")["warnings"], [])
 
+    def test_a_definition_this_version_cannot_read_is_replaced_only_on_purpose(self):
+        agent = self.agent("a")
+        generation = agent.register(definition("server"))["type"]["generation"]
+        with agent.ledger.txn("test", agent.sid) as state:
+            state["types"]["server"]["definition"]["later"] = True
+        error = self.fails("Registered", agent.register, definition("server"))
+        self.assertIn(f"expectedGeneration {generation} and a reason", str(error))
+        self.fails("Invalid", agent.register, definition("server"), expectedGeneration=generation)
+        changed = agent.register(definition("server"), expectedGeneration=generation, reason="agreed")
+        self.assertEqual(changed["type"]["generation"], generation + 1)
+
+    def test_a_recent_stop_is_remembered_under_the_key_an_alias_gives(self):
+        agent = self.agent("a")
+        generation = agent.register(definition("box", pool="local-stack"))["type"]["generation"]
+        held = agent.claim("box:old")["claimId"]
+        agent.start("box:old")
+        agent.call("stopped", instance="box:old")
+        agent.call("release", claimIds=[held])
+        agent.register(definition("box", pool="local-stack", parts=[{"name": "name", "aliases": {"new": ["old"]}}]),
+                       expectedGeneration=generation, reason="two names")
+        self.assertEqual(agent.report("box:old", kind="box")["unmanaged"], [])
+
     def test_replacing_a_bad_definition_keeps_the_shape_of_keys_in_use(self):
         agent = self.agent("a")
         agent.claim("broker:h/q")

@@ -742,6 +742,33 @@ class RunGuardScriptTest(GuardTestCase):
                                   env={**os.environ, "PATH": ":".join(path)})
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "guard ran: pre-tool"), done.stderr)
 
+    @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
+    def test_the_current_folder_is_never_searched(self):
+        for folder, body in (("shims", f'exec "{sys.executable}" "$@"'), ("here", f'echo used > "{self.tmp}/here-used"')):
+            path = self.tmp / folder / "python3"
+            path.parent.mkdir()
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        for name in ("uname", "mkdir"):
+            (self.tmp / "shims" / name).symlink_to(shutil.which(name))
+        done = subprocess.run([shutil.which("sh"), self.layout("flat/run-guard.sh", "flat/guard.py").as_posix(), "pre-tool"],
+                              capture_output=True, text=True, timeout=60, cwd=self.tmp / "here",
+                              env={**os.environ, "PATH": str(self.tmp / "shims")})
+        self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
+        self.assertFalse((self.tmp / "here-used").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "only macOS has the stand-in for python3")
+    def test_apples_stand_in_is_not_run_without_the_command_line_tools(self):
+        tools = self.tmp / "shims"
+        tools.mkdir()
+        for name, body in (("python3", f'exec "{sys.executable}" "$@"'), ("xcode-select", "exit 2")):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
+        done = subprocess.run(["/bin/sh", self.layout("flat/run-guard.sh", "flat/guard.py").as_posix(), "pre-tool"],
+                              capture_output=True, text=True, timeout=60, env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"})
+        self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
+        self.assertEqual((self.tmp / "cache/python").read_text().split()[0], "any")
+
     @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs file permissions")
     def test_an_unreadable_guard_never_blocks(self):
         script = self.layout("flat/run-guard.sh", "flat/guard.py")

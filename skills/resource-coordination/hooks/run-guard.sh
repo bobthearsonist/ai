@@ -27,7 +27,9 @@ while [ -n "$rest" ]; do
   case "$folder" in ''|*/shims|*/shims/) ;; *) direct=$direct${direct:+:}$folder ;; esac
 done
 locate() { # direct|any, name
-  if [ "$1" = direct ]; then (PATH=$direct; command -v "$2"); else command -v "$2"; fi
+  if [ "$1" = direct ]; then # an empty PATH would search the current folder
+    [ -n "$direct" ] && (PATH=$direct; command -v "$2")
+  else command -v "$2"; fi
 }
 # Probing starts an interpreter, so the choice is remembered, with the path it led to. A different
 # PATH can lead to another interpreter, which is probed again. Only the known words are accepted back
@@ -45,6 +47,10 @@ for where in direct any; do
       case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) continue ;; esac
     fi
     python=$(locate "$where" "$name") || continue
+    # Without the Command Line Tools, Apple's python3 only opens a dialog that offers to install them.
+    if [ "$python" = /usr/bin/python3 ] && command -v xcode-select >/dev/null 2>&1; then
+      xcode-select -p >/dev/null 2>&1 || continue
+    fi
     if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
       mkdir -p "$cache" 2>/dev/null && printf '%s\n' "$where $name $python" 2>/dev/null > "$cache/python"
       exec "$python" "$guard" "$@"

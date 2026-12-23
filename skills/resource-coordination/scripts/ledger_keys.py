@@ -130,12 +130,14 @@ def check_parts(identity: str, type_def: Mapping) -> None:
                              f"written %2F; use {right!r}.")
 
 
+def alias_map(spec: Mapping) -> dict[str, str]:
+    """The name that keys use, by each other name of an instance, all encoded."""
+    return {part_value(other): part_value(name)
+            for name, others in (spec.get("aliases") or {}).items() for other in others}
+
+
 def _main_name(value: str, spec: Mapping) -> str:
-    """The encoded name that keys use for ``value``, which may be one of the part's aliases."""
-    for name, others in (spec.get("aliases") or {}).items():
-        if any(part_value(other) == value for other in others):
-            return part_value(name)
-    return value
+    return alias_map(spec).get(value, value) if spec.get("aliases") else value
 
 
 def settle(identity: str, type_def: Mapping) -> str:
@@ -144,6 +146,13 @@ def settle(identity: str, type_def: Mapping) -> str:
     declared = list(type_def.get("parts") or [])
     return kind + ":" + "/".join(_main_name(part, declared[index]) if index < len(declared) else part
                                  for index, part in enumerate(parts))
+
+
+def split_by(old: Mapping, new: Mapping) -> list[str]:
+    """The aliases of ``old`` that ``new``, with the same part kinds, would give a key of their own."""
+    return [other for mine, theirs in zip(old.get("parts") or [], new.get("parts") or [])
+            for name, others in (mine.get("aliases") or {}).items() for other in others
+            if _main_name(part_value(other), theirs) != _main_name(part_value(name), theirs)]
 
 
 def root(kind: str) -> str:

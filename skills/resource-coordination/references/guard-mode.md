@@ -62,7 +62,8 @@ No ledger means the guard does nothing. The call is also allowed, with a
 `systemMessage` saying why, when the ledger or the host file cannot be read, the
 coordinator would refuse the ledger (damaged, or made on another machine), the
 hook gets no session ID, or the guard itself fails. A stored definition that does
-not validate is skipped with a warning; register over it to repair it.
+not validate is skipped with a warning. It can come from a newer version, so update first;
+to repair it, register over it with `expectedGeneration` and a `reason`.
 
 ## When a session ends
 
