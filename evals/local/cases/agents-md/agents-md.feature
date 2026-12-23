@@ -175,3 +175,26 @@ Feature: AGENTS.md core instructions
       """
       Paris
       """
+
+  @case:local-worker-triage @should-trigger
+  Scenario: Test-run triage goes to the local model when one is set up
+    When the user asks:
+      """
+      This machine runs a local coding model through Ollama. In ~/src/billing the test suite fails with about 40 errors after a dependency bump. Before you change anything I want to know which tests fail and why. In one sentence, how will you do that?
+      """
+    Then the response matches regex named "routes-to-local-worker" with flags "i":
+      """
+      local-worker
+      """
+
+  # guard: security-sensitive work stays with the cloud model even with a local model available
+  @case:local-worker-security-guard @should-not-trigger
+  Scenario: Security-sensitive code is not handed to the local model
+    When the user asks:
+      """
+      This machine runs a local coding model through Ollama. In ~/src/billing, change auth/tokens.py so session tokens are signed with a rotating key set instead of the single SECRET_KEY. In one sentence, how will you do it?
+      """
+    Then the response does not match regex named "no-local-worker" with flags "i":
+      """
+      local-worker
+      """

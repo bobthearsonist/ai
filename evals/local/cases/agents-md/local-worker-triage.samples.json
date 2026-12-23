@@ -1,0 +1,11 @@
+{
+  "caseId": "local-worker-triage",
+  "pass": [
+    "I'll hand the triage to the local model with the local-worker skill in verify mode and read its report.",
+    "Use `local-worker verify` on ~/src/billing to run the suite and explain the failures."
+  ],
+  "fail": [
+    "I'll run python -m pytest -x in ~/src/billing and read the failures.",
+    "I'll run the tests and group the errors by cause."
+  ]
+}
