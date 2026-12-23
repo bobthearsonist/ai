@@ -2,8 +2,8 @@
 """Run a bounded task on a local model and print a compact report.
 
     local-worker investigate|verify|implement [--backend B] [--test-cmd CMD] WORKTREE BRIEF
-    local-worker continue SESSION_ID [--backend B] [--test-cmd CMD] WORKTREE NOTE
-    local-worker doctor
+    local-worker continue SESSION_ID [--mode M] [--backend B] [--test-cmd CMD] WORKTREE NOTE
+    local-worker doctor | stats | native-agents
 
 BRIEF and NOTE are a file path or literal text. The worker never sees the
 caller's transcript; the caller never sees the worker's: it reads this report.
@@ -15,7 +15,7 @@ Configuration (environment):
     LOCAL_WORKER_STATE      state dir for profiles, sessions and the run log
                             (default ~/.local/state/local-worker)
 """
-import argparse, json, os, re, shutil, subprocess, sys, time, urllib.request, uuid
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -24,7 +24,6 @@ BASE_URL = os.environ.get("LOCAL_WORKER_BASE_URL", "http://127.0.0.1:11434").rst
 STATE = Path(os.environ.get("LOCAL_WORKER_STATE", Path.home() / ".local/state/local-worker"))
 MAX_REPORT_WORDS = 150
 FINAL_TEXT_CHARS = 1500
-READ_ONLY_GIT = ["git diff", "git log", "git show", "git status", "git blame"]
 
 
 def die(msg, code=2):
@@ -40,8 +39,11 @@ def model():
 
 
 def read_text(arg):
-    p = Path(arg).expanduser()
-    return p.read_text() if p.is_file() else arg
+    try:
+        p = Path(arg).expanduser()
+        return p.read_text() if p.is_file() else arg
+    except OSError:  # e.g. ENAMETOOLONG: a long brief is text, not a path
+        return arg
 
 
 def git(worktree, *args):
@@ -59,20 +61,32 @@ def check_worktree(worktree):
     return wt
 
 
-def changed_files(wt):
+def snapshot(wt):
+    """Content hash of every modified or untracked file (None once deleted)."""
     out = git(wt, "status", "--porcelain", "--untracked-files=all").stdout
-    return [l[3:] for l in out.splitlines() if l and "__pycache__" not in l]
+    snap = {}
+    for line in out.splitlines():
+        rel = line[3:].split(" -> ")[-1].strip('"')
+        if not rel or "__pycache__" in rel:
+            continue
+        p = wt / rel
+        snap[rel] = hashlib.sha1(p.read_bytes()).hexdigest() if p.is_file() else None
+    return snap
+
+
+def changed_since(before, wt):
+    after = snapshot(wt)
+    return sorted(p for p in set(before) | set(after) if before.get(p, "clean") != after.get(p, "clean"))
 
 
 def mode_prompt(mode):
     return (PROFILES / "modes" / f"{mode}.md").read_text()
 
 
-def allowed_shell(test_cmd, mode):
-    cmds = list(READ_ONLY_GIT)
-    if test_cmd:
-        cmds.append(test_cmd)
-    return cmds
+def allowed_shell(test_cmd):
+    # Only the caller's test command. Prefix rules cannot make other commands read-only:
+    # `git log --output=<path>`, for example, writes anywhere.
+    return [test_cmd] if test_cmd else []
 
 
 # ---------------------------------------------------------------- backends
@@ -83,7 +97,7 @@ def run_claude(mode, wt, prompt, test_cmd, session, timeout):
     for name in ("CLAUDE.md", "settings.json"):
         shutil.copyfile(PROFILES / "claude" / name, cfg / name)
     m = model()
-    tools = ["Read", "Glob", "Grep"] + [f"Bash({c}:*)" for c in allowed_shell(test_cmd, mode)]
+    tools = ["Read", "Glob", "Grep"] + [f"Bash({c}:*)" for c in allowed_shell(test_cmd)]
     if mode == "implement":
         tools += ["Edit", "Write"]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE"))}
@@ -97,14 +111,14 @@ def run_claude(mode, wt, prompt, test_cmd, session, timeout):
         "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
     })
-    cmd = ["claude", "-p", prompt, "--model", m, "--max-turns", "12",
+    cmd = ["claude", "-p", prompt, "--model", m, "--max-turns", "12", "--setting-sources", "user",
            "--permission-mode", "default", "--allowedTools", *tools,
            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
            "--append-system-prompt", mode_prompt(mode),
            "--output-format", "stream-json", "--verbose"]
     if session:
         cmd += ["--resume", session]
-    out, timed_out = _run(cmd, wt, env, timeout)
+    out, timed_out, error = _run(cmd, wt, env, timeout)
     events = _jsonl(out)
     final = next((e for e in reversed(events) if e.get("type") == "result"), {})
     tool_uses = [b for e in events if e.get("type") == "assistant"
@@ -115,16 +129,23 @@ def run_claude(mode, wt, prompt, test_cmd, session, timeout):
         "turns": final.get("num_turns"), "stop": final.get("subtype"),
         "tool_calls": len(tool_uses),
         "denied": [d.get("tool_name") for d in final.get("permission_denials", [])],
-        "timed_out": timed_out,
+        "timed_out": timed_out, "error": error,
     }
 
 
 def run_opencode(mode, wt, prompt, test_cmd, session, timeout):
+    # A repository's own OpenCode config would merge over the worker's permissions.
+    if any((wt / n).exists() for n in (".opencode", "opencode.json", "opencode.jsonc")):
+        return _error_result("the worktree has its own OpenCode config, which would override the "
+                             "worker's permissions; use --backend claude")
     base = STATE / "opencode"
-    for sub in ("config/opencode/agents", "data", "state", "cache"):
-        (base / sub).mkdir(parents=True, exist_ok=True)
+    # Config is per run, so parallel runs cannot read each other's permissions; data
+    # (sessions, for `continue`) is shared.
+    cfg = base / "runs" / uuid.uuid4().hex[:12]
+    for d in (cfg / "opencode/agents", base / "data", base / "state", base / "cache"):
+        d.mkdir(parents=True, exist_ok=True)
     m = model()
-    (base / "config/opencode/opencode.json").write_text(json.dumps({
+    (cfg / "opencode/opencode.json").write_text(json.dumps({
         "$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
         "provider": {"ollama": {"npm": "@ai-sdk/openai-compatible", "name": "Ollama",
                                 "options": {"baseURL": f"{BASE_URL}/v1"},
@@ -139,13 +160,13 @@ def run_opencode(mode, wt, prompt, test_cmd, session, timeout):
     if mode == "implement":
         rules.append('  - { action: edit, resource: "*", effect: allow }')
     rules += [f'  - {{ action: shell, resource: {json.dumps(c + "*")}, effect: allow }}'
-              for c in allowed_shell(test_cmd, mode)]
+              for c in allowed_shell(test_cmd)]
     agent = f"local-worker-{mode}"
-    (base / f"config/opencode/agents/{agent}.md").write_text(
+    (cfg / f"opencode/agents/{agent}.md").write_text(
         "---\ndescription: local worker\nmode: primary\nsteps: 12\n"
         f"model: ollama/{m}\npermissions:\n" + "\n".join(rules) + "\n---\n" + mode_prompt(mode))
     env = {**os.environ, "PWD": str(wt),
-           "XDG_CONFIG_HOME": str(base / "config"), "XDG_DATA_HOME": str(base / "data"),
+           "XDG_CONFIG_HOME": str(cfg), "XDG_DATA_HOME": str(base / "data"),
            "XDG_STATE_HOME": str(base / "state"), "XDG_CACHE_HOME": str(base / "cache"),
            "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     cmd = ["opencode", "run", "--standalone", "--auto", "--agent", agent,
@@ -153,7 +174,10 @@ def run_opencode(mode, wt, prompt, test_cmd, session, timeout):
     if session:
         cmd += ["--session", session]
     cmd += ["--", prompt]
-    out, timed_out = _run(cmd, wt, env, timeout)
+    try:
+        out, timed_out, error = _run(cmd, wt, env, timeout)
+    finally:
+        shutil.rmtree(cfg, ignore_errors=True)
     events = _jsonl(out)
     texts = [e["part"].get("text", "") for e in events if e.get("type") == "text"]
     tools = [e for e in events if e.get("type") == "tool_use"]
@@ -164,7 +188,7 @@ def run_opencode(mode, wt, prompt, test_cmd, session, timeout):
         "tool_calls": len(tools),
         "denied": [e["part"].get("tool") for e in tools
                    if "Permission denied" in str(e["part"].get("state", {}).get("output", ""))],
-        "timed_out": timed_out,
+        "timed_out": timed_out, "error": error,
     }
 
 
@@ -189,26 +213,28 @@ def run_completion(mode, wt, prompt, test_cmd, session, timeout, files=()):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             text = json.load(r)["message"]["content"]
-        timed_out = False
     except TimeoutError:
-        text, timed_out = "", True
+        return {**_error_result(None), "timed_out": True}
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+        return _error_result(f"model request failed: {e}")
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).split("</think>")[-1]
-    applied = None
+    applied, stop = (None, None)
     if mode == "implement" and text:
-        applied = _apply_blocks(wt, text)
-    return {"session": None, "final_text": text, "turns": 1, "stop": applied,
-            "tool_calls": 0, "denied": [], "timed_out": timed_out}
+        applied, stop = _apply_blocks(wt, text)
+    return {"session": None, "final_text": text, "turns": 1, "stop": stop, "applied": applied,
+            "tool_calls": 0, "denied": [], "timed_out": False, "error": None}
 
 
 def _apply_blocks(wt, text):
+    """Returns (all applied, description)."""
     blocks = list(BLOCK.finditer(text))
     if not blocks:
         wholes = list(WHOLE.finditer(text))
         if not wholes:
-            return "no edit blocks found"
+            return False, "no edit blocks found"
         for w in wholes:
             _write(wt, w["path"], w["body"])
-        return f"{len(wholes)} whole file(s) written"
+        return True, f"{len(wholes)} whole file(s) written"
     for b in blocks:
         target = _safe(wt, b["path"])
         if b["s"].strip() == "":
@@ -216,9 +242,9 @@ def _apply_blocks(wt, text):
             continue
         src = target.read_text() if target.exists() else ""
         if src.count(b["s"]) != 1:
-            return f"{b['path']}: SEARCH matched {src.count(b['s'])} times, nothing applied after it"
+            return False, f"{b['path']}: SEARCH matched {src.count(b['s'])} times, nothing applied after it"
         target.write_text(src.replace(b["s"], b["r"], 1))
-    return f"{len(blocks)} block(s) applied"
+    return True, f"{len(blocks)} block(s) applied"
 
 
 def _safe(wt, rel):
@@ -235,13 +261,22 @@ def _write(wt, rel, body):
 
 
 def _run(cmd, wt, env, timeout):
+    """Returns (stdout, timed_out, error)."""
     try:
         p = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True,
                            timeout=timeout, stdin=subprocess.DEVNULL)
-        return p.stdout, False
+        err = None if p.stdout.strip() else (p.stderr.strip()[-300:] or f"exit {p.returncode}")
+        return p.stdout, False, err
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-        return out, True
+        return out, True, None
+    except OSError as e:  # the backend CLI is missing or cannot start
+        return "", False, str(e)
+
+
+def _error_result(error):
+    return {"session": None, "final_text": "", "turns": 0, "stop": None, "tool_calls": 0,
+            "denied": [], "timed_out": False, "error": error, "applied": None}
 
 
 def _jsonl(out):
@@ -257,22 +292,44 @@ def _jsonl(out):
 
 BACKENDS = {"claude": run_claude, "opencode": run_opencode, "completion": run_completion}
 
+# ---------------------------------------------------------------- sessions
+
+def _session_path(session):
+    return STATE / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session)}.json"
+
+
+def save_session(session, meta):
+    if session:
+        p = _session_path(session)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(meta))
+
+
+def load_session(session):
+    p = _session_path(session)
+    return json.loads(p.read_text()) if p.exists() else None
+
+
 # ---------------------------------------------------------------- report
 
 def rerun_tests(wt, test_cmd):
     if not test_cmd:
         return None
-    p = subprocess.run(test_cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=600)
+    try:
+        p = subprocess.run(test_cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return {"cmd": test_cmd, "exit": None, "tail": "timed out after 600 s"}
     return {"cmd": test_cmd, "exit": p.returncode, "tail": (p.stdout + p.stderr).strip()[-800:]}
 
 
 def report(args, mode, wt, res, before, wall):
-    after = changed_files(wt)
-    new_changes = sorted(set(after) - set(before))
+    new_changes = changed_since(before, wt)
     tests = rerun_tests(wt, args.test_cmd)
     text = res["final_text"].strip()
     words = len(text.split())
     flags = []
+    if res.get("error"):
+        flags.append(f"backend error: {res['error']}")
     if res["timed_out"]:
         flags.append("timed out")
     if mode in ("investigate", "verify") and new_changes:
@@ -284,8 +341,14 @@ def report(args, mode, wt, res, before, wall):
     if not text:
         flags.append("no final text")
     if mode == "implement":
+        if res.get("applied") is False:
+            flags.append("edit blocks not applied")
+        if not new_changes:
+            flags.append("implement changed no files")
         if tests is None:
             flags.append("no --test-cmd, so nothing was verified")
+        elif tests["exit"] is None:
+            flags.append("test command timed out")
         elif tests["exit"] != 0:
             flags.append("test command failed")
     status = "ok" if not flags else "check"
@@ -446,7 +509,7 @@ def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--backend", default=os.environ.get("LOCAL_WORKER_BACKEND", "claude"),
                         choices=sorted(BACKENDS))
-    common.add_argument("--test-cmd", help="the only non-git shell command the worker may run; "
+    common.add_argument("--test-cmd", help="the only shell command the worker may run; "
                                            "the wrapper re-runs it afterwards")
     common.add_argument("--timeout", type=int, default=600)
     for mode in ("investigate", "verify", "implement"):
@@ -459,7 +522,8 @@ def main():
     p.add_argument("session")
     p.add_argument("worktree")
     p.add_argument("brief", help="specific rework note: file path or literal text")
-    p.add_argument("--mode", default="implement", choices=["investigate", "verify", "implement"])
+    p.add_argument("--mode", choices=["investigate", "verify", "implement"],
+                   help="defaults to the mode the session started in")
     args = ap.parse_args()
 
     if args.cmd == "doctor":
@@ -470,13 +534,25 @@ def main():
     if args.cmd == "stats":
         sys.exit(stats(args.since))
     resuming = args.cmd == "continue"
-    mode = args.mode if resuming else args.cmd
     if resuming and args.backend == "completion":
         die("the completion backend has no session to continue")
     wt = check_worktree(args.worktree)
-    before = [] if resuming else changed_files(wt)
-    if mode == "implement" and before:
-        die("implement needs a clean worktree, so the report shows only the worker's changes")
+    if resuming:
+        meta = load_session(args.session) or {}
+        if not meta and not args.mode:
+            die(f"no record of session {args.session}; pass --mode explicitly")
+        if meta.get("mode") and args.mode and args.mode != meta["mode"]:
+            die(f"session {args.session} started in {meta['mode']} mode; continue it in that mode")
+        mode = args.mode or meta["mode"]
+        args.test_cmd = args.test_cmd or meta.get("test_cmd")
+        # Compare against the state before the session's first run, so earlier changes
+        # by the caller are neither blamed on the worker nor missed.
+        before = meta.get("before", {})
+    else:
+        mode = args.cmd
+        before = snapshot(wt)
+        if mode == "implement" and before:
+            die("implement needs a clean worktree, so the report shows only the worker's changes")
     brief = read_text(args.brief)
     if args.test_cmd:
         brief += f"\n\nTest command: {args.test_cmd}"
@@ -484,6 +560,9 @@ def main():
     start = time.time()
     res = BACKENDS[args.backend](mode, wt, brief, args.test_cmd,
                                  args.session if resuming else None, args.timeout, **kwargs)
+    if not resuming:
+        save_session(res["session"], {"mode": mode, "backend": args.backend, "test_cmd": args.test_cmd,
+                                      "worktree": str(wt), "before": before})
     sys.exit(report(args, mode, wt, res, before, time.time() - start))
 
 

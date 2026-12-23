@@ -39,7 +39,8 @@ load into the worker.
 | `opencode` | headless `opencode run --standalone --auto` | the profile turns off Code Mode (denies `execute`), lists permissions deny-all first because the last matching rule wins, caps steps at 12, and sets `PWD` to the worktree |
 | `completion` | one tool-free `/api/chat` call with the given `--file`s | applies SEARCH/REPLACE or whole-file output; cannot run tests itself; use when tool calling misbehaves |
 
-`investigate` and `verify` allow reading, searching, read-only git and the `--test-cmd`.
+`investigate` and `verify` allow reading, searching and the `--test-cmd`; no other shell command,
+because prefix rules cannot keep commands such as `git log --output=<path>` read-only.
 `implement` also allows editing. The wrapper re-runs `--test-cmd` itself after every run
 and logs each run to `LOCAL_WORKER_STATE/runs.jsonl`.
 
