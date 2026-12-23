@@ -77,6 +77,8 @@ class Pattern:
             raise DefinitionError(f"{source!r}: a pattern starts with one literal program name")
         if ledger_shell.INTERPRETER.fullmatch(self.program) and ledger_shell.SCRIPT.fullmatch(words[1]):
             raise DefinitionError(f"{source!r}: start with the script, as {words[1]!r}; its interpreter is looked through")
+        if self.program == "ssh":
+            self._check_remote(words)
         index = 1
         while index < len(words):
             slot = self._slot(words[index], parts)
@@ -99,6 +101,20 @@ class Pattern:
         gap = [part for part in ordered[:len(named)] if part not in named]
         if gap:
             raise DefinitionError(f"{source!r}: names a later part without <{gap[0]}>")
+
+    @staticmethod
+    def _check_remote(words: list[str]) -> None:
+        """Refuse words the reader leaves out of an ssh call, because they would never match."""
+        source = " ".join(words)
+        if any(word.startswith("-") for word in words[1:3]):
+            raise DefinitionError(f"{source!r}: ssh's own options are left out; write `ssh <host> <command>`")
+        if "@" in words[1] or "://" in words[1]:
+            raise DefinitionError(f"{source!r}: write the host alone, without a user name, `ssh://` or a port")
+        for name in words[2].split("|") if len(words) > 2 and "<" not in words[2] else ():
+            if name.casefold() in TRANSPARENT:
+                raise DefinitionError(f"{source!r}: {name!r} runs another command; write that command after the host")
+            if ledger_shell.bare_name(name) != name.casefold():
+                raise DefinitionError(f"{source!r}: write {ledger_shell.bare_name(name)!r}, without its folder or .exe")
 
     def _slot(self, word: str, parts: Iterable[str]) -> Slot | None:
         if "<" not in word and ">" not in word:

@@ -56,6 +56,15 @@ class DefinitionTests(unittest.TestCase):
         with self.assertRaisesRegex(DefinitionError, "without <ns>"):
             kind("kubectl delete <name>", parts=[{"name": "ns"}, {"name": "name"}])
 
+    def test_ssh_patterns_that_could_never_match_are_refused(self):
+        for pattern in ("ssh root@nas reboot", "ssh ssh://nas reboot", "ssh -N nas", "ssh -O exit nas", "ssh nas -N",
+                        "ssh nas sudo reboot", "ssh nas bash -c", "ssh nas /sbin/reboot", "ssh nas reboot.exe"):
+            with self.subTest(pattern), self.assertRaises(ledger_types.DefinitionError):
+                ledger_types.Type({"type": "nas", "about": "x", "guard": [pattern]})
+        nas = ledger_types.Type({"type": "nas", "about": "x", "guard": ["ssh nas reboot|halt", "ssh <_> uci commit"]})
+        for text in ("ssh root@nas sudo /sbin/reboot", "ssh -t nas 'sync; halt'", "ssh router 'uci commit'"):
+            self.assertEqual(1, len(ledger_types.needs({"nas": nas}, text)), text)
+
     def test_one_bad_stored_definition_does_not_hide_the_others(self):
         good = kind("k3d cluster stop <name>").data
         types, problems = ledger_types.load({"types": {

@@ -92,7 +92,18 @@ class RemoteTests(unittest.TestCase):
         for text in ("ssh box docker restart web", "ssh box 'docker restart web'", 'ssh box "sudo docker restart web"',
                      "ssh -t -p 22 me@box 'docker restart web'", "ssh -tp 22 box -i key docker restart web",
                      "ssh -oBatchMode=yes box '/usr/local/bin/docker restart web' 2>&1", "sudo ssh box 'docker restart web'",
-                     "ssh box bash -c 'docker restart web'", "ssh box 'cd /srv && docker restart web'",
+                     'ssh box "bash -c \'docker restart web\'"', "ssh box bash -c \"'docker restart web'\"",
+                     'ssh box "echo \\"hi\\"; docker restart web"', 'ssh box "cd \\"/srv/my app\\" && docker restart web"',
+                     'ssh box "bash -lc \\"cd /srv && docker restart web\\""', 'ssh box sudo "docker restart web"',
+                     "ssh box cd /srv '&&' docker restart web", "ssh box cd /srv \\; docker restart web",
+                     "ssh box sudo sh -c '\"docker restart web\"'", "ssh box $'docker restart web'",
+                     "ssh box docker restart web > log 2>&1", "ssh box docker restart web &> log",
+                     "ssh box <<'EOF' 2>&1 | tail\ndocker restart web\nEOF", "ssh box bash -s <<'EOF' > log 2>&1\ndocker restart web\nEOF",
+                     "ssh box <<< 'docker restart web'", "ssh box bash <<< 'docker restart web'",
+                     "cat <<'EOF' | ssh box bash\ndocker restart web\nEOF", "ssh $(cat user)@box docker restart web",
+                     "ssh ssh://me@box:2222 docker restart web", "ssh ssh://box docker restart web",
+                     "ssh jump ssh box docker restart web", "ssh jump \"ssh me@box 'docker restart web'\"",
+                     "sshpass -f pw ssh box docker restart web", "ssh box 'cd /srv && docker restart web'",
                      "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box bash <<'EOF'\ndocker restart web\nEOF"):
             with self.subTest(text):
                 self.assertIn("box docker restart web", self.remote(text))
@@ -102,6 +113,38 @@ class RemoteTests(unittest.TestCase):
     def test_remote_text_that_is_only_mentioned_is_no_command(self):
         self.assertEqual(["box echo docker restart web"], self.remote("ssh box 'echo \"docker restart web\"'"))
         self.assertEqual([], self.remote("echo ssh box docker restart web"))
+        # The shell on the host gets `bash -c docker restart web`, which runs `docker` alone.
+        self.assertNotIn("box docker restart web", self.remote("ssh box bash -c 'docker restart web'"))
+        self.assertEqual(["box cat"], self.remote("ssh box 'cat > .env' <<'EOF'\ndocker restart web\nEOF"))
+
+    def test_local_substitutions_are_not_remote_commands(self):
+        for text in ('ssh box "echo $(docker stop web)"', "ssh box <<EOF\necho $(docker stop web)\nEOF",
+                     'ssh box "echo `docker stop web`"'):
+            self.assertEqual(["box echo $_"], self.remote(text), text)
+            self.assertEqual(["docker stop web"], read(text), text)
+        self.assertIn("box docker stop web", self.remote("ssh box 'echo $(docker stop web)'"))
+        self.assertIn("box docker stop web", self.remote("ssh box <<EOF\necho \\$(docker stop web)\nEOF"))
+
+    def test_a_heredoc_body_is_never_an_argument(self):
+        self.assertEqual(["box docker restart web"],
+                         self.remote("ssh box 'cat > .env && docker restart web' <<'EOF'\nPORT=1\nEOF")[1:])
+        self.assertEqual(["docker cp ~/.ssh/id web"], read("docker cp ~/.ssh/id web <<'EOF'\nhello\nEOF"))
+        self.assertEqual(["docker restart web"], read("cat ~/.ssh/x - <<'EOF' | bash\ndocker restart web\nEOF"))
+
+    def test_a_remote_command_has_the_folder_on_its_host(self):
+        def folder(text):
+            return ledger_shell.commands(text, "/work", False, {"ssh"})[-1].cwd
+        self.assertEqual("/srv/a", folder("ssh box 'cd /srv/a && docker compose up'"))
+        self.assertEqual("", folder("ssh box docker compose up"))
+
+    def test_powershell_quoting_is_followed(self):
+        for text in ('ssh box "echo `"hi`"; docker restart web"', "ssh.exe box 'docker restart web' 2>&1",
+                     'ssh -i "C:\\keys\\id" box "docker restart web"'):
+            found = [" ".join(c.args) for c in ledger_shell.commands(text, "C:/w", True, {"ssh"})]
+            self.assertIn("box docker restart web", found, text)
+
+    def test_scripts_on_the_host_are_read_without_their_interpreter(self):
+        self.assertIn("box app.py stop a", self.remote("ssh box python3 /opt/app.py stop a"))
 
     def test_a_remote_command_is_never_a_local_one(self):
         self.assertEqual([], ledger_shell.commands("ssh box 'docker restart web'", "/work", False, {"docker"}))
@@ -163,6 +206,17 @@ class LinearTimeTests(unittest.TestCase):
                 except RecursionError:
                     pass  # the guard allows what it cannot read
                 self.assertLess(time.monotonic() - began, 5, f"{piece!r} powershell={powershell}")
+
+    def test_long_ssh_calls_are_read_quickly(self):
+        n = 100_000
+        for piece in ("a ", "'", '\\"', "ssh a ", "$(", "`", "<<<a ", "2>&1 ", "bash -c 'b';", "ssh a <<A;"):
+            for opening in ("ssh box ", 'ssh box "'):
+                began = time.monotonic()
+                try:
+                    ledger_shell.commands(opening + piece * (n // len(piece)), "/w", False, ("ssh",))
+                except RecursionError:
+                    pass
+                self.assertLess(time.monotonic() - began, 5, f"{opening}{piece!r}")
 
 
 if __name__ == "__main__":
