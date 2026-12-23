@@ -297,7 +297,7 @@ def report(args, mode, wt, res, before, wall):
         "diffstat": git(wt, "diff", "--stat").stdout.strip().splitlines()[-1:] or [],
         "tests": tests, "worker_claim": "PASS" if "RESULT: PASS" in text else
                  ("FAIL" if "RESULT: FAIL" in text else None),
-        "stop": res["stop"],
+        "stop": res["stop"], "resumed": args.cmd == "continue",
     }
     log = STATE / "runs.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -334,10 +334,52 @@ def doctor():
     return 0 if ok else 1
 
 
+def stats(since=None):
+    """Summarise the run log by mode and backend, and how delegated tasks ended."""
+    log = STATE / "runs.jsonl"
+    if not log.exists():
+        die(f"no runs logged yet in {log}", 1)
+    runs = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    if since:
+        runs = [r for r in runs if r.get("ts", "") >= since]
+    if not runs:
+        die("no runs in that period", 1)
+    groups = {}
+    for r in runs:
+        groups.setdefault((r["mode"], r["backend"]), []).append(r)
+    print(f"{'mode':12}{'backend':12}{'runs':>5}{'ok':>5}{'tests pass':>12}{'claim true':>12}{'rework':>8}{'median s':>10}")
+    for (mode, backend), rs in sorted(groups.items()):
+        tested = [r for r in rs if r.get("tests")]
+        passed = sum(1 for r in tested if r["tests"]["exit"] == 0)
+        claimed = [r for r in tested if r.get("worker_claim") in ("PASS", "FAIL")]
+        honest = sum(1 for r in claimed if (r["worker_claim"] == "PASS") == (r["tests"]["exit"] == 0))
+        walls = sorted(r["wall_s"] for r in rs)
+        print(f"{mode:12}{backend:12}{len(rs):>5}{sum(r['status'] == 'ok' for r in rs):>5}"
+              f"{f'{passed}/{len(tested)}':>12}{f'{honest}/{len(claimed)}':>12}"
+              f"{sum(1 for r in rs if r.get('resumed')):>8}{walls[len(walls) // 2]:>10.0f}")
+    # A session ends "escalated" when its last run still has flags: the caller had to take over.
+    last = {}
+    for r in runs:
+        last[r.get("session") or r["run"]] = r
+    ended = list(last.values())
+    escalated = sum(1 for r in ended if r["status"] != "ok")
+    print(f"\ntasks: {len(ended)}, ended ok: {len(ended) - escalated}, escalated: {escalated}")
+    flags = {}
+    for r in runs:
+        for fl in r.get("flags", []):
+            key = re.sub(r"\d+", "N", fl)
+            flags[key] = flags.get(key, 0) + 1
+    if flags:
+        print("flags: " + ", ".join(f"{k} x{v}" for k, v in sorted(flags.items(), key=lambda kv: -kv[1])))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="local-worker")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor", help="check Ollama, the model and the backend CLIs")
+    st = sub.add_parser("stats", help="summarise the run log")
+    st.add_argument("--since", help="only runs on or after this date (YYYY-MM-DD)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--backend", default=os.environ.get("LOCAL_WORKER_BACKEND", "claude"),
                         choices=sorted(BACKENDS))
@@ -359,6 +401,8 @@ def main():
 
     if args.cmd == "doctor":
         sys.exit(doctor())
+    if args.cmd == "stats":
+        sys.exit(stats(args.since))
     resuming = args.cmd == "continue"
     mode = args.mode if resuming else args.cmd
     if resuming and args.backend == "completion":
