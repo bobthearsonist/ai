@@ -223,6 +223,10 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(tool_keys(stop, tool, {}), ["k3s:"], tool)
         for tool in ("mcp__lab-mcp__stop", "mcp__other__stop_all", "mcp__mylab-mcp__stop_all", "lab-mcp__stop_all_now", ""):
             self.assertIsNone(tool_keys(stop, tool, {}), tool)
+        # Plugins and connectors join their prefix with one underscore.
+        for tool in ("mcp__plugin_box_lab-mcp__stop_all", "mcp__claude_ai_Lab-MCP__stop_all"):
+            self.assertEqual(tool_keys(stop, tool, {}), ["k3s:"], tool)
+        self.assertIsNone(tool_keys(kind(tools=["stop_all"]), "mcp__lab-mcp__never_stop_all", {}))
 
     def test_every_argument_must_match(self):
         call = kind(tools=["call domain=core|host service=restart|stop"])

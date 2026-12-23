@@ -558,9 +558,12 @@ def pre_tool(payload: dict, raw: str = "") -> dict | None:
     if record or reference in ("deny", "ask"):
         record = record or {"session": event["session_id"], "types": [], "cwd": event["cwd"],
                             "tool": event["tool_name"], "client": event["client"], "text": log_text(event)}
-        log_event(host, {**record, "shadow": True, "ours": ours,
-                         "our_reason": redact((output or {}).get("permissionDecisionReason", ""), 200),
-                         **({"reference": reference, "reference_reason": reference_reason} if reference else {})})
+        # A reason names keys, which can come from a tool's arguments: see `log_text`.
+        shell = is_shell(event["tool_name"])
+        reasons = {"our_reason": redact((output or {}).get("permissionDecisionReason", ""), 200),
+                   **({"reference_reason": reference_reason} if reference else {})} if shell else {}
+        log_event(host, {**record, "shadow": True, "ours": ours, **({"reference": reference} if reference else {}),
+                         **reasons})
     return None
 
 

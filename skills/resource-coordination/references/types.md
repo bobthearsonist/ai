@@ -196,7 +196,8 @@ A `tools` pattern names an MCP tool, then the arguments that must match. Like a
 
 - The name matches the whole tool name, or its end after `__` or `-`, because clients put
   the server's name first: `hub-mcp__restart` is `mcp__hub-mcp__restart` in Claude Code, or
-  `mcp__gateway__hub-mcp__restart` behind a gateway. Keep enough of the name to tell it from
+  `mcp__gateway__hub-mcp__restart` behind a gateway. A pattern with a server's name also matches
+  after one `_`, as in `mcp__plugin_home_hub-mcp__restart` from a plugin. Keep enough of the name to tell it from
   other servers' tools.
 - Every `argument=value` must match, in any order; arguments the pattern does not name are
   ignored. Values are literal words with `a|b` for alternatives, and ignore case. Argument
@@ -206,6 +207,8 @@ A `tools` pattern names an MCP tool, then the arguments that must match. Like a
 - `<part>`, `<part=default>` and `prefix-<part>` name the instance as in commands:
   `box-mcp__stop name=<name>`. When the name is missing or cannot be read, the call needs
   `type:`.
+- Never bind a part to an argument that can hold a password, a token or a message: its value
+  becomes the key, which a deny shows and the ledger stores.
 - There is no pattern for "any call without this argument".
 
 ## Fields that older versions refuse
