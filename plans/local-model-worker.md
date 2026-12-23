@@ -23,8 +23,7 @@ without losing quality.
 
 ## Steps
 
-1. [x] **Ollama tuning** (machine-local). Done: 0.40.25, the four settings applied through the `local.ollama-env` LaunchAgent and confirmed in the server log.
-   - Still open: the Homebrew `ollama` service is also installed and races Ollama.app for port 11434 at login. Only the user can decide whether to disable it; it is unloaded for the current login only.
+1. [x] **Ollama tuning** (machine-local). Done: 0.40.25, the four settings applied through the `local.ollama-env` LaunchAgent and confirmed in the server log; the Homebrew `ollama` service is stopped so only Ollama.app serves.
 2. [x] **`local-worker` skill and wrapper** in `skills/local-worker/` (PR #69): investigate, verify and implement modes; claude, opencode and completion backends from isolated profiles; compact report; `continue`; `doctor`; `stats`; `native-agents`. Paired skill eval: automatic triggering 0/18, guards unchanged.
 3. [x] **Benchmark** in `evals/local-worker-bench/` (`run.py`); results are in `docs/local-model-worker.md`.
 4. [x] **Triggering** (PR #71, stacked on #69): a one-line AGENTS.md pointer. agents-md eval: lift on test-run triage, the security guard unchanged, no other regressions.
@@ -39,4 +38,3 @@ without losing quality.
 ## Open questions
 
 - Does Copilot CLI accept a `providers.json` model on a built-in subagent in `subagents.agents`? Undocumented and untested.
-- Should the Homebrew `ollama` service be disabled for good? It races Ollama.app for the port at login.
