@@ -65,6 +65,11 @@ not the intermediate file dumps. This protects context and enables parallelism.
   You want the answer, not 40 file excerpts in main context.
 - **Independent + parallelizable** — 3 unrelated lookups, N repos to check the
   same thing in. Launch them in ONE message so they run concurrently.
+- **Local-model work, on a machine with a local model** (for example Ollama) — test-run
+  and log triage, codebase searches, and fully specified, test-backed changes of about
+  30–150 lines: load the `local-worker` skill first. It sends the work to the local model
+  instead of cloud tokens and says what must stay with you. Never hand it security, auth,
+  crypto or secrets code, not even part of such a change.
 - **Output-heavy but conclusion-light** — log triage, test-failure analysis,
   build-output scanning. The subagent wades through noise; you get the finding.
 - **A well-specified implementation slice** — clear inputs, a clear done-condition,
