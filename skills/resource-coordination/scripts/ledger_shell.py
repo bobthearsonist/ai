@@ -25,6 +25,7 @@ WORD = re.compile(r"""\s*((?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'[^']*(?:'|$)|[^\s"']+)+
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
             "&", "!", "{", "(", ".", "return", "-not"}
 ASSIGNMENT = re.compile(r"(?:[A-Za-z_]\w*\+?=|\$[\w:]+=)")
+OPENING = re.compile(r"(?:@\(|\[void\]|[({&!])+")  # brackets and operators before a command word
 VARIABLE = re.compile(r"\s*(?:\[[\w.]+(?:\[\])?\]\s*)?\$[\w:.]+(?:\[[^\]\s]*\])?\s*[-+*/]?=\s*")
 # Programs that run the command that follows them, with their options that take a value.
 WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "--user", "--group", "--host",
@@ -39,7 +40,7 @@ WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"
             "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s", "--max-args", "--max-procs", "--delimiter"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 POWERSHELLS = {"pwsh", "powershell"}
-SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b|(?<![\w.-])ssh(?![\w-])", re.I)
+SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
 SSH_VALUES = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh's one-letter options that take a value
 SSH_ADDRESS = re.compile(r"ssh://(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::\d*)?/?", re.I)
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
@@ -169,7 +170,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         for opened, body in reversed(bodies):
             while at > opened:
                 at -= 1
-                reader = at if SHELL_NAME.search(parts[at]) else reader if piped[at] else None
+                reader = at if reads_scripts(parts[at]) else reader if piped[at] else None
             if reader is not None:
                 added.setdefault(reader, []).append(" <<<" + quoted_word(body))
 
@@ -263,6 +264,16 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
     for index, bodies in added.items():
         parts[index] += "".join(reversed(bodies))
     return [part.strip() for part in parts if part.strip()] + extra, quote is not None
+
+
+def reads_scripts(part: str) -> bool:
+    """Whether a command may run what it reads: a shell anywhere in it, or ssh as its program."""
+    if SHELL_NAME.search(part):
+        return True
+    if "ssh" not in part.casefold():
+        return False
+    first = WORD.match(strip_wrappers(part.rsplit("$(", 1)[-1])[0])
+    return first is not None and bare_name(first.group(1)) == "ssh"
 
 
 def quoted_word(text: str) -> str:
@@ -403,11 +414,9 @@ def strip_wrappers(text: str) -> tuple[str, bool]:
         if variable:
             pos = variable.end()
             continue
-        if word.startswith(("(", "{", "&", "!")) and len(word) > 1:
-            pos = found.start(1) + 1
-            continue
-        if word.startswith(("@(", "[void]")):  # PowerShell
-            pos = found.start(1) + (1 if word[0] == "@" else len("[void]"))
+        opening = OPENING.match(text, found.start(1))
+        if opening:
+            pos = opening.end()
             continue
         assigned = ASSIGNMENT.match(word)
         if assigned:
@@ -448,10 +457,10 @@ def inner_script(head: str) -> tuple[str, bool] | None:
         if flag is not None:
             rest = args[flag + 1:flag + 2]
         else:  # a script on stdin, unless the shell is given a script file
-            words = ["", *arguments(" " + " ".join(args[:-1]))]
+            words, body = expanded_words(head[first.end():], False)
             stdin = "-s" in words or all(word.startswith("-") or re.fullmatch(r"-\w*o", before)
-                                         for before, word in zip(words, words[1:]))
-            rest = [a.removeprefix("<<<") for a in args[-1:] if stdin and a.lstrip("<")[:1] in ("'", '"')]
+                                         for before, word in zip(["", *words], words))
+            return (body, False) if body and stdin else None
     else:
         flag = next((n for n, w in enumerate(args) if w.casefold() in flags), None)
         rest = [] if flag is None else args[flag + 1:]
@@ -488,15 +497,17 @@ def remote_commands(text: str, cwd: str, powershell: bool = False, depth: int = 
     # ssh joins its words with spaces and the shell on the host reads the result again.
     script = " ".join(words[index:])
     if body is not None:
-        script = f"{script} <<<{quoted_word(body)}" if script.strip() else body
+        script = script.rstrip(" \t\r\n;&")
+        script = f"{script} <<<{quoted_word(body)}" if script else body
     found = []
     for head, folder in _walk(script, "", False, depth):
         first = WORD.match(head)
         program = bare_name(first.group(1)) if first else ""
+        folder = "" if folder.startswith("~") else folder  # the home folder there is not the one here
         if program == "ssh":
             found += remote_commands(head[first.end():], folder, False, depth + 1)
         elif program:
-            args = arguments(head[first.end():])
+            args = ["$HOME" + arg[1:] if arg.startswith("~") else arg for arg in arguments(head[first.end():])]
             found.append(Command("ssh", [host, program, *args], folder))
             at = script_index(args) if INTERPRETER.fullmatch(program) else None
             if at is not None:
@@ -549,7 +560,7 @@ def expanded_words(text: str, powershell: bool) -> tuple[list[str], str | None]:
 
     while i < len(text):
         char = text[i]
-        if not double and char.isspace():
+        if not double and (char.isspace() or char in "()"):  # a bracket here closes a subshell
             finish()
             i += 1
             continue

@@ -36,6 +36,10 @@ class DefinitionError(ValueError):
     pass
 
 
+class RemotePatternError(DefinitionError):
+    """An ssh pattern that could never match."""
+
+
 class Slot(NamedTuple):
     """Where a command names a part: ``k3d-<name=dev>`` has a prefix and a default."""
     prefix: str
@@ -107,14 +111,14 @@ class Pattern:
         """Refuse words the reader leaves out of an ssh call, because they would never match."""
         source = " ".join(words)
         if any(word.startswith("-") for word in words[1:3]):
-            raise DefinitionError(f"{source!r}: ssh's own options are left out; write `ssh <host> <command>`")
-        if "@" in words[1] or "://" in words[1]:
-            raise DefinitionError(f"{source!r}: write the host alone, without a user name, `ssh://` or a port")
+            raise RemotePatternError(f"{source!r}: ssh's own options are left out; write `ssh <host> <command>`")
+        if "@" in words[1] or "://" in words[1] or any(re.fullmatch(r"[^:]+:\d+", h) for h in words[1].split("|")):
+            raise RemotePatternError(f"{source!r}: write the host alone, without a user name, `ssh://` or a port")
         for name in words[2].split("|") if len(words) > 2 and "<" not in words[2] else ():
-            if name.casefold() in TRANSPARENT:
-                raise DefinitionError(f"{source!r}: {name!r} runs another command; write that command after the host")
+            if name.casefold() in TRANSPARENT | {"ssh"}:
+                raise RemotePatternError(f"{source!r}: {name!r} runs another command; write that command after the host")
             if ledger_shell.bare_name(name) != name.casefold():
-                raise DefinitionError(f"{source!r}: write {ledger_shell.bare_name(name)!r}, without its folder or .exe")
+                raise RemotePatternError(f"{source!r}: write {ledger_shell.bare_name(name)!r}, without its folder or .exe")
 
     def _slot(self, word: str, parts: Iterable[str]) -> Slot | None:
         if "<" not in word and ">" not in word:
@@ -249,7 +253,8 @@ def _compatible(first: frozenset[str] | Slot, second: frozenset[str] | Slot) -> 
 class Type:
     """One validated definition. ``data`` is its normalised form, which validates to itself."""
 
-    def __init__(self, raw: Any) -> None:
+    def __init__(self, raw: Any, skipped: list[str] | None = None) -> None:
+        """With ``skipped``, ssh patterns that could never match are left out and named there."""
         if not isinstance(raw, Mapping):
             raise DefinitionError("a definition must be a JSON object")
         _limit(raw)
@@ -265,8 +270,8 @@ class Type:
             self.pool = pool_name(self.pool)
         self.parts = _parts(raw.get("parts"))
         names = [part["name"] for part in self.parts]
-        self.guard = _patterns(raw, "guard", names)
-        self.starts = _patterns(raw, "starts", names)
+        self.guard = _patterns(raw, "guard", names, skipped)
+        self.starts = _patterns(raw, "starts", names, skipped)
         for pattern in self.starts:
             named = {slot.part for slot in pattern.slots} - {IGNORED}
             if named and named != set(names):
@@ -352,16 +357,21 @@ def _parts(raw: Any) -> list[dict[str, str]]:
     return parts
 
 
-def _patterns(raw: Mapping, field: str, parts: list[str]) -> list[Pattern]:
+def _patterns(raw: Mapping, field: str, parts: list[str], skipped: list[str] | None) -> list[Pattern]:
     value = raw.get(field)
     if value is None:
         return []
     if not isinstance(value, list):
         raise DefinitionError(f"{field} must be a list of patterns")
-    try:
-        return [Pattern(item, parts) for item in value]
-    except DefinitionError as error:
-        raise DefinitionError(f"{field}: {error}") from error
+    found = []
+    for item in value:
+        try:
+            found.append(Pattern(item, parts))
+        except DefinitionError as error:
+            if skipped is None or not isinstance(error, RemotePatternError):
+                raise DefinitionError(f"{field}: {error}") from error
+            skipped.append(f"{field}: {error}")
+    return found
 
 
 # The ledger's types --------------------------------------------------------
@@ -372,11 +382,13 @@ def load(state: Mapping) -> tuple[dict[str, Type], list[str]]:
     problems = []
     stored = state.get("types")
     for name, record in stored.items() if isinstance(stored, Mapping) else ():
+        skipped: list[str] = []
         try:
-            found = Type(record["definition"])
+            found = Type(record["definition"], skipped)
             if found.name != name:
                 raise DefinitionError(f"is stored under the name {name!r}")
             types[name] = found
+            problems += [f"registered type {name!r} has a pattern that never matches: {reason}" for reason in skipped]
         except (DefinitionError, KeyError, TypeError) as error:
             problems.append(f"registered type {name!r} is unusable and was skipped: {error}")
     return types, problems

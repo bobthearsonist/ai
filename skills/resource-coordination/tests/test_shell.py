@@ -32,6 +32,10 @@ class CommandPositionTests(unittest.TestCase):
                      "bash <<'EOF'\nset -e  # it's strict\necho \"don't\"\ndocker \\\n  restart web\nEOF",
                      "bash -x <<EOF > out.log\ndocker restart web\nEOF", "bash <<<'docker restart web'",
                      "bash -euo pipefail <<'EOF'\ndocker restart web\nEOF", "bash -c $'docker restart web'",
+                     "bash <<< 'docker restart web' &>log", "sudo bash -s <<<'docker restart web' >log 2>&1",
+                     "bash <<<'docker restart web' 2>&1 | tail", "cat <<'E' | grep -v ssh | sudo bash\ndocker restart web\nE",
+                     "(cd /srv && bash <<'E')\ndocker restart web\nE",
+                     "sed 's/ssh/x/' <<'E' | bash\ndocker restart web\nE", "tee /etc/ssh/x <<'E' | bash\ndocker restart web\nE",
                      "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
                      "X=`date +%F` docker restart web", "uv run --group dev docker restart web",
                      "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
@@ -100,7 +104,8 @@ class RemoteTests(unittest.TestCase):
                      "ssh box docker restart web > log 2>&1", "ssh box docker restart web &> log",
                      "ssh box <<'EOF' 2>&1 | tail\ndocker restart web\nEOF", "ssh box bash -s <<'EOF' > log 2>&1\ndocker restart web\nEOF",
                      "ssh box <<< 'docker restart web'", "ssh box bash <<< 'docker restart web'",
-                     "cat <<'EOF' | ssh box bash\ndocker restart web\nEOF", "ssh $(cat user)@box docker restart web",
+                     "cat <<'EOF' | ssh box bash\ndocker restart web\nEOF",
+                     "(ssh box <<'EOF')\ndocker restart web\nEOF", "x=$(ssh box <<'EOF'\ndocker restart web\nEOF\n)", "ssh box 'bash;' <<'EOF'\ndocker restart web\nEOF", "ssh $(cat user)@box docker restart web",
                      "ssh ssh://me@box:2222 docker restart web", "ssh ssh://box docker restart web",
                      "ssh jump ssh box docker restart web", "ssh jump \"ssh me@box 'docker restart web'\"",
                      "sshpass -f pw ssh box docker restart web", "ssh box 'cd /srv && docker restart web'",
@@ -136,6 +141,8 @@ class RemoteTests(unittest.TestCase):
             return ledger_shell.commands(text, "/work", False, {"ssh"})[-1].cwd
         self.assertEqual("/srv/a", folder("ssh box 'cd /srv/a && docker compose up'"))
         self.assertEqual("", folder("ssh box docker compose up"))
+        self.assertEqual("", folder("ssh box 'cd ~/a; docker compose up'"))
+        self.assertEqual(["box docker build $HOME/a"], self.remote("ssh box 'docker build ~/a'"))
 
     def test_powershell_quoting_is_followed(self):
         for text in ('ssh box "echo `"hi`"; docker restart web"', "ssh.exe box 'docker restart web' 2>&1",
@@ -198,18 +205,20 @@ class LinearTimeTests(unittest.TestCase):
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
-                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b="):
+                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b=", "{", "!", "@(", "[void]"):
             for powershell in (False, True):
                 began = time.monotonic()
                 try:
                     ledger_shell.commands("docker " + piece * (n // len(piece)), "/w", powershell, ("docker",))
+                    ledger_shell.commands(piece * (n // len(piece)) + "docker ps", "/w", powershell, ("docker",))
                 except RecursionError:
                     pass  # the guard allows what it cannot read
                 self.assertLess(time.monotonic() - began, 5, f"{piece!r} powershell={powershell}")
 
     def test_long_ssh_calls_are_read_quickly(self):
         n = 100_000
-        for piece in ("a ", "'", '\\"', "ssh a ", "$(", "`", "<<<a ", "2>&1 ", "bash -c 'b';", "ssh a <<A;"):
+        for piece in ("a ", "'", '\\"', "ssh a ", "$(", "`", "<<<a ", "2>&1 ", "bash -c 'b';", "ssh a <<A;", "(", "{ ", "{", "!", "@(",
+                      "[void]"):
             for opening in ("ssh box ", 'ssh box "'):
                 began = time.monotonic()
                 try:
