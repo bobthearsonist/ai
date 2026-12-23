@@ -3,20 +3,23 @@
 A definition is inert data that any session may register. Its ``guard`` and ``starts``
 patterns are literal words, never regular expressions, so matching a command takes time in
 proportion to its length. ``tools`` patterns are the same for calls to MCP tools, and
-``via`` lists the patterns of commands that another command carries to a target. The engine uses this module to accept definitions and to find
-types that claim the same words; the guard uses it to read them back and match commands.
+``via`` lists the patterns of commands that another command carries to a target. The engine
+uses this module to accept definitions and to find types that claim the same words; the
+guard uses it to read them back and match commands.
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 from itertools import product
-from typing import Any, Iterable, Mapping, NamedTuple
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 import ledger_keys
 import ledger_shell
 
 MAX_DEFINITION = 4096  # bytes of JSON
+MAX_NAME = 1000        # characters of one name; a longer one counts as unreadable
 MAX_NAMES = 64         # instances one command may name before it counts as naming them all
 FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "tools", "via", "listing", "shared"}
 PART_FIELDS = {"name", "kind", "about", "aliases"}
@@ -234,10 +237,11 @@ class Via:
     def shapes(self) -> list[tuple[str, list[frozenset[str] | Slot]]]:
         return [(self.source(pattern), self.carrier.shape() + pattern.shape()) for pattern in self.guard]
 
-    def match(self, command: ledger_shell.Command, carriers: Mapping[str, bool]
+    def match(self, command: ledger_shell.Command, read: Callable[..., list[ledger_shell.Command]]
               ) -> Iterable[tuple[str, tuple[list[dict[str, str]], bool], str]]:
-        """(pattern, instances as in ``Pattern.match``, folder on the target) for each carried command."""
-        for target, carried in self._carried(command, carriers, 1):
+        """(pattern, instances as in ``Pattern.match``, folder on the target) for each carried command.
+        ``read`` is ``ledger_shell.carried_commands`` for the known carriers."""
+        for target, carried in self._carried(command, read, 1):
             if "--help" in carried.args and "--" not in carried.args:
                 continue
             for pattern in self.guard:
@@ -253,20 +257,20 @@ class Via:
                 yield (self.source(pattern), _instances(found, self.carrier.slots + pattern.slots, spelled or not names),
                        carried.cwd)
 
-    def _carried(self, command: ledger_shell.Command, carriers: Mapping[str, bool], depth: int
+    def _carried(self, command: ledger_shell.Command, read: Callable[..., list[ledger_shell.Command]], depth: int
                  ) -> list[tuple[dict[str, list[str]], ledger_shell.Command]]:
         """Each command on the target with the names of that target. When the carrier runs
         itself, as in `ssh a ssh b`, the last target counts."""
         if command.program != self.carrier.program or command.given is None:
             return []
         words, body = command.given
-        read = self._target(words)
-        if read is None:
+        named = self._target(words)
+        if named is None:
             return []
-        target, rest = read
+        target, rest = named
         found = []
-        for inner in ledger_shell.carried_commands(rest, body, self.shell, carriers, depth):
-            found += self._carried(inner, carriers, depth + 1) or [(target, inner)]
+        for inner in read(tuple(rest), body, self.shell, depth):
+            found += self._carried(inner, read, depth + 1) or [(target, inner)]
         return found
 
     def _target(self, words: list[str]) -> tuple[dict[str, list[str]], list[str]] | None:
@@ -366,19 +370,19 @@ class ToolPattern:
         self.slots = [wanted for _, wanted in self.arguments if isinstance(wanted, Slot)]
         _no_gap(source, self.slots, parts)
 
-    def match(self, tool: str, arguments: Mapping) -> tuple[list[dict[str, str]], bool] | None:
+    def match(self, tool: str, arguments: "Arguments") -> tuple[list[dict[str, str]], bool] | None:
         """As ``Pattern.match``, for one tool call."""
         if not any(_same_tool(tool.casefold(), name) for name in self.tools):
             return None
         found: dict[str, list[str]] = {slot.part: [] for slot in self.slots}
         for path, wanted in self.arguments:
-            given = _values(arguments, path)
+            given = arguments.values(path)
             if not isinstance(wanted, Slot):
                 if not any(value.casefold() in wanted for value in given):
                     return None
                 continue
             matching = [value for value in given if value.casefold().startswith(wanted.prefix)]
-            if wanted.prefix and not matching and (given or wanted.default is None):
+            if given and not matching:
                 return None
             found[wanted.part] += [value[len(wanted.prefix):] for value in matching]
         return _instances(found, self.slots, True)
@@ -403,7 +407,30 @@ def _same_tool(tool: str, name: str) -> bool:
     return tool == name or tool.endswith(("__" + name, "-" + name)) or ("__" in name and tool.endswith("_" + name))
 
 
-def _values(arguments: Any, path: list[str]) -> list[str]:
+class Arguments:
+    """The arguments of one tool call. What they hold is read once, however many patterns ask."""
+
+    def __init__(self, given: Mapping) -> None:
+        self.given = given
+        self.found: dict[tuple[str, ...], list[str]] = {}
+        self.parsed: dict[str, Any] = {}
+
+    def values(self, path: list[str]) -> list[str]:
+        key = tuple(path)
+        if key not in self.found:
+            self.found[key] = _values(self.given, path, self._parse)
+        return self.found[key]
+
+    def _parse(self, text: str) -> Any:
+        if text not in self.parsed:
+            try:
+                self.parsed[text] = json.loads(text)
+            except (ValueError, RecursionError):
+                self.parsed[text] = text
+        return self.parsed[text]
+
+
+def _values(arguments: Any, path: list[str], parse: Callable[[str], Any]) -> list[str]:
     """The text values at a dotted path. Lists count item by item, as does text with commas.
 
     Servers also accept an object or a list written as JSON text, so that is read too.
@@ -414,10 +441,7 @@ def _values(arguments: Any, path: list[str]) -> list[str]:
         while flat:
             item = flat.pop()
             if isinstance(item, str) and item.lstrip()[:1] in ("{", "["):
-                try:
-                    item = json.loads(item)
-                except (ValueError, RecursionError):
-                    pass
+                item = parse(item)
             if isinstance(item, list):
                 flat += item[::-1]
             elif name is None:
@@ -429,6 +453,8 @@ def _values(arguments: Any, path: list[str]) -> list[str]:
     for item in level:
         if isinstance(item, bool):
             found.append(str(item).lower())
+        elif isinstance(item, float) and item.is_integer():
+            found.append(str(int(item)))
         elif isinstance(item, (str, int, float)):
             found += [word.strip() for word in str(item).split(",")]
     return found
@@ -448,7 +474,7 @@ def _instances(found: dict[str, list[str]], slots: list[Slot], spelled: bool) ->
         if slot.part in found and not found[slot.part] and slot.default is not None:
             found[slot.part] = [slot.default]
     given = list(found.values())
-    if not (spelled and given and all(names and not any(not name or UNREADABLE.search(name) for name in names)
+    if not (spelled and given and all(names and not any(not name or len(name) > MAX_NAME or UNREADABLE.search(name) for name in names)
                                       for names in given)):
         return [], False
     count = 1
@@ -618,6 +644,9 @@ def _aliases(part: Mapping) -> dict[str, list[str]]:
         names = [ledger_keys.part_value(name) for main, others in value.items() for name in (main, *others)]
     except ledger_keys.KeyFormatError as error:
         raise DefinitionError(f"{where}: {error}") from error
+    escaped = next((name for main, others in value.items() for name in (main, *others) if re.search("%[0-9a-f]{2}", name, re.I)), None)
+    if escaped is not None:
+        raise DefinitionError(f"{where}: {escaped!r} is written as in a key; write the plain name, such as org/app")
     twice = next((name for name in names if names.count(name) > 1), None)
     if twice is not None:
         raise DefinitionError(f"{where} give {twice!r} twice")
@@ -665,10 +694,13 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
     carriers: dict[str, bool] = {}
     for _, via in vias:
         carriers[via.carrier.program] = carriers.get(via.carrier.program, False) or via.shell
+    # Types often share a carrier, so what it carries is read once.
+    read = functools.lru_cache(maxsize=None)(
+        lambda words, body, shell, depth: ledger_shell.carried_commands(list(words), body, shell, carriers, depth))
     found = {}
     for command in ledger_shell.commands(text, cwd, powershell, patterns.keys() | carriers.keys(), carriers):
         for kind, via in vias:
-            for source, matched, folder in via.match(command, carriers):
+            for source, matched, folder in via.match(command, read):
                 need = kind.need(matched, folder, False, source)
                 found.setdefault((need.type, tuple(need.keys), need.spelled, need.starts, need.pattern), need)
         if "--help" in command.args and "--" not in command.args:  # after `--` it is another program's
@@ -684,5 +716,6 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
 
 def tool_needs(types: Mapping[str, Type], tool: str, arguments: Mapping, cwd: str = "") -> list[Need]:
     """What one call to a tool that is not a shell needs, one entry per matching pattern."""
+    given = Arguments(arguments)
     return [kind.need(matched, cwd, False, pattern.source) for kind in types.values() for pattern in kind.tools
-            if (matched := pattern.match(tool, arguments)) is not None]
+            if (matched := pattern.match(tool, given)) is not None]

@@ -228,6 +228,25 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(tool_keys(stop, tool, {}), ["k3s:"], tool)
         self.assertIsNone(tool_keys(kind(tools=["stop_all"]), "mcp__lab-mcp__never_stop_all", {}))
 
+    def test_a_missing_name_needs_the_whole_type(self):
+        for pattern in ("stop name=<name>", "stop name=box-<name>"):
+            for arguments in ({}, {"name": None}, {"name": "x" * 5000}, {"name": "box-" + "x" * 5000}):
+                expected = None if "box-" in pattern and str(arguments.get("name")).startswith("x") else ["k3s:"]
+                self.assertEqual(tool_keys(kind(tools=[pattern]), "stop", arguments), expected, (pattern, str(arguments)[:30]))
+        self.assertIsNone(tool_keys(kind(tools=["stop name=box-<name>"]), "stop", {"name": "web"}))
+
+    def test_a_whole_number_matches_however_it_is_written(self):
+        for value in (1, 1.0, "1"):
+            self.assertEqual(tool_keys(kind(tools=["set level=1"]), "set", {"level": value}), ["k3s:"], value)
+        self.assertIsNone(tool_keys(kind(tools=["set level=1"]), "set", {"level": 1.5}))
+
+    def test_many_patterns_read_long_arguments_once(self):
+        types = {"t": kind(tools=[f"call{n % 3}|call data.a=x{n}" for n in range(90)])}
+        text = json.dumps({"a": ["v" * 10] * 150_000})
+        began = time.monotonic()
+        self.assertEqual(ledger_types.tool_needs(types, "call", {"data": text}), [])
+        self.assertLess(time.monotonic() - began, 5)
+
     def test_every_argument_must_match(self):
         call = kind(tools=["call domain=core|host service=restart|stop"])
         self.assertEqual(tool_keys(call, "call", {"domain": "Core", "service": "RESTART", "data": None}), ["k3s:"])
@@ -298,7 +317,7 @@ class ViaTests(unittest.TestCase):
     def test_bad_aliases_are_refused_with_the_reason(self):
         for part, reason in (({"aliases": ["a"]}, "must map"), ({"aliases": {"a": "b"}}, "must map"), ({"aliases": {"a": []}}, "must map"),
                              ({"aliases": {"a": [""]}}, "non-empty"), ({"aliases": {"a": ["b"], "c": ["B"]}}, "'b' twice"),
-                             ({"aliases": {"a": ["A"]}}, "'a' twice"), ({"kind": "path", "aliases": {"a": ["b"]}}, "text parts")):
+                             ({"aliases": {"a": ["A"]}}, "'a' twice"), ({"aliases": {"a": ["org%2Fapp"]}}, "org/app"), ({"kind": "path", "aliases": {"a": ["b"]}}, "text parts")):
             with self.subTest(part), self.assertRaisesRegex(DefinitionError, reason):
                 kind(parts=[{"name": "name", **part}])
 
@@ -332,9 +351,27 @@ class ViaTests(unittest.TestCase):
         distro = kind(via=[{"command": "wsl --distribution|-d <name=main>", "shell": True, "guard": ["systemctl stop <_>"]}])
         self.assertEqual(keys(distro, "wsl systemctl stop x"), ["k3s:main"])
         self.assertEqual(keys(distro, "wsl -d dev -e systemctl stop x"), ["k3s:dev"])
+        script = kind(via=[{"command": "remote.sh <name>", "shell": True, "guard": ["reboot"]}])
+        for command in ("./remote.sh nas reboot", "bash remote.sh nas reboot", "bash -x tools/remote.sh nas 'cd / && reboot'",
+                        "bash remote.sh nas <<'EOF'\nreboot\nEOF"):
+            self.assertEqual(keys(script, command), ["k3s:nas"], command)
         fixed = kind(via=[{"command": "docker exec web|api", "guard": ["reboot"]}])
         self.assertEqual(keys(fixed, "docker exec -it web reboot"), ["k3s:"])
         self.assertIsNone(keys(fixed, "docker exec db reboot"))
+
+    def test_types_may_read_one_carrier_differently(self):
+        entry = {"command": "run <name>", "guard": ["reboot"]}
+        types = {"shell": Type({"type": "shell", "about": "x", "via": [{**entry, "shell": True}]}),
+                 "plain": Type({"type": "plain", "about": "x", "via": [entry]})}
+        for command, expected in (("run a 'cd / && reboot'", ["shell:a"]), ("run a reboot", ["shell:a", "plain:a"]),
+                                  ("run a <<'E'\nreboot\nE", ["shell:a"])):
+            self.assertEqual([key for need in ledger_types.needs(types, command) for key in need.keys], expected, command)
+
+    def test_a_target_can_go_unnamed(self):
+        hub = kind(shared=True, via=[{**self.SSH, "command": "ssh <_> -i|-o|-p <_>", "guard": ["hubctl core restart|stop"]}])
+        for command in ("ssh me@hub 'hubctl core restart'", "ssh -p 22 hub sudo hubctl core stop"):
+            self.assertEqual(keys(hub, command), ["k3s:"], command)
+        self.assertIsNone(keys(hub, "ssh hub hubctl core info"))
 
     def test_a_target_is_never_this_machine(self):
         local, server = kind("docker stop|restart <name>"), self.server()
@@ -343,6 +380,9 @@ class ViaTests(unittest.TestCase):
                         "kubectl exec web -- docker restart web"):
             found = [need.type for need in ledger_types.needs(types, command)]
             self.assertEqual(found, ["server"] if command.startswith("ssh") else [], command)
+        pods = Type({"type": "pod", "about": "x", "via": [{"command": "kubectl exec <name>", "shell": True, "guard": ["reboot"]}]})
+        piped = ledger_types.needs({"k3s": local, "pod": pods}, "kubectl exec w -- cat <<E | sh\ndocker stop a\nE")
+        self.assertEqual([need.keys for need in piped], [["k3s:a"]])
         both = ledger_types.needs(types, 'docker stop a && ssh nas "echo $(docker restart b); reboot"')
         self.assertEqual(sorted(key for need in both for key in need.keys), ["k3s:a", "k3s:b", "server:nas"])
 
@@ -359,6 +399,14 @@ class ViaTests(unittest.TestCase):
                                      (dict(guard=["docker stop <name>"]), False), (dict(guard=["ssh <name> docker stop <_>"]), True)):
             other = Type({"type": "b", "about": "x", **definition})
             self.assertEqual((server.overlap(other) is not None, other.overlap(server) is not None), (expected, expected), definition)
+
+    def test_many_entries_read_a_long_command_once(self):
+        types = {f"t{n}": Type({"type": f"t{n}", "about": "x", "via": [{"command": "ssh <name>", "shell": True, "guard": [f"tool{n} stop"]}]})
+                 for n in range(60)}
+        began = time.monotonic()
+        found = ledger_types.needs(types, "ssh a '" + "echo a b; " * 9_000 + "tool7 stop'")
+        self.assertEqual([need.keys for need in found], [["t7:a"]])
+        self.assertLess(time.monotonic() - began, 5)
 
     def test_carriers_inside_carriers_stay_quick(self):
         server = self.server()

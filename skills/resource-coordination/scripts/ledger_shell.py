@@ -92,7 +92,12 @@ def _forms(head: str, cwd: str, powershell: bool, carriers: Mapping[str, bool],
     forms = [Command(program, args, cwd, expanded_words(rest, powershell) if program in carriers else None)]
     script = script_index(args) if interpreter else None
     if script is not None:  # `python3 tools/app.py stop` also reads as `app.py stop`
-        forms.append(Command(bare_name(args[script]), args[script + 1:], cwd))
+        name, given = bare_name(args[script]), None
+        if name in carriers:
+            words, body = expanded_words(rest, powershell)
+            at = script_index(words)
+            given = (words[at + 1:], body) if at is not None else None
+        forms.append(Command(name, args[script + 1:], cwd, given))
     return forms
 
 
@@ -176,14 +181,14 @@ def _split(command: str, powershell: bool, windows_paths: bool, readers: frozens
         arithmetic = False
 
     def fold(bodies: list[tuple[int, str]]):
-        """Hand each body to the first shell in its opener's pipeline: `bash <<A` or `cat <<A | bash`."""
-        reader = None
+        """Hand each body to the shells in its opener's pipeline: `bash <<A` or `cat <<A | bash`."""
+        fed: list[int] = []
         at = len(parts)
         for opened, body in reversed(bodies):
             while at > opened:
                 at -= 1
-                reader = at if reads_scripts(parts[at], readers) else reader if piped[at] else None
-            if reader is not None:
+                fed = [at] * reads_scripts(parts[at], readers) + (fed if piped[at] else [])
+            for reader in fed:
                 added.setdefault(reader, []).append(" <<<" + quoted_word(body))
 
     while i < len(command):

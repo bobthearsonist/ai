@@ -77,6 +77,11 @@ def _refuse_in_use(ledger: Ledger, state: dict[str, Any], name: str, kind: ledge
              f"of it), so {what}.", data={"type": ledger.type_entry(state, kind) if kind else None})
 
 
+def _naming(kind: ledger_types.Type) -> list[tuple[str, str, dict[str, str]]]:
+    """What decides the keys of a type."""
+    return [(part["name"], part["kind"], ledger_keys.alias_map(part)) for part in kind.parts]
+
+
 def _distinct(record: Any) -> dict[str, str]:
     value = record.get("distinctFrom") if isinstance(record, dict) else None
     return dict(value) if isinstance(value, dict) else {}
@@ -110,7 +115,11 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         elif current is not None and current.data != new.data:
             fail("Registered", f"Type {name!r} is already registered differently. Use it as it is, or change it with "
                  f"expectedGeneration {generation} and a reason.", data={"type": ledger.type_entry(state, current)})
-        changes = current is not None and current.data != new.data
+        elif current is None and isinstance(generation, int):
+            # It can be a newer version's definition, which must not be replaced unawares.
+            fail("Registered", f"Type {name!r} is registered with a definition that this version cannot read. Update "
+                 f"this session, or replace it with expectedGeneration {generation} and a reason.", data={"type": None})
+        changes = isinstance(generation, int) if current is None else current.data != new.data
         reason = text(request, "reason") if changes or "reason" in request else ""
         for other, why in given.items():
             if (other == name or other not in types or not isinstance(why, str) or not why.strip()
@@ -130,8 +139,7 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                 fail("Overlap", f"{name!r} pattern {pair[0]!r} and type {other!r} pattern {pair[1]!r} can match one "
                      f'command. Use type {other!r}, or pass distinctFrom: {{"{other}": "<why they differ>"}}.',
                      data={"type": ledger.type_entry(state, kind)})
-        if current is not None and (current.pool != new.pool or [(p["name"], p["kind"], p.get("aliases")) for p in current.parts]
-                                    != [(p["name"], p["kind"], p.get("aliases")) for p in new.parts]):
+        if current is not None and (current.pool != new.pool or _naming(current) != _naming(new)):
             _refuse_in_use(ledger, state, name, current, "its parts and pool cannot change")
         if current is None:  # version 0.5.0 lets sessions use keys of a type before it is registered
             unfit = next((key for key in _live_keys(state, name) if not _fits(key, new)), None)
@@ -143,7 +151,7 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
             ledger.require_pool(state, new.pool, "instance", owner, True)
         state["types"][name] = {"definition": new.data, "generation": generation + 1 if isinstance(generation, int)
                                 else 1, "by": owner, "at": at, "reason": reason, "distinctFrom": distinct}
-        _move_notes(state, name, name, new)
+        _move_keys(state, name, name, new)
         for instance in state["instances"]:
             if instance["type"] == name:  # recorded before the type was registered here
                 instance["pool"] = new.pool
@@ -177,11 +185,16 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                 if into == name or name not in types or ([p["kind"] for p in types[name].parts]
                                                          != [p["kind"] for p in types[into].parts]):
                     fail("Invalid", f"into needs another type with the same part kinds as {name!r}.")
+                split = ledger_keys.split_by(types[name].data, types[into].data)
+                if split:
+                    fail("Conflict", f"{', '.join(map(repr, split))} would no longer be another name of the same "
+                         f"instance. Add these `aliases` of {name!r} to the parts of {into!r} first.",
+                         data={"type": ledger.type_entry(state, types[into])})
                 for old, target in list(aliases.items()):
                     if target == name:
                         aliases[old] = into
                 aliases[name] = into
-                _move_notes(state, name, into, types[into])
+                _move_keys(state, name, into, types[into])
                 kept = set(types[into].sources())
                 dropped = [source for source in types[name].sources() if source not in kept]
             else:
@@ -200,14 +213,18 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         return {"removed": name, "into": into, "dropped": dropped}
 
 
-def _move_notes(state: dict[str, Any], old: str, new: str, kind: ledger_types.Type) -> None:
-    """Keep notes under the keys that type ``new`` uses, which its aliases can change."""
-    for key in [item for item in state["notes"] if item.startswith(old + ":")]:
+def _move_keys(state: dict[str, Any], old: str, new: str, kind: ledger_types.Type) -> None:
+    """Keep notes and recent stops under the keys that type ``new`` uses, which its aliases can change."""
+    notes, stops = state["notes"], state.get("removed", {})
+    for key in [item for item in dict.fromkeys([*notes, *stops]) if item.startswith(old + ":")]:
         target = ledger_keys.settle(new + key[len(old):], kind.data)
         if target == key:
             continue
-        merged = sorted(state["notes"].get(target, []) + state["notes"].pop(key), key=lambda item: item["at"])
-        state["notes"][target] = merged[-NOTE_LIMIT:]
+        if key in notes:
+            merged = sorted(notes.get(target, []) + notes.pop(key), key=lambda item: item["at"])
+            notes[target] = merged[-NOTE_LIMIT:]
+        if key in stops:
+            stops[target] = max(stops.pop(key), stops.get(target, 0))
 
 
 # ---------------------------------------------------------------------- instances and pools
