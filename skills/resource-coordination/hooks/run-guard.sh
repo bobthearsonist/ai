@@ -11,7 +11,7 @@ case "$0" in
 esac
 guard=
 for candidate in "$base/guard.py" "$base/../scripts/guard.py" "$base/../skills/resource-coordination/scripts/guard.py"; do
-  if [ -f "$candidate" ]; then
+  if [ -f "$candidate" ] && [ -r "$candidate" ]; then
     guard=$candidate
     break
   fi
@@ -29,14 +29,15 @@ done
 locate() { # direct|any, name
   if [ "$1" = direct ]; then (PATH=$direct; command -v "$2"); else command -v "$2"; fi
 }
-# Probing starts an interpreter, so the choice is remembered. Only the known words are accepted
-# back, so the file cannot name anything else to run.
+# Probing starts an interpreter, so the choice is remembered, with the path it led to. A different
+# PATH can lead to another interpreter, which is probed again. Only the known words are accepted back
+# and the path is only compared, so the file cannot name anything else to run.
 cache=${RESOURCE_GUARD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/resource-guard}
-where= name=
-[ ! -f "$cache/python" ] || read -r where name < "$cache/python"
+where= name= known=
+[ ! -f "$cache/python" ] || read -r where name known < "$cache/python"
 case "$where $name" in
   "direct py"|"direct python3"|"direct python"|"any py"|"any python3"|"any python")
-    ! python=$(locate "$where" "$name") || exec "$python" "$guard" "$@" ;;
+    python=$(locate "$where" "$name") && [ "$python" = "$known" ] && exec "$python" "$guard" "$@" ;;
 esac
 for where in direct any; do
   for name in py python3 python; do
@@ -45,7 +46,7 @@ for where in direct any; do
     fi
     python=$(locate "$where" "$name") || continue
     if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
-      mkdir -p "$cache" 2>/dev/null && echo "$where $name" 2>/dev/null > "$cache/python"
+      mkdir -p "$cache" 2>/dev/null && printf '%s\n' "$where $name $python" 2>/dev/null > "$cache/python"
       exec "$python" "$guard" "$@"
     fi
   done

@@ -356,6 +356,14 @@ class ToolCallTest(GuardTestCase):
                          [("deny", self.SERVICE, [HOME_ASSISTANT["tools"][1]])] * 2)
         self.assertNotIn("hunter2", json.dumps(entries))
 
+    def test_a_shadow_log_leaves_out_a_key_taken_from_an_argument(self):
+        self.snapshot({"type": "box", "about": "Boxes", "tools": ["box-mcp__stop name=<name>"]})
+        self.host(shadow=True)
+        self.assertIsNone(self.call("mcp__box-mcp__stop", name="hunter2"))
+        entries = self.entries()
+        self.assertEqual([(entry["ours"], entry["types"]) for entry in entries], [("deny", ["box"])])
+        self.assertNotIn("hunter2", json.dumps(entries))
+
     def test_copilot_names_and_payload(self):
         self.snapshot(HOME_ASSISTANT)
         for arguments in ("{}", "", None):
@@ -685,8 +693,8 @@ class RunGuardScriptTest(GuardTestCase):
         script = self.layout("flat/run-guard.sh", "flat/guard.py")
         self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
         chosen = (cache / "python").read_text().strip()
-        self.assertRegex(chosen, r"^(direct|any) (py|python3|python)$")
-        for unknown in (b"false\n", b"direct false\n", b"any /bin/false\n", b"python3\n"):
+        self.assertRegex(chosen, r"^(direct|any) (py|python3|python) .+")
+        for unknown in (b"false\n", b"direct false\n", b"any /bin/false\n", b"python3\n", b"direct python3\n", b"direct python3 /bin/false\n"):
             (cache / "python").write_bytes(unknown)
             self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
             self.assertEqual((cache / "python").read_text().strip(), chosen)
@@ -714,8 +722,31 @@ class RunGuardScriptTest(GuardTestCase):
                     done = subprocess.run([shell, script.as_posix(), "pre-tool"], capture_output=True, text=True, timeout=60,
                                           env={**os.environ, "PATH": ":".join([*folders, tools])})
                     self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
-                    self.assertEqual((self.tmp / "cache" / "python").read_text().strip(), chosen)
+                    self.assertEqual((self.tmp / "cache" / "python").read_text().split(), [*chosen.split(), f"{folders[chosen.startswith('direct')]}/python3"])
                     self.assertEqual((self.tmp / "shim-used").exists(), chosen.startswith("any"))
+
+    @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
+    def test_a_remembered_choice_is_checked_again_when_it_names_another_python(self):
+        folders = []
+        for folder, body in (("venv", f'exec "{sys.executable}" "$@"'), ("shims", f'exec "{sys.executable}" "$@"'), ("old", "exit 1")):
+            path = self.tmp / folder / "python3"
+            path.parent.mkdir()
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+            folders.append(str(path.parent))
+        for name in ("uname", "mkdir"):
+            (self.tmp / "old" / name).symlink_to(shutil.which(name))
+        script, shell = self.layout("flat/run-guard.sh", "flat/guard.py"), shutil.which("sh")
+        for path in (folders, folders[1:], folders):
+            done = subprocess.run([shell, script.as_posix(), "pre-tool"], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "PATH": ":".join(path)})
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "guard ran: pre-tool"), done.stderr)
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs file permissions")
+    def test_an_unreadable_guard_never_blocks(self):
+        script = self.layout("flat/run-guard.sh", "flat/guard.py")
+        (self.tmp / "flat/guard.py").chmod(0)
+        self.assertEqual(self.run_script(script), (0, ""))
 
     @unittest.skipUnless(os.name == "nt", "backslash script paths are a Windows spelling")
     def test_script_named_with_backslashes_finds_the_guard(self):

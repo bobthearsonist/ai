@@ -395,8 +395,12 @@ def _folded(word: str) -> frozenset[str]:
 
 
 def _same_tool(tool: str, name: str) -> bool:
-    """Clients put the server's name, and a gateway its backend's, before the tool's own."""
-    return tool == name or tool.endswith(("__" + name, "-" + name))
+    """Clients put the server's name, and a gateway its backend's, before the tool's own.
+
+    Plugins and connectors join their prefix to the server's name with one underscore. That
+    counts only when ``name`` has a server's name too: `restart` is not `never_restart`.
+    """
+    return tool == name or tool.endswith(("__" + name, "-" + name)) or ("__" in name and tool.endswith("_" + name))
 
 
 def _values(arguments: Any, path: list[str]) -> list[str]:
