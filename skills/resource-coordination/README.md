@@ -26,15 +26,15 @@ This gives them a shared record of who holds what, and a way to wait their turn.
 flowchart LR
     S["Agent sessions"] -->|"JSON requests"| C["CLI: resource_room.py"]
     C -->|"reads and writes"| L[("Ledger state on disk")]
-    S -->|"shell command"| G["Guard hook"]
+    S -->|"shell command or MCP call"| G["Guard hook"]
     G -->|"reads directly"| L
     G -->|"if allowed"| T["The agents' own tools"]
     T --> R["Clusters, containers, checkouts"]
 ```
 
 Sessions talk to the ledger through a command-line tool, and there is no server to run.
-The guard is a hook that runs before each shell command and reads the ledger state itself.
-If there is no ledger, or the guard cannot read it, the command is allowed.
+The guard is a hook that runs before each shell command and MCP tool call and reads the ledger state itself.
+If there is no ledger, or the guard cannot read it, the call is allowed.
 
 There are two kinds of resource. Some are one always-on instance that everybody shares, such as a
 gateway: many sessions rely on it, one changes it, and it is never stopped to make room.
@@ -79,7 +79,7 @@ sequenceDiagram
     L-->>B: allowed
 ```
 
-Any session can register a new type of resource, including which command words change it.
+Any session can register a new type of resource, including which command words and MCP tool calls change it.
 From then on every session sees it. A denied session is told what to request and who is in the way.
 
 ### Freeze, build, verify
@@ -145,15 +145,15 @@ The CLI works without the guard. To get the guard hook, see
 
 - It covers one machine. Sessions on other machines, or inside WSL, use their own ledgers.
 - It is cooperative: it works when sessions claim what they use.
-- The guard checks shell commands only, not file edits or MCP tools.
+- The guard checks shell commands and MCP tool calls, not file edits.
 - It is not a security boundary. A command hidden in a script or an alias gets past the guard.
 - It never starts or stops anything on its own. Agents run their own tools, or hand `run` a script.
 
 ## Where to read more
 
-- [Types](references/types.md): registering resources, command patterns, pools and the host file.
+- [Types](references/types.md): registering resources, command and tool patterns, pools and the host file.
 - [Protocol](references/room-protocol.md): every request, result and error code.
 - [Barriers](references/barriers.md): building from a shared checkout.
-- [Guard](references/guard-mode.md): what the hook checks and how it reads a command.
+- [Guard](references/guard-mode.md): what the hook checks and how it reads a command or an MCP call.
 - [Recovery](references/recovery.md): dead sessions, leftover claims and reboots.
 - [Tests](tests/README.md): what is covered and how to run it.

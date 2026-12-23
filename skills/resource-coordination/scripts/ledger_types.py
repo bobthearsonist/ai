@@ -2,7 +2,7 @@
 
 A definition is inert data that any session may register. Its ``guard`` and ``starts``
 patterns are literal words, never regular expressions, so matching a command takes time in
-proportion to its length. The engine uses this module to accept definitions and to find
+proportion to its length. ``tools`` patterns are the same for calls to MCP tools. The engine uses this module to accept definitions and to find
 types that claim the same words; the guard uses it to read them back and match commands.
 """
 from __future__ import annotations
@@ -17,11 +17,12 @@ import ledger_shell
 
 MAX_DEFINITION = 4096  # bytes of JSON
 MAX_NAMES = 64         # instances one command may name before it counts as naming them all
-FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "listing", "shared"}
+FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "tools", "listing", "shared"}
 PART_FIELDS = {"name", "kind", "about"}
 PART_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 POOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 PART = re.compile(r"([^<>]*)<([a-z_][a-z0-9_-]*)(?:=([^<>]+))?>")
+ARGUMENT = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 IGNORED = "_"  # `<_>` is a word that names nothing
 NOT_LITERAL = re.compile(r"""[*?$^+()\[\]{}"'`;&!\\]""")
 UNREADABLE = re.compile(r"""[$`*?\[\]{}%"']""")
@@ -48,7 +49,7 @@ class Slot(NamedTuple):
 
 
 class Need(NamedTuple):
-    """What one command needs from the ledger for one type."""
+    """What one command or tool call needs from the ledger for one type."""
     type: str
     keys: list[str]  # the type root alone when the command does not spell the name
     spelled: bool
@@ -100,11 +101,7 @@ class Pattern:
                 else:
                     self.required.append(frozenset(flag_name(name) for name in names))
         self.slots = [s for s in [*self.positional, *self.values.values()] if isinstance(s, Slot)]
-        named = {slot.part for slot in self.slots} - {IGNORED}
-        ordered = list(parts)
-        gap = [part for part in ordered[:len(named)] if part not in named]
-        if gap:
-            raise DefinitionError(f"{source!r}: names a later part without <{gap[0]}>")
+        _no_gap(source, self.slots, parts)
 
     @staticmethod
     def _check_remote(words: list[str]) -> None:
@@ -120,7 +117,8 @@ class Pattern:
             if ledger_shell.bare_name(name) != name.casefold():
                 raise RemotePatternError(f"{source!r}: write {ledger_shell.bare_name(name)!r}, without its folder or .exe")
 
-    def _slot(self, word: str, parts: Iterable[str]) -> Slot | None:
+    @staticmethod
+    def _slot(word: str, parts: Iterable[str]) -> Slot | None:
         if "<" not in word and ">" not in word:
             return None
         found = PART.fullmatch(word)
@@ -172,22 +170,7 @@ class Pattern:
                 return None
             found[item.part] += [word[len(item.prefix):] for word in matching]
         everything = any(EVERYTHING.fullmatch(flag) for flag in seen)
-        found.pop(IGNORED, None)
-        for slot in self.slots:
-            if slot.part in found and not found[slot.part] and slot.default is not None:
-                found[slot.part] = [slot.default]
-        given_names = list(found.values())
-        spelled = (spelled and not everything and bool(given_names)
-                   and all(names and not any(not name or UNREADABLE.search(name) for name in names)
-                           for names in given_names))
-        if not spelled:
-            return [], False
-        count = 1
-        for names in given_names:
-            count *= len(names)
-        if count > MAX_NAMES:
-            return [], False
-        return [dict(zip(found, names)) for names in product(*given_names)], True
+        return _instances(found, self.slots, spelled and not everything)
 
     def _read(self, args: list[str], found: dict[str, list[str]]) -> tuple[list[tuple[str, bool]] | None, set[str], bool]:
         """Positional words (each with "follows an undeclared flag"), the flags seen, and
@@ -234,6 +217,117 @@ class Pattern:
         return all(_compatible(a, b) for a, b in zip(self.positional, other.positional))
 
 
+class ToolPattern:
+    """A tool's name and the arguments that must match, such as
+    ``box-mcp__control action=stop|delete options.name=<name>``."""
+
+    def __init__(self, source: Any, parts: Iterable[str]) -> None:
+        if not isinstance(source, str) or not source.strip():
+            raise DefinitionError("a pattern must be a non-empty string")
+        self.source = " ".join(source.split())
+        tool, *arguments = self.source.split(" ")
+        if "=" in tool or "<" in tool or ">" in tool:
+            raise DefinitionError(f"{source!r}: a tool pattern starts with the tool's name")
+        self.tools = _folded(tool)
+        self.arguments: list[tuple[list[str], frozenset[str] | Slot]] = []
+        for word in arguments:
+            name, equals, value = word.partition("=")
+            if not equals or not ARGUMENT.fullmatch(name):
+                raise DefinitionError(f"{word!r} is not argument=value: write each argument of the tool as name=a|b "
+                                      "or name=<part>, with dots for nested names")
+            self.arguments.append((name.split("."), Pattern._slot(value, parts) or _folded(value)))
+        self.slots = [wanted for _, wanted in self.arguments if isinstance(wanted, Slot)]
+        _no_gap(source, self.slots, parts)
+
+    def match(self, tool: str, arguments: Mapping) -> tuple[list[dict[str, str]], bool] | None:
+        """As ``Pattern.match``, for one tool call."""
+        if not any(_same_tool(tool.casefold(), name) for name in self.tools):
+            return None
+        found: dict[str, list[str]] = {slot.part: [] for slot in self.slots}
+        for path, wanted in self.arguments:
+            given = _values(arguments, path)
+            if not isinstance(wanted, Slot):
+                if not any(value.casefold() in wanted for value in given):
+                    return None
+                continue
+            matching = [value for value in given if value.casefold().startswith(wanted.prefix)]
+            if wanted.prefix and not matching and (given or wanted.default is None):
+                return None
+            found[wanted.part] += [value[len(wanted.prefix):] for value in matching]
+        return _instances(found, self.slots, True)
+
+    def overlaps(self, other: "ToolPattern") -> bool:
+        """Whether one call could match both: no argument they share rules it out."""
+        return (any(_same_tool(a, b) or _same_tool(b, a) for a in self.tools for b in other.tools)
+                and all(_compatible(mine, theirs) for path, mine in self.arguments
+                        for other_path, theirs in other.arguments if path == other_path))
+
+
+def _folded(word: str) -> frozenset[str]:
+    return frozenset(name.casefold() for name in Pattern._literals(word))
+
+
+def _same_tool(tool: str, name: str) -> bool:
+    """Clients put the server's name, and a gateway its backend's, before the tool's own."""
+    return tool == name or tool.endswith(("__" + name, "-" + name))
+
+
+def _values(arguments: Any, path: list[str]) -> list[str]:
+    """The text values at a dotted path. Lists count item by item, as does text with commas.
+
+    Servers also accept an object or a list written as JSON text, so that is read too.
+    """
+    level = [arguments]
+    for name in [*path, None]:
+        flat, following = level[::-1], []
+        while flat:
+            item = flat.pop()
+            if isinstance(item, str) and item.lstrip()[:1] in ("{", "["):
+                try:
+                    item = json.loads(item)
+                except (ValueError, RecursionError):
+                    pass
+            if isinstance(item, list):
+                flat += item[::-1]
+            elif name is None:
+                following.append(item)
+            elif isinstance(item, Mapping) and name in item:
+                following.append(item[name])
+        level = following
+    found = []
+    for item in level:
+        if isinstance(item, bool):
+            found.append(str(item).lower())
+        elif isinstance(item, (str, int, float)):
+            found += [word.strip() for word in str(item).split(",")]
+    return found
+
+
+def _no_gap(source: str, slots: list[Slot], parts: Iterable[str]) -> None:
+    named = {slot.part for slot in slots} - {IGNORED}
+    gap = [part for part in list(parts)[:len(named)] if part not in named]
+    if gap:
+        raise DefinitionError(f"{source!r}: names a later part without <{gap[0]}>")
+
+
+def _instances(found: dict[str, list[str]], slots: list[Slot], spelled: bool) -> tuple[list[dict[str, str]], bool]:
+    """Every combination of the names found for each part, and whether all of them could be read."""
+    found.pop(IGNORED, None)
+    for slot in slots:
+        if slot.part in found and not found[slot.part] and slot.default is not None:
+            found[slot.part] = [slot.default]
+    given = list(found.values())
+    if not (spelled and given and all(names and not any(not name or UNREADABLE.search(name) for name in names)
+                                      for names in given)):
+        return [], False
+    count = 1
+    for names in given:
+        count *= len(names)
+    if count > MAX_NAMES:
+        return [], False
+    return [dict(zip(found, names)) for names in product(*given)], True
+
+
 def _is_word(word: str, names: frozenset[str]) -> bool:
     return word.casefold() in names or re.split(r"[\\/]", word)[-1].casefold() in names
 
@@ -272,6 +366,7 @@ class Type:
         names = [part["name"] for part in self.parts]
         self.guard = _patterns(raw, "guard", names, skipped)
         self.starts = _patterns(raw, "starts", names, skipped)
+        self.tools = _patterns(raw, "tools", names, skipped, ToolPattern)
         for pattern in self.starts:
             named = {slot.part for slot in pattern.slots} - {IGNORED}
             if named and named != set(names):
@@ -281,18 +376,30 @@ class Type:
             raise DefinitionError("shared must be true or false")
         if self.shared and (self.pool or self.starts):
             raise DefinitionError("a shared type is one always-on instance, so it takes no pool and no starts")
+        # `tools` is stored only when used: versions without it refuse a definition that has the field.
         self.data = {"type": self.name, "about": self.about, "parts": self.parts, "pool": self.pool,
                      "guard": [p.source for p in self.guard], "starts": [p.source for p in self.starts],
-                     "listing": self.listing, **({"shared": True} if self.shared else {})}
+                     "listing": self.listing, **({"shared": True} if self.shared else {}),
+                     **({"tools": [p.source for p in self.tools]} if self.tools else {})}
         _limit(self.data)
 
     def overlap(self, other: "Type") -> tuple[str, str] | None:
-        """The first pair of patterns one command could match in both types."""
-        for mine in self.guard + self.starts:
-            for theirs in other.guard + other.starts:
-                if mine.overlaps(theirs):
-                    return mine.source, theirs.source
+        """The first pair of patterns one command or tool call could match in both types."""
+        for ours, others in ((self.guard + self.starts, other.guard + other.starts), (self.tools, other.tools)):
+            for mine in ours:
+                for theirs in others:
+                    if mine.overlaps(theirs):
+                        return mine.source, theirs.source
         return None
+
+    def sources(self) -> list[str]:
+        return [pattern.source for pattern in [*self.guard, *self.starts, *self.tools]]
+
+    def need(self, matched: tuple[list[dict[str, str]], bool], cwd: str, starts: bool, source: str) -> Need:
+        names, spelled = matched
+        keys = self.keys(names, cwd) if spelled else None
+        return Need(self.name, keys or [ledger_keys.root(self.name)], keys is not None,
+                    starts and keys is not None, source)
 
     def keys(self, names: list[dict[str, str]], cwd: str) -> list[str] | None:
         """The key of each instance, or None when one cannot be read."""
@@ -357,7 +464,7 @@ def _parts(raw: Any) -> list[dict[str, str]]:
     return parts
 
 
-def _patterns(raw: Mapping, field: str, parts: list[str], skipped: list[str] | None) -> list[Pattern]:
+def _patterns(raw: Mapping, field: str, parts: list[str], skipped: list[str] | None, make: type = Pattern) -> list:
     value = raw.get(field)
     if value is None:
         return []
@@ -366,7 +473,7 @@ def _patterns(raw: Mapping, field: str, parts: list[str], skipped: list[str] | N
     found = []
     for item in value:
         try:
-            found.append(Pattern(item, parts))
+            found.append(make(item, parts))
         except DefinitionError as error:
             if skipped is None or not isinstance(error, RemotePatternError):
                 raise DefinitionError(f"{field}: {error}") from error
@@ -409,9 +516,12 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
             matched = pattern.match(command)
             if matched is None:
                 continue
-            names, spelled = matched
-            keys = kind.keys(names, command.cwd) if spelled else None
-            need = Need(kind.name, keys or [ledger_keys.root(kind.name)], keys is not None,
-                        starts and keys is not None, pattern.source)
+            need = kind.need(matched, command.cwd, starts, pattern.source)
             found.setdefault((need.type, tuple(need.keys), need.spelled, need.starts, need.pattern), need)
     return list(found.values())
+
+
+def tool_needs(types: Mapping[str, Type], tool: str, arguments: Mapping, cwd: str = "") -> list[Need]:
+    """What one call to a tool that is not a shell needs, one entry per matching pattern."""
+    return [kind.need(matched, cwd, False, pattern.source) for kind in types.values() for pattern in kind.tools
+            if (matched := pattern.match(tool, arguments)) is not None]

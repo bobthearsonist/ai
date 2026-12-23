@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Hook that checks shell commands against the resource ledger.
+"""Hook that checks shell commands and MCP tool calls against the resource ledger.
 
-Sessions register resource types in the ledger, each with the command words that act on it
-(scripts/ledger_types.py). Before a shell tool call runs, the guard reads the ledger snapshot
-and denies a command that changes a resource the calling client session has not claimed
+Sessions register resource types in the ledger, each with the command words and tool calls that
+act on it (scripts/ledger_types.py). Before a call runs, the guard reads the ledger snapshot
+and denies one that changes a resource the calling client session has not claimed
 exclusively, naming the requests that would give it access.
 
 Subcommands:
   pre-tool     PreToolUse hook: JSON on stdin, decision JSON on stdout.
   session-end  SessionEnd hook: leave every ledger session of the client session.
-  check        Show what a command needs from the ledger.
+  check        Show what a command or tool call needs from the ledger.
   validate     Check the host file and the registered types; exit non-zero on errors.
   status       Show sessions, claims, instances and types (read-only).
   report       Summarise the guard log, including shadow-mode agreement with a reference guard.
@@ -22,7 +22,7 @@ Design rules:
   - Fail open: when the guard, the host file or the ledger read fails, allow the call and say so.
   - Never acquire access on the session's behalf: nothing could guarantee the release.
 
-It runs before every shell command, so modules only some paths need are imported there.
+It runs before every shell command and MCP tool call, so modules only some paths need are imported there.
 """
 from __future__ import annotations
 
@@ -253,8 +253,8 @@ def holder_lines(state: dict, mine: list[str], session: str, wanted: list[str], 
 
 
 def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Path, session_id: str,
-                powershell: bool) -> str:
-    """``unmet`` holds (need, keys with no claim, instances not recorded)."""
+                powershell: bool, noun: str = "command") -> str:
+    """``unmet`` holds (need, keys with no claim, instances not recorded). ``noun`` says what was denied."""
     rooms: dict[str, str] = {}  # each ledger session of this client session, and a room it is in
     for room in state.get("rooms", []):
         rooms.update((member, room["id"]) for member in room.get("members", []) if member in mine)
@@ -272,13 +272,15 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
         return next((claim["owner"] for claim in state.get("claims", []) if claim.get("owner") in rooms
                      and active(claim, ("held",)) and covered(keys_of(claim, exclusive_only=True), key)), session)
 
-    lines = ["Resource guard: this command changes a shared resource, so take access to it first."]
+    lines = [f"Resource guard: this {noun} changes a shared resource, so take access to it first."]
     for need, keys, starting in unmet:
         shown = ", ".join(f"`{key}`" for key in dict.fromkeys(keys + starting))
         lines.append(f"- `{need.type}` ({types[need.type].about}): needs {shown}.")
         if not need.spelled:
-            lines.append("  The command does not spell out which instance it acts on (a variable, --all or no "
-                         "name), so it needs the whole type. Naming the instance in the command avoids that.")
+            if types[need.type].shared and noun != "command":
+                continue  # there is only one instance to name
+            lines.append(f"  The {noun} does not spell out which instance it acts on (a variable, --all or no "
+                         f"name), so it needs the whole type. Naming the instance in the {noun} avoids that.")
     if not rooms:
         lines += ["", "This session has not joined the ledger. Join, then use the sessionId and roomId it returns:",
                   *coordinator_call(root, powershell, "join", purpose=PURPOSE, roomKey=wanted[0],
@@ -292,13 +294,13 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
         advice = ("Claim it all at once (you cannot wait while you hold an exclusive claim: if this is refused, "
                   "release what you hold and claim everything together with `wait`)" if holding
                   else "Claim it all at once (`wait` queues behind other sessions)")
-        lines += ["", advice + ", then run the command again:",
+        lines += ["", advice + f", then run the {noun} again:",
                   *call("claim", purpose=PURPOSE, **({} if holding else {"wait": {"timeoutMs": 60000}}),
                         resources=[{"kind": "key", "identity": key, "mode": "exclusive"} for key in missing])]
     shared = list(dict.fromkeys(need.type for need, _, _ in unmet if types[need.type].shared))
     if shared:
         lines += ["", f"Other sessions may rely on {', '.join(f'`{name}`' for name in shared)} without a claim. Before "
-                      "you run the command, warn them through your client or with this host message, and wait for "
+                      f"you run the {noun}, warn them through your client or with this host message, and wait for "
                       "objections:",
                   *coordinator_call(root, powershell, "message", sessionId=session, roomId=None,
                                     text="<what you will change and when>")]
@@ -310,8 +312,9 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
     held = holder_lines(state, mine, session, wanted, missing, call)
     if held:
         lines += ["", "In the way:", *held]
-    lines += ["", "If these words are wrong for this command, any session may change them at any time: edit "
-                  "`guard` or `starts` in the definition and register it again:"]
+    fields = "`guard` or `starts`" if noun == "command" else "`tools`"
+    lines += ["", f"If these words are wrong for this {noun}, any session may change them at any time: edit "
+                  f"{fields} in the definition and register it again:"]
     for name in dict.fromkeys(need.type for need, _, _ in unmet):
         definition = {k: v for k, v in types[name].data.items() if v not in (None, [])}
         request = {"sessionId": session, "definition": definition,
@@ -407,9 +410,18 @@ def shape(reason: str) -> dict:
     return {**decision, "hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}
 
 
+def is_shell(tool: str) -> bool:
+    return tool.casefold() in SHELL_TOOLS
+
+
+def log_text(event: dict) -> str:
+    """What the log says about a call. Other tools' arguments can hold form values or messages,
+    so they are left out altogether."""
+    return redact(event["tool_input"]["command"]) if is_shell(event["tool_name"]) else event["tool_name"][:400]
+
+
 def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[str]]:
-    """Return (deny output or None, log record or None, warnings) for one shell command."""
-    command = event["tool_input"]["command"]
+    """Return (deny output or None, log record or None, warnings) for one shell command or tool call."""
     root = root_path(host)
     try:
         state = read_ledger(root)
@@ -419,16 +431,23 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
     if state is None:
         return None, None, []
     types, warnings = ledger_types.load(state)
-    powershell = event["tool_name"].casefold() == "powershell"
-    needs = ledger_types.needs(types, command, event["cwd"], powershell)
+    if is_shell(event["tool_name"]):
+        noun, powershell = "command", event["tool_name"].casefold() == "powershell"
+        needs = ledger_types.needs(types, event["tool_input"]["command"], event["cwd"], powershell)
+    else:
+        # The printed requests need a shell; Claude Code has Bash on Windows too, other clients may not.
+        noun, powershell = "tool call", os.name == "nt" and event["client"] != "claude"
+        needs = ledger_types.tool_needs(types, event["tool_name"], event["tool_input"], event["cwd"])
     if not needs:
         return None, None, warnings
-    record = {"session": event["session_id"], "text": redact(command), "cwd": event["cwd"],
+    record = {"session": event["session_id"], "text": log_text(event), "cwd": event["cwd"],
               "tool": event["tool_name"], "client": event["client"],
               "types": list(dict.fromkeys(need.type for need in needs))}
+    if noun != "command":
+        record["patterns"] = [need.pattern for need in needs]
     session_id = event["session_id"]
     if not session_id:
-        output = {"systemMessage": f"Resource guard allowed a command on {', '.join(record['types'])} unchecked: "
+        output = {"systemMessage": f"Resource guard allowed a {noun} on {', '.join(record['types'])} unchecked: "
                                    "the hook got no session id."}
         return output, {**record, "decision": "allow-no-session"}, warnings
     mine = my_sessions(state, session_id)
@@ -451,7 +470,7 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
     refusal = engine_refusal(root)
     if refusal:
         return None, None, [f"Resource guard is off: the coordinator refuses the ledger at {root} ({refusal})."]
-    reason = deny_reason(unmet, types, state, mine, root, session_id, powershell)
+    reason = deny_reason(unmet, types, state, mine, root, session_id, powershell, noun)
     record["types"] = list(dict.fromkeys(need.type for need, _, _ in unmet))
     return shape(reason), {**record, "decision": "deny"}, warnings
 
@@ -510,8 +529,8 @@ def finish_reference(started) -> tuple[str, str]:
 
 def pre_tool(payload: dict, raw: str = "") -> dict | None:
     event = normalize(payload)
-    command = event["tool_input"].get("command")
-    if event["tool_name"].casefold() not in SHELL_TOOLS or not isinstance(command, str):
+    if not event["tool_name"] or (is_shell(event["tool_name"])
+                                  and not isinstance(event["tool_input"].get("command"), str)):
         return None
     try:
         host = ledger_registry.load()
@@ -538,7 +557,7 @@ def pre_tool(payload: dict, raw: str = "") -> dict | None:
     reference, reference_reason = finish_reference(started) if started is not None else (None, "")
     if record or reference in ("deny", "ask"):
         record = record or {"session": event["session_id"], "types": [], "cwd": event["cwd"],
-                            "tool": event["tool_name"], "client": event["client"], "text": redact(command)}
+                            "tool": event["tool_name"], "client": event["client"], "text": log_text(event)}
         log_event(host, {**record, "shadow": True, "ours": ours,
                          "our_reason": redact((output or {}).get("permissionDecisionReason", ""), 200),
                          **({"reference": reference, "reference_reason": reference_reason} if reference else {})})
@@ -602,11 +621,18 @@ def validate(host: dict) -> int:
     return 1 if problems else 0
 
 
-def check(host: dict, text: str, cwd: str, powershell: bool) -> int:
+def check(host: dict, text: str, cwd: str, tool: str) -> int:
     types, problems = ledger_types.load(read_ledger(root_path(host)) or {})
     for problem in problems:
         print(f"problem: {problem}")
-    for need in ledger_types.needs(types, text, cwd, powershell):
+    if is_shell(tool):
+        needs = ledger_types.needs(types, text, cwd, tool.casefold() == "powershell")
+    else:
+        arguments = json.loads(text)
+        if not isinstance(arguments, dict):
+            raise ValueError("a tool's arguments are one JSON object, such as {}")
+        needs = ledger_types.tool_needs(types, tool, arguments, cwd)
+    for need in needs:
         print(f"{need.type}: {', '.join(need.keys)}" + (" (starts)" if need.starts else "")
               + ("" if need.spelled else " (name not spelled)") + f"  <- {need.pattern}")
     return 0
@@ -704,9 +730,9 @@ def people(argv: list[str]) -> int:
     reporter.add_argument("--since", type=float, default=24, help="hours of log to read")
     reporter.add_argument("--min-samples", type=int, default=20, help="samples a type needs to count as proven")
     checker = sub.add_parser("check")
-    checker.add_argument("--tool", default="Bash")
+    checker.add_argument("--tool", default="Bash", help="Bash, PowerShell or the full name of an MCP tool")
     checker.add_argument("--cwd", default="")
-    checker.add_argument("text", help="the shell command")
+    checker.add_argument("text", help="the shell command, or an MCP tool's arguments as a JSON object")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -718,7 +744,7 @@ def people(argv: list[str]) -> int:
             return status(host)
         if args.command == "report":
             return report(host, args.since, args.min_samples)
-        return check(host, args.text, args.cwd, args.tool.casefold() == "powershell")
+        return check(host, args.text, args.cwd, args.tool)
     except (OSError, ValueError) as error:
         print(error)
         return 1

@@ -204,6 +204,79 @@ class MatchTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 3)
 
 
+def tool_keys(definition, tool, arguments, cwd="/w"):
+    found = ledger_types.tool_needs({definition.name: definition}, tool, arguments, cwd)
+    return [key for need in found for key in need.keys] if found else None
+
+
+class ToolTests(unittest.TestCase):
+    def test_a_definition_without_tools_is_stored_as_before(self):
+        plain = {"type": "x", "about": "a", "guard": ["labctl stop <name>"]}
+        self.assertNotIn("tools", Type(plain).data)
+        self.assertEqual(json.dumps(Type({**plain, "tools": []}).data), json.dumps(Type(plain).data))
+        full = kind(tools=["lab-mcp__stop   name=<name>"])
+        self.assertEqual(full.data["tools"], ["lab-mcp__stop name=<name>"])
+        self.assertEqual(Type(full.data).data, full.data)
+
+    def test_bad_patterns_are_refused_with_the_reason(self):
+        for pattern, reason in (("", "non-empty"), ("name=x", "tool's name"), ("<name> a=b", "tool's name"),
+                                ("mcp__.*", "literal"), ("stop now", "argument=value"), ("stop name=", "literal"),
+                                ("stop na$me=x", "argument=value"), ("stop a..b=x", "argument=value"),
+                                ("stop name=x.*", "literal"), ("stop name=<other>", "undeclared"),
+                                ("stop name=<name", "is not <part>")):
+            with self.assertRaisesRegex(DefinitionError, reason, msg=pattern):
+                kind(tools=[pattern])
+        with self.assertRaisesRegex(DefinitionError, "list"):
+            kind(tools="stop")
+        with self.assertRaisesRegex(DefinitionError, "without <ns>"):
+            kind(tools=["stop name=<name>"], parts=[{"name": "ns"}, {"name": "name"}])
+
+    def test_the_name_matches_whole_or_after_a_server_prefix(self):
+        stop = kind(tools=["lab-mcp__stop_all"])
+        for tool in ("lab-mcp__stop_all", "mcp__lab-mcp__stop_all", "mcp__gateway__lab-mcp__stop_all",
+                     "gateway-lab-mcp__stop_all", "MCP__Lab-MCP__Stop_All"):
+            self.assertEqual(tool_keys(stop, tool, {}), ["k3s:"], tool)
+        for tool in ("mcp__lab-mcp__stop", "mcp__other__stop_all", "mcp__mylab-mcp__stop_all", "lab-mcp__stop_all_now", ""):
+            self.assertIsNone(tool_keys(stop, tool, {}), tool)
+
+    def test_every_argument_must_match(self):
+        call = kind(tools=["call domain=core|host service=restart|stop"])
+        self.assertEqual(tool_keys(call, "call", {"domain": "Core", "service": "RESTART", "data": None}), ["k3s:"])
+        for arguments in ({"domain": "light", "service": "restart"}, {"domain": "core"}, {}, {"domain": None, "service": "stop"},
+                          {"domain": "core", "service": {"stop": 1}}):
+            self.assertIsNone(tool_keys(call, "call", arguments), arguments)
+        force = kind(tools=["drop force=true size=5"])
+        self.assertEqual(tool_keys(force, "drop", {"force": True, "size": 5}), ["k3s:"])
+        self.assertIsNone(tool_keys(force, "drop", {"force": False, "size": 5}))
+
+    def test_nested_values_lists_and_json_text(self):
+        install = kind(tools=["call data.entity_id=update.core|all"])
+        for data in ({"entity_id": "update.core"}, {"entity_id": ["update.x", "update.core"]}, '{"entity_id": "update.core"}',
+                     {"entity_id": "update.x, update.core"}, [{"entity_id": "all"}], {"entity_id": '["update.core"]'}):
+            self.assertEqual(tool_keys(install, "call", {"data": data}), ["k3s:"], data)
+        for data in ({"entity_id": "update.x"}, {}, None, "update.core", "{broken", {"entity_id": None}, "[" * 100_000):
+            self.assertIsNone(tool_keys(install, "call", {"data": data}), str(data)[:40])
+
+    def test_parts_name_the_instance(self):
+        stop = kind(tools=["stop box.name=lab-<name=main> force=<_>"])
+        self.assertEqual(tool_keys(stop, "stop", {"box": {"name": "lab-a"}}), ["k3s:a"])
+        self.assertEqual(tool_keys(stop, "stop", {"box": {"name": ["lab-a", "web", "lab-b"]}}), ["k3s:a", "k3s:b"])
+        self.assertEqual(tool_keys(stop, "stop", {}), ["k3s:main"])
+        self.assertIsNone(tool_keys(stop, "stop", {"box": {"name": "web"}}))
+        plain = kind(tools=["stop name=<name>"])
+        for arguments in ({}, {"name": ""}, {"name": "$X"}, {"name": [str(n) for n in range(65)]}):
+            self.assertEqual(tool_keys(plain, "stop", arguments), ["k3s:"], str(arguments)[:40])
+
+    def test_overlap(self):
+        for first, second, expected in (
+                ("lab__stop", "stop", True), ("lab__stop", "web__stop", False), ("stop", "start", False),
+                ("call domain=a", "call domain=b", False), ("call domain=a|b", "call domain=b service=x", True),
+                ("call domain=a", "call service=x", True), ("stop name=lab-<name>", "stop name=web", False)):
+            a, b = kind(tools=[first]), kind(name="b", tools=[second])
+            self.assertEqual((a.overlap(b) is not None, b.overlap(a) is not None), (expected, expected), (first, second))
+        self.assertIsNone(kind("stop now").overlap(kind(name="b", tools=["stop"])))
+
+
 class OverlapTests(unittest.TestCase):
     def test_overlap_compares_word_prefixes(self):
         for first, second, expected in (

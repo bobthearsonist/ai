@@ -139,9 +139,13 @@ version.
   instead, `~/.copilot/hooks/resource-coordination.json`, with the same
   `PreToolUse` and `SessionEnd` entries calling Copilot's installed copy:
   `sh "$HOME/.copilot/installed-plugins/<marketplace>/resource-coordination/hooks/run-guard.sh" pre-tool`.
-  Use plain tool names in the matcher (`Bash|PowerShell|Monitor`): Copilot
+  Use plain tool names in the shell entry's matcher (`Bash|PowerShell|Monitor`): Copilot
   compares those with its own and the Claude names, but treats any other matcher
-  as a case-sensitive regex against its own lowercase names. Copilot sends
+  as a case-sensitive regex against its own lowercase names. MCP tools need a second
+  `PreToolUse` entry with the same command: Copilot names them `<server>-<tool>`
+  (`mcpx-hub-mcp__restart` behind a gateway called `mcpx`), not `mcp__...`, so its
+  matcher is one regex per server, such as `mcpx-.*`. Check it with a call that a
+  registered type guards: a deny shows that the hook runs. Copilot sends
   Claude-style payloads to these hooks, so the guard's log records the client as
   `other`.
 

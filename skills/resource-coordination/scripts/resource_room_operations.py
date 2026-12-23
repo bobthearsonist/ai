@@ -181,8 +181,8 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                         aliases[old] = into
                 aliases[name] = into
                 _move_notes(state, name, into)
-                kept = {pattern.source for pattern in types[into].guard + types[into].starts}
-                dropped = [p.source for p in types[name].guard + types[name].starts if p.source not in kept]
+                kept = set(types[into].sources())
+                dropped = [source for source in types[name].sources() if source not in kept]
             else:
                 state["aliases"] = {old: target for old, target in aliases.items() if target != name}
             del state["types"][name]
