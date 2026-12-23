@@ -374,10 +374,73 @@ def stats(since=None):
     return 0
 
 
+def native_agents(copilot_home, opencode_dir, dry_run):
+    """Install a `local-worker` agent pinned to the local model in Copilot CLI and OpenCode.
+
+    Only adds or updates entries named local-worker; every other provider, model and
+    agent in those files is kept."""
+    m = model()
+    url = f"{BASE_URL}/v1"
+    prompt = mode_prompt("native")
+    desc = ("Runs a bounded task on the local model: test-run or log triage, codebase searches, "
+            "or a fully specified, test-backed change. Not for security, auth, crypto or secrets code.")
+    changes = []
+
+    def upsert(items, key, value, entry):
+        for i, item in enumerate(items):
+            if item.get(key) == value:
+                items[i] = entry
+                return
+        items.append(entry)
+
+    # Copilot CLI: a provider and model in providers.json, plus a personal agent pinned to it.
+    providers_path = copilot_home / "providers.json"
+    cfg = json.loads(providers_path.read_text()) if providers_path.exists() else {}
+    cfg.setdefault("providers", [])
+    cfg.setdefault("models", [])
+    upsert(cfg["providers"], "name", "local-worker", {"name": "local-worker", "type": "openai", "baseUrl": url})
+    upsert(cfg["models"], "id", m, {"id": m, "provider": "local-worker", "wireModel": m,
+                                     "maxPromptTokens": 65536, "maxOutputTokens": 8192})
+    changes.append((providers_path, json.dumps(cfg, indent=2) + "\n"))
+    changes.append((copilot_home / "agents" / "local-worker.agent.md",
+                    f"---\ndescription: {json.dumps(desc)}\ntools: [read, search, edit, shell]\n"
+                    f"model: local-worker/{m}\nmodel-policy: required\nstrict-tools-list: true\n---\n{prompt}"))
+
+    # OpenCode: a provider in opencode.json, plus an agent file. Denying `execute` turns off
+    # Code Mode; rules are deny-all first because the last matching rule wins.
+    oc_path = opencode_dir / "opencode.json"
+    oc = json.loads(oc_path.read_text()) if oc_path.exists() else {"$schema": "https://opencode.ai/config.json"}
+    oc.setdefault("provider", {})["local-worker"] = {
+        "npm": "@ai-sdk/openai-compatible", "name": "Local worker (Ollama)",
+        "options": {"baseURL": url}, "models": {m: {"name": m, "tool_call": True}}}
+    changes.append((oc_path, json.dumps(oc, indent=2) + "\n"))
+    rules = ['  - { action: "*", resource: "*", effect: deny }']
+    rules += [f'  - {{ action: {a}, resource: "*", effect: allow }}' for a in ("read", "glob", "grep", "edit", "shell")]
+    changes.append((opencode_dir / "agents" / "local-worker.md",
+                    f"---\ndescription: {json.dumps(desc)}\nmode: subagent\nsteps: 12\nmodel: local-worker/{m}\n"
+                    "permissions:\n" + "\n".join(rules) + "\n---\n" + prompt))
+
+    for path, text in changes:
+        before = path.read_text() if path.exists() else None
+        state = "unchanged" if before == text else ("update" if before is not None else "create")
+        print(f"{state:9} {path}")
+        if not dry_run and state != "unchanged":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    if dry_run:
+        print("(dry run: nothing written)")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="local-worker")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor", help="check Ollama, the model and the backend CLIs")
+    na = sub.add_parser("native-agents", help="install local-worker agents pinned to the local model "
+                                              "in Copilot CLI and OpenCode")
+    na.add_argument("--copilot-home", default=os.environ.get("COPILOT_HOME", str(Path.home() / ".copilot")))
+    na.add_argument("--opencode-dir", default=str(Path.home() / ".config/opencode"))
+    na.add_argument("--dry-run", action="store_true")
     st = sub.add_parser("stats", help="summarise the run log")
     st.add_argument("--since", help="only runs on or after this date (YYYY-MM-DD)")
     common = argparse.ArgumentParser(add_help=False)
@@ -401,6 +464,9 @@ def main():
 
     if args.cmd == "doctor":
         sys.exit(doctor())
+    if args.cmd == "native-agents":
+        sys.exit(native_agents(Path(args.copilot_home).expanduser(), Path(args.opencode_dir).expanduser(),
+                               args.dry_run))
     if args.cmd == "stats":
         sys.exit(stats(args.since))
     resuming = args.cmd == "continue"

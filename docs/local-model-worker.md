@@ -43,6 +43,23 @@ load into the worker.
 `implement` also allows editing. The wrapper re-runs `--test-cmd` itself after every run
 and logs each run to `LOCAL_WORKER_STATE/runs.jsonl`.
 
+## Native agents in Copilot CLI and OpenCode
+
+`local-worker native-agents [--dry-run]` installs a `local-worker` agent pinned to the local
+model in both clients, reading the model and URL from `LOCAL_WORKER_MODEL` and
+`LOCAL_WORKER_BASE_URL`. It adds or updates only entries named `local-worker` and keeps
+everything else in those files:
+
+| Client | What it writes |
+|---|---|
+| Copilot CLI | a `local-worker` provider and model in `providers.json`, and `agents/local-worker.agent.md` with `model: local-worker/<model>` and `model-policy: required`, under `COPILOT_HOME` (default `~/.copilot`) |
+| OpenCode | a `local-worker` provider in `opencode.json`, and `agents/local-worker.md` (Code Mode off, deny-all-first permissions, a step cap) |
+
+Re-run it after changing the model. Copilot CLI offers a discovered Ollama model only in the
+interactive `/model` picker, so the agent's pin needs the `providers.json` entry. A Copilot
+session that runs without a GitHub sign-in also needs the local model as its session model
+(`--model local-worker/<model>`).
+
 ## Measuring whether it saves tokens
 
 Every run is logged to `LOCAL_WORKER_STATE/runs.jsonl`. `local-worker stats [--since YYYY-MM-DD]`
