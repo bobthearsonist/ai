@@ -16,7 +16,7 @@ Delegate only when what comes back to you is much smaller than what the worker c
 
 | Mode | Use when | Worker may |
 |---|---|---|
-| `investigate` (default) | finding where something is handled, all callers, a bug's root cause from a symptom, triaging a log | read, search, run `--test-cmd` and read-only git; never edit |
+| `investigate` (default) | finding where something is handled, all callers, a bug's root cause from a symptom, triaging a log | read, search and run `--test-cmd`; never edit |
 | `verify` | running a test suite and explaining every failure | the same as investigate |
 | `implement` | ALL of: complete spec with no design choices left; a test command checks it (write the acceptance test first if none exists); 3 files or fewer and about 150 changed lines or fewer; one objective; about 30+ changed lines with a brief much shorter than the code | also edit files in the worktree |
 
@@ -33,7 +33,7 @@ Run `scripts/local-worker` from this skill's directory (Python 3, standard libra
 local-worker doctor
 local-worker investigate|verify|implement [--backend claude|opencode|completion] \
   [--test-cmd "<exact test command>"] <worktree> <brief-file-or-text>
-local-worker continue <session> [--backend B] [--mode M] [--test-cmd "..."] <worktree> "<rework note>"
+local-worker continue <session> [--backend B] [--test-cmd "..."] <worktree> "<rework note>"
 ```
 
 - Configure with environment keys: `LOCAL_WORKER_MODEL` (required), `LOCAL_WORKER_BASE_URL`,
@@ -41,8 +41,8 @@ local-worker continue <session> [--backend B] [--mode M] [--test-cmd "..."] <wor
   stop and tell the user which.
 - `implement` needs a clean git worktree outside `~/.claude`: create one per task.
 - Brief: goal, files, exact behaviour, constraints ("don't change the tests"). Pass the exact
-  test command as `--test-cmd`; it is the only non-git command the worker may run, and the
-  wrapper re-runs it afterwards.
+  test command as `--test-cmd`; it is the only shell command the worker may run, and the
+  wrapper re-runs it afterwards. `continue` reuses the session's mode and test command.
 - Tell the user in one line when you delegate and in which mode.
 
 ## Check the result
