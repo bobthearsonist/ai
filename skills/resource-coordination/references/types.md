@@ -113,6 +113,9 @@ pattern's words in order.
 - A script is written by its file name (`labctl.py`); the pattern also matches it
   run through `python`, `node` or a shell. A pattern cannot start with the
   interpreter, or with a wrapper such as `sudo`, `bash` or `cd`.
+- `ssh <host> <command>` names a command on another machine. Write the host without a
+  user name or port, and the command without ssh's options, `sudo` or a folder: the
+  guard leaves those out of what it reads, so a pattern with them is refused.
 
 The name cannot be read when the command spells it with `$`, a wildcard or a
 substitution, uses `-a` or `--all`, takes it from `xargs`, or the pattern has no

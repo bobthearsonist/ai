@@ -33,14 +33,15 @@ WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"
                    "--package"},
             "gsudo": {"-u"},
             "env": {"-u", "-C", "--chdir"}, "time": {"-o", "-f"}, "nice": {"-n"}, "nohup": set(),
-            "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
+            "sshpass": {"-p", "-f", "-d", "-P"}, "winpty": set(), "setsid": set(), "stdbuf": {"-i", "-o", "-e"}, "command": set(),
             "watch": {"-n", "--interval"}, "npx": {"-p", "--package"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"},
             "xargs": {"-n", "-I", "-P", "-L", "-d", "-E", "-s", "--max-args", "--max-procs", "--delimiter"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 POWERSHELLS = {"pwsh", "powershell"}
-SHELL_NAME = re.compile(r"\b(?:ba|z|da|s)?sh\b", re.I)
+SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b|(?<![\w.-])ssh(?![\w-])", re.I)
 SSH_VALUES = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh's one-letter options that take a value
+SSH_ADDRESS = re.compile(r"ssh://(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::\d*)?/?", re.I)
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
 SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
 BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
@@ -75,7 +76,7 @@ def commands(text: str, cwd: str = "", powershell: bool = False,
         if programs is not None and program not in programs and not interpreter:
             continue
         if program == "ssh":
-            found += remote_commands(head[first.end():], where)
+            found += remote_commands(head[first.end():], where, powershell)
             continue
         args = arguments(head[first.end():]) if first else []
         forms = [Command(program, args, where)]
@@ -135,8 +136,8 @@ def split_command(command: str, powershell: bool = False) -> list[str]:
     """Split a shell command on unquoted ; & | and newlines, so each part is judged alone.
 
     Line continuations are joined and comments dropped. A heredoc or here-string body is
-    handed to the shell that opens it or that it is piped to, as one quoted argument, so
-    `bash <<EOF ... EOF` reads as `bash '<body>'`; any other program only reads it as text.
+    handed to the shell (or ssh) that opens it or that it is piped to, as a here-string, so
+    `bash <<EOF ... EOF` reads as `bash <<<'<body>'`; any other program only reads it as text.
     """
     parts, unterminated = _split(command, powershell, False)
     if unterminated and not powershell:
@@ -170,7 +171,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
                 at -= 1
                 reader = at if SHELL_NAME.search(parts[at]) else reader if piped[at] else None
             if reader is not None:
-                added.setdefault(reader, []).append(" " + quoted_word(body))
+                added.setdefault(reader, []).append(" <<<" + quoted_word(body))
 
     while i < len(command):
         char = command[i]
@@ -247,9 +248,11 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
                     if not quoted:  # the shell runs substitutions in an unquoted heredoc
                         extra += [p for inner in substitutions("\n".join(body), False, quoted=True)
                                   for p in split_command(inner)]
-                    bodies.append((opened, "\n".join(body)))
+                    bodies.append((opened, "\n".join(body) if quoted else expanded_heredoc("\n".join(body))))
                 fold(bodies)
                 heredocs = []
+        elif char == "&" and (command[i - 1:i] in ("<", ">") or command[i + 1:i + 2] == ">"):
+            current.append(char)  # part of a redirection, as in `2>&1`
         elif char in ";&|":
             flush(char == "|" and "|" not in (command[i - 1:i], command[i + 1:i + 2]))
         else:
@@ -460,32 +463,45 @@ def inner_script(head: str) -> tuple[str, bool] | None:
     return (script, name not in SHELLS) if script else None
 
 
-def remote_commands(text: str, cwd: str) -> list[Command]:
+def remote_commands(text: str, cwd: str, powershell: bool = False, depth: int = 1) -> list[Command]:
     """Each command an ssh call runs on its host, as `ssh <host> <command>`.
 
     The program stays `ssh`, so a pattern for a local tool never matches another machine's.
-    ssh's own options and the user name are dropped, so one host has one name.
+    ssh's own options, the user name and the port are dropped, so one host has one name.
     """
-    words, host, index = arguments(text), None, 0
+    if depth > MAX_NESTING:
+        return []
+    words, body = expanded_words(text, powershell)
+    host, index = None, 0
     while index < len(words):
         word = words[index]
         if word.startswith("-") and len(word) > 1:
             takes = next((n for n, letter in enumerate(word[1:], 1) if letter in SSH_VALUES), None)
             index += 2 if takes == len(word) - 1 else 1
         elif host is None:
-            host, index = word.rsplit("@", 1)[-1], index + 1
+            address = SSH_ADDRESS.fullmatch(word)
+            host, index = address.group(1) if address else word.rsplit("@", 1)[-1], index + 1
         else:
             break
     if host is None:
         return []
-    found = [Command("ssh", [host], cwd)]
-    # A later word with spaces is a script for the shell before it, as in `ssh box bash <<EOF`.
-    script = words[index:index + 1] + [quoted_word(w) if re.search(r"\s", w) else w for w in words[index + 1:]]
-    for head, _ in _walk(" ".join(script), "", False, 1):
+    # ssh joins its words with spaces and the shell on the host reads the result again.
+    script = " ".join(words[index:])
+    if body is not None:
+        script = f"{script} <<<{quoted_word(body)}" if script.strip() else body
+    found = []
+    for head, folder in _walk(script, "", False, depth):
         first = WORD.match(head)
-        if first:
-            found.append(Command("ssh", [host, bare_name(first.group(1)), *arguments(head[first.end():])], cwd))
-    return found if len(found) == 1 else found[1:]
+        program = bare_name(first.group(1)) if first else ""
+        if program == "ssh":
+            found += remote_commands(head[first.end():], folder, False, depth + 1)
+        elif program:
+            args = arguments(head[first.end():])
+            found.append(Command("ssh", [host, program, *args], folder))
+            at = script_index(args) if INTERPRETER.fullmatch(program) else None
+            if at is not None:
+                found.append(Command("ssh", [host, bare_name(args[at]), *args[at + 1:]], folder))
+    return found or [Command("ssh", [host], cwd)]
 
 
 def script_index(args: list[str]) -> int | None:
@@ -511,6 +527,97 @@ def shell_words(text: str) -> list[str] | None:
         return list(lexer)
     except ValueError:
         return None
+
+
+def expanded_words(text: str, powershell: bool) -> tuple[list[str], str | None]:
+    """The words a program is given, with quotes and escapes resolved and redirections
+    dropped, and the text of a heredoc or here-string. A substitution becomes `$_`."""
+    words: list[str] = []
+    word: list[str] | None = None
+    body, target = None, ""  # target: the redirection whose word comes next
+    escape = "`" if powershell else "\\"
+    double, i = False, 0
+
+    def finish() -> None:
+        nonlocal word, body, target
+        if word is not None:
+            if target == "<<<":
+                body = "".join(word)
+            elif not target:
+                words.append("".join(word))
+            word, target = None, ""
+
+    while i < len(text):
+        char = text[i]
+        if not double and char.isspace():
+            finish()
+            i += 1
+            continue
+        if not double and (char in "<>" or text.startswith("&>", i)) and text[i + 1:i + 2] != "(":
+            if word and "".join(word).isdigit() or word == ["*"]:
+                word = None  # the stream of `2>file`
+            finish()
+            end = i
+            while end < len(text) and text[end] in "<>&":
+                end += 1
+            target, i = text[i:end], end
+            continue
+        word = [] if word is None else word
+        end = substitution_end(text, i, powershell, double)
+        if end is not None:
+            word.append("$_")
+            i = end
+        elif char == escape and i + 1 < len(text):
+            following = text[i + 1]
+            word.append(following if powershell or not double or following in '"\\$`' else char + following)
+            i += 2
+        elif char == '"':
+            double = not double
+            i += 1
+        elif char == "'" and not double:
+            ansi = not powershell and word[-1:] == ["$"]
+            if ansi:
+                word.pop()
+            i += 1
+            while i < len(text) and text[i] != "'":
+                if ansi and text[i] == "\\":
+                    i += 1
+                    word.append({"n": "\n", "t": "\t"}.get(text[i:i + 1], text[i:i + 1]))
+                else:
+                    word.append(text[i])
+                i += 1
+            i += 1
+        else:
+            word.append(char)
+            i += 1
+    finish()
+    return words, body
+
+
+def substitution_end(text: str, i: int, powershell: bool, quoted: bool) -> int | None:
+    """The index after the substitution that starts at ``i``, or None when none does."""
+    if text.startswith("$(", i) or (not powershell and not quoted and text[i:i + 2] in ("<(", ">(")):
+        return closing(text, i + 2, powershell) + 1
+    if text[i] != "`" or powershell:
+        return None
+    i += 1
+    while i < len(text) and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return i + 1
+
+
+def expanded_heredoc(body: str) -> str:
+    """An unquoted heredoc's body as its reader sees it, with `$_` for each substitution."""
+    kept, i = [], 0
+    while i < len(body):
+        if body[i] == "\\" and body[i + 1:i + 2] in ("$", "`", "\\"):
+            kept.append(body[i + 1])
+            i += 2
+            continue
+        end = substitution_end(body, i, False, True)
+        kept.append(body[i] if end is None else "$_")
+        i = i + 1 if end is None else end
+    return "".join(kept)
 
 
 def arguments(text: str) -> list[str]:
