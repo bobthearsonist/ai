@@ -157,6 +157,22 @@ class TypeTests(harness.Case):
         session.refused("inspect", "State")
         self.assertIn("integrity", self.guard(session, "labctl stop one")["systemMessage"])
 
+    def test_an_alias_is_one_key_for_claims_notes_and_the_guard(self):
+        first, second = self.host.client("a"), self.host.client("b")
+        server = {"type": "server", "about": "servers", "parts": [{"name": "host"}],
+                  "via": [{"command": "ssh <host>", "shell": True, "guard": ["labctl stop <_>"]}]}
+        generation = self.register(first, server)["type"]["generation"]
+        held = first.call("claim", resources=[key("server:10.0.0.2")])["claimId"]
+        named = {**server, "parts": [{"name": "host", "aliases": {"nas": ["10.0.0.2"]}}]}
+        change = dict(definition=named, expectedGeneration=generation, reason="one server, two names")
+        first.refused("register", "Conflict", **change)
+        first.call("release", claimIds=[held])
+        first.call("register", **change)
+        first.call("claim", resources=[key("server:10.0.0.2")])
+        second.refused("claim", "Conflict", resources=[key("server:nas")])
+        self.assertFalse(self.guard(first, "ssh nas 'labctl stop one'"))
+        self.denied(second, "ssh 10.0.0.2 'labctl stop one'", "server:nas")
+
     def test_merging_names_the_words_the_target_lacks(self):
         session = self.host.client("a")
         self.register(session, BROKER)

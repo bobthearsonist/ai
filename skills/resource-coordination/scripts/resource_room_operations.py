@@ -65,9 +65,9 @@ def _live_keys(state: dict[str, Any], name: str) -> list[str]:
 def _fits(key: str, kind: ledger_types.Type) -> bool:
     try:
         ledger_keys.check_parts(key, kind.data)
+        return ledger_keys.settle(key, kind.data) == key
     except ledger_keys.KeyFormatError:
         return False
-    return True
 
 
 def _refuse_in_use(ledger: Ledger, state: dict[str, Any], name: str, kind: ledger_types.Type | None,
@@ -130,8 +130,8 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                 fail("Overlap", f"{name!r} pattern {pair[0]!r} and type {other!r} pattern {pair[1]!r} can match one "
                      f'command. Use type {other!r}, or pass distinctFrom: {{"{other}": "<why they differ>"}}.',
                      data={"type": ledger.type_entry(state, kind)})
-        if current is not None and (current.pool != new.pool or [(p["name"], p["kind"]) for p in current.parts]
-                                    != [(p["name"], p["kind"]) for p in new.parts]):
+        if current is not None and (current.pool != new.pool or [(p["name"], p["kind"], p.get("aliases")) for p in current.parts]
+                                    != [(p["name"], p["kind"], p.get("aliases")) for p in new.parts]):
             _refuse_in_use(ledger, state, name, current, "its parts and pool cannot change")
         if current is None:  # version 0.5.0 lets sessions use keys of a type before it is registered
             unfit = next((key for key in _live_keys(state, name) if not _fits(key, new)), None)
@@ -143,6 +143,7 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
             ledger.require_pool(state, new.pool, "instance", owner, True)
         state["types"][name] = {"definition": new.data, "generation": generation + 1 if isinstance(generation, int)
                                 else 1, "by": owner, "at": at, "reason": reason, "distinctFrom": distinct}
+        _move_notes(state, name, name, new)
         for instance in state["instances"]:
             if instance["type"] == name:  # recorded before the type was registered here
                 instance["pool"] = new.pool
@@ -180,7 +181,7 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                     if target == name:
                         aliases[old] = into
                 aliases[name] = into
-                _move_notes(state, name, into)
+                _move_notes(state, name, into, types[into])
                 kept = set(types[into].sources())
                 dropped = [source for source in types[name].sources() if source not in kept]
             else:
@@ -199,9 +200,12 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
         return {"removed": name, "into": into, "dropped": dropped}
 
 
-def _move_notes(state: dict[str, Any], old: str, new: str) -> None:
+def _move_notes(state: dict[str, Any], old: str, new: str, kind: ledger_types.Type) -> None:
+    """Keep notes under the keys that type ``new`` uses, which its aliases can change."""
     for key in [item for item in state["notes"] if item.startswith(old + ":")]:
-        target = new + key[len(old):]
+        target = ledger_keys.settle(new + key[len(old):], kind.data)
+        if target == key:
+            continue
         merged = sorted(state["notes"].get(target, []) + state["notes"].pop(key), key=lambda item: item["at"])
         state["notes"][target] = merged[-NOTE_LIMIT:]
 

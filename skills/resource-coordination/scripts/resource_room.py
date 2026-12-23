@@ -1176,6 +1176,7 @@ class Ledger:
                 self.unregistered(types, kind)
             key = kind + ":" + rest
             ledger_keys.check_parts(key, types[kind].data)
+            key = ledger_keys.settle(key, types[kind].data)
         except ledger_keys.KeyFormatError as error:
             fail("Invalid", str(error))
         return key

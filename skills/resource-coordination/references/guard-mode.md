@@ -8,7 +8,8 @@ claims do not expire.
 
 It checks shell tools (`Bash`, `PowerShell`, `Monitor`) and MCP tools, not file
 edits. It matches a command against the `guard` and `starts` patterns of the
-[registered types](types.md), and an MCP call's name and arguments against their
+[registered types](types.md), a command carried to another machine or container against
+their [`via`](types.md#via) entries, and an MCP call's name and arguments against their
 [`tools`](types.md#tools) patterns. Each key the command or call names needs your exclusive
 claim, `held` or `attention` and not suspended by a frozen barrier. A shared
 claim is not enough. A `starts` command also needs the instance recorded with
@@ -33,7 +34,7 @@ A deny names:
 Make those requests, or wait. Never get the same effect another way.
 
 When the words are wrong for the call (it only reads, or it acts on something
-else), change `guard`, `starts` or `tools` with that `register` call and a `reason`. Any
+else), change `guard`, `starts`, `via` or `tools` with that `register` call and a `reason`. Any
 session may, even while the type is in use.
 
 ## How a command is read
@@ -45,10 +46,9 @@ session may, even while the type is in use.
   backticks and script blocks, in `bash -c`, `pwsh -Command` and `cmd /c`, and in
   a heredoc fed to a shell. Text that is only quoted, searched or printed is not a
   command.
-- The commands an `ssh` call runs on its host are each read as `ssh <host> <command>`,
-  quoted, from a heredoc or through a second `ssh`, without ssh's own options, the user name,
-  the port or wrappers such as `sudo`. Only a pattern that starts with `ssh` matches them, so a pattern for a local tool
-  never matches another machine's.
+- What a command such as `ssh` or `kubectl exec` runs on its target is read only when a type
+  declares that carrier in [`via`](types.md#via). It is then read by these same rules, and
+  never matches a pattern for this machine.
 - `cd`, `pushd`, `popd` and `Set-Location` set the folder for later commands, up to the
   end of a Bash subshell.
 - A `PowerShell` call is read with PowerShell quoting.
@@ -109,9 +109,9 @@ A change gets past the guard when it is made inside a script, through an alias, 
 an ID no pattern names, through an MCP argument no pattern names (a device or area
 instead of an entity), from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
-`find -exec`, `wsl`, a less common wrapper (`doas`, `ionice`), or text
-piped into a shell. It misreads an `ssh` call whose options are in a variable
-(`ssh $OPTS host ...`), and misses `autossh` and a remote `su -c`. It does not read the arms
+`find -exec`, a carrier no type declares in `via`, a less common wrapper (`doas`, `ionice`), or text
+piped into a shell. It misreads a carrier whose options are in a variable
+(`ssh $OPTS host ...`), and misses a remote `su -c`. It does not read the arms
 of a `case`, a command written after its redirection (`2>log cmd`), nor the folder
 given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

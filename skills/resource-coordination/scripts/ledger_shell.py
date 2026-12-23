@@ -11,7 +11,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
-from typing import Collection, Iterator, NamedTuple
+from typing import Collection, Iterator, Mapping, NamedTuple
 
 MAX_COMMAND = 100_000  # characters read of one tool call
 MAX_FOLDER = 4096      # a longer working directory counts as unknown
@@ -41,8 +41,6 @@ WRAPPERS = {"sudo": {"-u", "-nu", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t"
 SHELLS = {"bash", "sh", "zsh", "dash"}
 POWERSHELLS = {"pwsh", "powershell"}
 SHELL_NAME = re.compile(r"\b(?:ba|z|da)?sh\b", re.I)
-SSH_VALUES = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh's one-letter options that take a value
-SSH_ADDRESS = re.compile(r"ssh://(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::\d*)?/?", re.I)
 INTERPRETER = re.compile(r"python[\d.]*|py|node|" + "|".join(sorted(SHELLS | POWERSHELLS)))
 SCRIPT = re.compile(r"[^-].*\.(?:py|js|mjs|cjs|ts|sh|ps1)", re.I | re.S)
 BLOCK = re.compile(r"(?<=[\s)])\{(?=\s)")
@@ -57,11 +55,15 @@ class Command(NamedTuple):
     program: str     # bare name: no folder, no .exe, lower case
     args: list[str]  # quotes removed, redirections dropped
     cwd: str         # "" when unknown
+    given: tuple[list[str], str | None] | None = None  # for a carrier: `expanded_words` of its arguments
 
 
 def commands(text: str, cwd: str = "", powershell: bool = False,
-             programs: Collection[str] | None = None) -> list[Command]:
+             programs: Collection[str] | None = None, carriers: Mapping[str, bool] = {}) -> list[Command]:
     """The commands ``text`` runs, in order. ``programs`` limits the result to those bare names.
+
+    ``carriers`` are programs that may run a command somewhere else, and whether a shell there
+    reads it. What they carry is not a command of this machine: see ``carried_commands``.
 
     Calls to the coordinator and the guard are left out, so no rule can stop one.
     """
@@ -70,27 +72,37 @@ def commands(text: str, cwd: str = "", powershell: bool = False,
     if programs is not None and not any(name in folded for name in programs):
         return []
     found = []
-    for head, where in _walk(text, cwd, powershell, 0):
-        first = WORD.match(head)
-        program = bare_name(first.group(1)) if first else ""
-        interpreter = INTERPRETER.fullmatch(program) is not None
-        if programs is not None and program not in programs and not interpreter:
-            continue
-        if program == "ssh":
-            found += remote_commands(head[first.end():], where, powershell)
-            continue
-        args = arguments(head[first.end():]) if first else []
-        forms = [Command(program, args, where)]
-        script = script_index(args) if interpreter else None
-        if script is not None:  # `python3 tools/app.py stop` also reads as `app.py stop`
-            forms.append(Command(bare_name(args[script]), args[script + 1:], where))
+    for head, where in _walk(text, cwd, powershell, 0, _readers(carriers)):
+        forms = _forms(head, where, powershell, carriers, programs)
         if not any(form.program in COORDINATOR_SCRIPTS for form in forms):
             found += [form for form in forms if programs is None or form.program in programs]
     return found
 
 
-def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[str, str]]:
-    """Every command as (text from its command word, working directory)."""
+def _forms(head: str, cwd: str, powershell: bool, carriers: Mapping[str, bool],
+           programs: Collection[str] | None = None) -> list[Command]:
+    """The command that starts ``head``, and again without its interpreter when it runs a script."""
+    first = WORD.match(head)
+    program = bare_name(first.group(1)) if first else ""
+    interpreter = INTERPRETER.fullmatch(program) is not None
+    if not program or (programs is not None and program not in programs and not interpreter):
+        return []
+    rest = head[first.end():]
+    args = arguments(rest)
+    forms = [Command(program, args, cwd, expanded_words(rest, powershell) if program in carriers else None)]
+    script = script_index(args) if interpreter else None
+    if script is not None:  # `python3 tools/app.py stop` also reads as `app.py stop`
+        forms.append(Command(bare_name(args[script]), args[script + 1:], cwd))
+    return forms
+
+
+def _readers(carriers: Mapping[str, bool]) -> frozenset[str]:
+    return frozenset(name for name, shell in carriers.items() if shell)
+
+
+def _walk(text: str, cwd: str, powershell: bool, depth: int, readers: frozenset[str]) -> Iterator[tuple[str, str]]:
+    """Every command as (text from its command word, working directory). ``readers`` are the
+    carriers whose target runs the text on their standard input."""
     if depth > MAX_NESTING:
         return
     if powershell:
@@ -109,9 +121,9 @@ def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[s
             cwd = outer[max(opened, -len(outer))]
             del outer[opened:]
 
-    for part in split_command(text, powershell):
+    for part in split_command(text, powershell, readers):
         for inner in substitutions(part, powershell):
-            yield from _walk(inner, cwd, powershell, depth + 1)
+            yield from _walk(inner, cwd, powershell, depth + 1, readers)
         masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), part)
         starts = [0] + [m.end() for m in (POWERSHELL_BLOCK if powershell else BLOCK).finditer(masked)]
         for start, end in zip(starts, starts[1:] + [len(part) + 1]):
@@ -127,27 +139,27 @@ def _walk(text: str, cwd: str, powershell: bool, depth: int) -> Iterator[tuple[s
                 yield head + (" $xargs" if piped else ""), cwd
                 script = inner_script(head)
                 if script:
-                    yield from _walk(script[0], cwd, script[1], depth + 1)
+                    yield from _walk(script[0], cwd, script[1], depth + 1, readers)
             brackets(masked[command_at:end - 1])
 
 
 # Splitting -----------------------------------------------------------------
 
-def split_command(command: str, powershell: bool = False) -> list[str]:
+def split_command(command: str, powershell: bool = False, readers: frozenset[str] = frozenset()) -> list[str]:
     """Split a shell command on unquoted ; & | and newlines, so each part is judged alone.
 
     Line continuations are joined and comments dropped. A heredoc or here-string body is
-    handed to the shell (or ssh) that opens it or that it is piped to, as a here-string, so
+    handed to the shell (or one of ``readers``) that opens it or that it is piped to, as a here-string, so
     `bash <<EOF ... EOF` reads as `bash <<<'<body>'`; any other program only reads it as text.
     """
-    parts, unterminated = _split(command, powershell, False)
+    parts, unterminated = _split(command, powershell, False, readers)
     if unterminated and not powershell:
         # `"C:\dir\"` is a Windows path, not an escaped quote that swallows the rest.
-        parts = _split(command, powershell, True)[0]
+        parts = _split(command, powershell, True, readers)[0]
     return parts
 
 
-def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[str], bool]:
+def _split(command: str, powershell: bool, windows_paths: bool, readers: frozenset[str]) -> tuple[list[str], bool]:
     parts, current, quote, i = [], [], None, 0
     piped: list[bool] = []  # per part, whether its output feeds the next one
     opened_at = 0   # where the current quoted string began
@@ -170,7 +182,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
         for opened, body in reversed(bodies):
             while at > opened:
                 at -= 1
-                reader = at if reads_scripts(parts[at]) else reader if piped[at] else None
+                reader = at if reads_scripts(parts[at], readers) else reader if piped[at] else None
             if reader is not None:
                 added.setdefault(reader, []).append(" <<<" + quoted_word(body))
 
@@ -206,7 +218,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
             end = len(command) if end < 0 else end
             body = command[command.index("\n", i) + 1:end]
             if mark == '"':
-                extra += [p for inner in substitutions(body, True, quoted=True) for p in split_command(inner, True)]
+                extra += [p for inner in substitutions(body, True, quoted=True) for p in split_command(inner, True, readers)]
             current.append(quoted_word(body))
             i = end + 3
             continue
@@ -248,7 +260,7 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
                         body.append(line)
                     if not quoted:  # the shell runs substitutions in an unquoted heredoc
                         extra += [p for inner in substitutions("\n".join(body), False, quoted=True)
-                                  for p in split_command(inner)]
+                                  for p in split_command(inner, False, readers)]
                     bodies.append((opened, "\n".join(body) if quoted else expanded_heredoc("\n".join(body))))
                 fold(bodies)
                 heredocs = []
@@ -266,19 +278,25 @@ def _split(command: str, powershell: bool, windows_paths: bool) -> tuple[list[st
     return [part.strip() for part in parts if part.strip()] + extra, quote is not None
 
 
-def reads_scripts(part: str) -> bool:
-    """Whether a command may run what it reads: a shell anywhere in it, or ssh as its program."""
+def reads_scripts(part: str, readers: frozenset[str]) -> bool:
+    """Whether a command may run what it reads: a shell anywhere in it, or one of ``readers`` as its program."""
     if SHELL_NAME.search(part):
         return True
-    if "ssh" not in part.casefold():
+    folded = part.casefold()
+    if not any(name in folded for name in readers):
         return False
     first = WORD.match(strip_wrappers(part.rsplit("$(", 1)[-1])[0])
-    return first is not None and bare_name(first.group(1)) == "ssh"
+    return first is not None and bare_name(first.group(1)) in readers
 
 
 def quoted_word(text: str) -> str:
     """``text`` as one single-quoted word; ``inner_script`` undoes it."""
     return "'" + text.replace("'", QUOTE_IN_QUOTES) + "'"
+
+
+def plain_word(text: str) -> str:
+    """``text`` as one word, quoted only when a shell would read it differently."""
+    return text if re.fullmatch(r"[\w@%+=:,./-]+", text) else quoted_word(text)
 
 
 def within_block(head: str) -> str:
@@ -472,47 +490,26 @@ def inner_script(head: str) -> tuple[str, bool] | None:
     return (script, name not in SHELLS) if script else None
 
 
-def remote_commands(text: str, cwd: str, powershell: bool = False, depth: int = 1) -> list[Command]:
-    """Each command an ssh call runs on its host, as `ssh <host> <command>`.
+def carried_commands(words: list[str], body: str | None, shell: bool, carriers: Mapping[str, bool],
+                     depth: int = 1) -> list[Command]:
+    """The commands that a carrier such as `ssh <host>` or `kubectl exec <pod>` runs on its target.
 
-    The program stays `ssh`, so a pattern for a local tool never matches another machine's.
-    ssh's own options, the user name and the port are dropped, so one host has one name.
+    ``words`` follow the target. With ``shell``, a shell there reads them again, joined by
+    spaces, or reads ``body`` (a heredoc or here-string) when there are none.
     """
     if depth > MAX_NESTING:
         return []
-    words, body = expanded_words(text, powershell)
-    host, index = None, 0
-    while index < len(words):
-        word = words[index]
-        if word.startswith("-") and len(word) > 1:
-            takes = next((n for n, letter in enumerate(word[1:], 1) if letter in SSH_VALUES), None)
-            index += 2 if takes == len(word) - 1 else 1
-        elif host is None:
-            address = SSH_ADDRESS.fullmatch(word)
-            host, index = address.group(1) if address else word.rsplit("@", 1)[-1], index + 1
-        else:
-            break
-    if host is None:
-        return []
-    # ssh joins its words with spaces and the shell on the host reads the result again.
-    script = " ".join(words[index:])
+    script = " ".join(words if shell else map(plain_word, words))
     if body is not None:
         script = script.rstrip(" \t\r\n;&")
-        script = f"{script} <<<{quoted_word(body)}" if script else body
+        script = f"{script} <<<{quoted_word(body)}" if script else body if shell else ""
     found = []
-    for head, folder in _walk(script, "", False, depth):
-        first = WORD.match(head)
-        program = bare_name(first.group(1)) if first else ""
+    for head, folder in _walk(script, "", False, depth, _readers(carriers)):
         folder = "" if folder.startswith("~") else folder  # the home folder there is not the one here
-        if program == "ssh":
-            found += remote_commands(head[first.end():], folder, False, depth + 1)
-        elif program:
-            args = ["$HOME" + arg[1:] if arg.startswith("~") else arg for arg in arguments(head[first.end():])]
-            found.append(Command("ssh", [host, program, *args], folder))
-            at = script_index(args) if INTERPRETER.fullmatch(program) else None
-            if at is not None:
-                found.append(Command("ssh", [host, bare_name(args[at]), *args[at + 1:]], folder))
-    return found or [Command("ssh", [host], cwd)]
+        for form in _forms(head, folder, False, carriers):
+            args = ["$HOME" + arg[1:] if arg.startswith("~") else arg for arg in form.args]
+            found.append(form._replace(args=args))
+    return found
 
 
 def script_index(args: list[str]) -> int | None:

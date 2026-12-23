@@ -2,7 +2,8 @@
 
 A definition is inert data that any session may register. Its ``guard`` and ``starts``
 patterns are literal words, never regular expressions, so matching a command takes time in
-proportion to its length. ``tools`` patterns are the same for calls to MCP tools. The engine uses this module to accept definitions and to find
+proportion to its length. ``tools`` patterns are the same for calls to MCP tools, and
+``via`` lists the patterns of commands that another command carries to a target. The engine uses this module to accept definitions and to find
 types that claim the same words; the guard uses it to read them back and match commands.
 """
 from __future__ import annotations
@@ -17,8 +18,9 @@ import ledger_shell
 
 MAX_DEFINITION = 4096  # bytes of JSON
 MAX_NAMES = 64         # instances one command may name before it counts as naming them all
-FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "tools", "listing", "shared"}
-PART_FIELDS = {"name", "kind", "about"}
+FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "tools", "via", "listing", "shared"}
+PART_FIELDS = {"name", "kind", "about", "aliases"}
+VIA_FIELDS = {"command", "shell", "after", "before", "guard"}
 PART_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 POOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 PART = re.compile(r"([^<>]*)<([a-z_][a-z0-9_-]*)(?:=([^<>]+))?>")
@@ -35,10 +37,6 @@ TRANSPARENT = (set(ledger_shell.WRAPPERS) | ledger_shell.SHELLS | ledger_shell.P
 
 class DefinitionError(ValueError):
     pass
-
-
-class RemotePatternError(DefinitionError):
-    """An ssh pattern that could never match."""
 
 
 class Slot(NamedTuple):
@@ -65,7 +63,8 @@ def flag_name(word: str) -> str:
 class Pattern:
     """Literal command words, such as ``k3d cluster stop|delete <name=dev> --config|-c <_>``."""
 
-    def __init__(self, source: Any, parts: Iterable[str]) -> None:
+    def __init__(self, source: Any, parts: Iterable[str], carried: bool = False) -> None:
+        """A ``carried`` pattern may be one word, and its carrier may name the parts before its own."""
         if not isinstance(source, str) or not source.strip():
             raise DefinitionError("a pattern must be a non-empty string")
         self.source = " ".join(source.split())
@@ -76,14 +75,12 @@ class Pattern:
         self.required: list[frozenset[str]] = []  # flags that must be present
         if self.program in TRANSPARENT:
             raise DefinitionError(f"{source!r}: {words[0]!r} runs another command; start with that command")
-        if len(words) < 2:
+        if len(words) < 2 and not carried:
             raise DefinitionError(f"{source!r}: a pattern needs a program and at least one more word")
         if words[0].startswith("-") or NOT_LITERAL.search(words[0]) or re.search(r"[|<>]", words[0]):
             raise DefinitionError(f"{source!r}: a pattern starts with one literal program name")
-        if ledger_shell.INTERPRETER.fullmatch(self.program) and ledger_shell.SCRIPT.fullmatch(words[1]):
+        if len(words) > 1 and ledger_shell.INTERPRETER.fullmatch(self.program) and ledger_shell.SCRIPT.fullmatch(words[1]):
             raise DefinitionError(f"{source!r}: start with the script, as {words[1]!r}; its interpreter is looked through")
-        if self.program == "ssh":
-            self._check_remote(words)
         index = 1
         while index < len(words):
             slot = self._slot(words[index], parts)
@@ -101,21 +98,8 @@ class Pattern:
                 else:
                     self.required.append(frozenset(flag_name(name) for name in names))
         self.slots = [s for s in [*self.positional, *self.values.values()] if isinstance(s, Slot)]
-        _no_gap(source, self.slots, parts)
-
-    @staticmethod
-    def _check_remote(words: list[str]) -> None:
-        """Refuse words the reader leaves out of an ssh call, because they would never match."""
-        source = " ".join(words)
-        if any(word.startswith("-") for word in words[1:3]):
-            raise RemotePatternError(f"{source!r}: ssh's own options are left out; write `ssh <host> <command>`")
-        if "@" in words[1] or "://" in words[1] or any(re.fullmatch(r"[^:]+:\d+", h) for h in words[1].split("|")):
-            raise RemotePatternError(f"{source!r}: write the host alone, without a user name, `ssh://` or a port")
-        for name in words[2].split("|") if len(words) > 2 and "<" not in words[2] else ():
-            if name.casefold() in TRANSPARENT | {"ssh"}:
-                raise RemotePatternError(f"{source!r}: {name!r} runs another command; write that command after the host")
-            if ledger_shell.bare_name(name) != name.casefold():
-                raise RemotePatternError(f"{source!r}: write {ledger_shell.bare_name(name)!r}, without its folder or .exe")
+        if not carried:
+            _no_gap(source, self.slots, parts)
 
     @staticmethod
     def _slot(word: str, parts: Iterable[str]) -> Slot | None:
@@ -145,6 +129,11 @@ class Pattern:
 
         None when the pattern does not match. A pattern without parts names the whole type.
         """
+        named = self.names(command)
+        return None if named is None else _instances(named[0], self.slots, named[1])
+
+    def names(self, command: ledger_shell.Command) -> tuple[dict[str, list[str]], bool] | None:
+        """What the command gives each part, before defaults, and whether that can be all of it."""
         if command.program != self.program:
             return None
         found: dict[str, list[str]] = {slot.part: [] for slot in self.slots}
@@ -170,7 +159,7 @@ class Pattern:
                 return None
             found[item.part] += [word[len(item.prefix):] for word in matching]
         everything = any(EVERYTHING.fullmatch(flag) for flag in seen)
-        return _instances(found, self.slots, spelled and not everything)
+        return found, spelled and not everything
 
     def _read(self, args: list[str], found: dict[str, list[str]]) -> tuple[list[tuple[str, bool]] | None, set[str], bool]:
         """Positional words (each with "follows an undeclared flag"), the flags seen, and
@@ -210,11 +199,149 @@ class Pattern:
             return None, seen, False
         return words, seen, spelled
 
-    def overlaps(self, other: "Pattern") -> bool:
-        """Whether one command could match both. Flags are not compared."""
-        if self.program != other.program:
-            return False
-        return all(_compatible(a, b) for a, b in zip(self.positional, other.positional))
+    def shape(self) -> list[frozenset[str] | Slot]:
+        """The words that tell this pattern from another: the program and the positional ones."""
+        return [frozenset({self.program}), *self.positional]
+
+
+class Via:
+    """A command that carries another one to a target, such as ``ssh <host> -p|-i <_>``, and the
+    patterns of what it must not run there without a claim."""
+
+    def __init__(self, raw: Any, parts: list[str]) -> None:
+        if not isinstance(raw, Mapping):
+            raise DefinitionError(f"an entry must be an object with command and guard: {raw!r}")
+        _known(raw, VIA_FIELDS, "via")
+        self.carrier = Pattern(raw.get("command"), parts, carried=True)
+        self.shell = raw.get("shell", False)
+        if not isinstance(self.shell, bool):
+            raise DefinitionError("shell must be true or false")
+        self.after, self.before = (_separators(raw, field) for field in ("after", "before"))
+        guard = raw.get("guard")
+        if not isinstance(guard, list) or not guard:
+            raise DefinitionError(f"{self.carrier.source!r}: guard must be a non-empty list of patterns")
+        self.guard = [Pattern(item, parts, carried=True) for item in guard]
+        for pattern in self.guard:
+            _no_gap(pattern.source, self.carrier.slots + pattern.slots, parts)
+        self.data = {"command": self.carrier.source, **({"shell": True} if self.shell else {}),
+                     **({"after": self.after} if self.after else {}), **({"before": self.before} if self.before else {}),
+                     "guard": [pattern.source for pattern in self.guard]}
+
+    def source(self, pattern: Pattern) -> str:
+        """The carrier without its options, then the pattern: `ssh <host>: docker stop <_>`."""
+        return re.split(r" -", self.carrier.source)[0] + ": " + pattern.source
+
+    def shapes(self) -> list[tuple[str, list[frozenset[str] | Slot]]]:
+        return [(self.source(pattern), self.carrier.shape() + pattern.shape()) for pattern in self.guard]
+
+    def match(self, command: ledger_shell.Command, carriers: Mapping[str, bool]
+              ) -> Iterable[tuple[str, tuple[list[dict[str, str]], bool], str]]:
+        """(pattern, instances as in ``Pattern.match``, folder on the target) for each carried command."""
+        for target, carried in self._carried(command, carriers, 1):
+            if "--help" in carried.args and "--" not in carried.args:
+                continue
+            for pattern in self.guard:
+                named = pattern.names(carried)
+                if named is None:
+                    continue
+                names, spelled = named
+                names.pop(IGNORED, None)
+                found = {part: list(values) for part, values in target.items()}
+                for part, values in names.items():
+                    found[part] = found.get(part, []) + values
+                # `--all` widens the names on the target, not the target itself.
+                yield (self.source(pattern), _instances(found, self.carrier.slots + pattern.slots, spelled or not names),
+                       carried.cwd)
+
+    def _carried(self, command: ledger_shell.Command, carriers: Mapping[str, bool], depth: int
+                 ) -> list[tuple[dict[str, list[str]], ledger_shell.Command]]:
+        """Each command on the target with the names of that target. When the carrier runs
+        itself, as in `ssh a ssh b`, the last target counts."""
+        if command.program != self.carrier.program or command.given is None:
+            return []
+        words, body = command.given
+        read = self._target(words)
+        if read is None:
+            return []
+        target, rest = read
+        found = []
+        for inner in ledger_shell.carried_commands(rest, body, self.shell, carriers, depth):
+            found += self._carried(inner, carriers, depth + 1) or [(target, inner)]
+        return found
+
+    def _target(self, words: list[str]) -> tuple[dict[str, list[str]], list[str]] | None:
+        """The names in the carrier's own words, and the words that follow them."""
+        found: dict[str, list[str]] = {slot.part: [] for slot in self.carrier.slots}
+        wanted, values, seen = list(self.carrier.positional), self.carrier.values, set()
+        index, literal, loose = 0, False, False
+        while index < len(words):
+            word = words[index]
+            if word == "--" and not literal:
+                literal, index = True, index + 1
+                if not wanted:
+                    break
+                continue
+            if word.startswith("-") and len(word) > 1 and not literal:
+                index += 1
+                slot, value = self._option(word, seen)
+                if slot is not None and value is None:
+                    value, index = words[index] if index < len(words) else "", index + 1
+                if slot is not None:
+                    if not value.casefold().startswith(slot.prefix):
+                        return None
+                    found[slot.part].append(value[len(slot.prefix):])
+                loose = slot is None and "=" not in word
+                continue
+            if not wanted:
+                break
+            item, name = wanted[0], self._name(word)
+            index += 1
+            if isinstance(item, Slot):
+                if not name.casefold().startswith(item.prefix):
+                    return None
+                found[item.part].append(name[len(item.prefix):])
+            elif not _is_word(word, item) and name.casefold() not in item:
+                if loose:  # the value of an option the carrier does not declare
+                    loose = False
+                    continue
+                return None
+            loose = False
+            wanted.pop(0)
+        if any(not isinstance(item, Slot) or item.default is None for item in wanted) \
+                or not all(seen & flags for flags in self.carrier.required):
+            return None
+        return found, words[index:]
+
+    def _option(self, word: str, seen: set[str]) -> tuple[Slot | None, str | None]:
+        """The slot an option fills, and its value when the same word holds it."""
+        values = self.carrier.values
+        if (slot := values.get(flag_name(word))) is not None:
+            return slot, None
+        name, equals, value = word.partition("=")
+        if equals and (slot := values.get(flag_name(name))) is not None:
+            return slot, value
+        seen.add(flag_name(name))
+        if not word.startswith("--"):
+            for at, letter in enumerate(word[1:], 2):  # `-tp 22` is `-t -p 22`, and `-p22` is `-p 22`
+                if (slot := values.get("-" + letter)) is not None:
+                    return slot, word[at:].removeprefix("=") or None
+                seen.add("-" + letter)
+        return None, None
+
+    def _name(self, word: str) -> str:
+        """The target's name without what surrounds it, as in `me@box`."""
+        for separator in self.after:
+            word = word.rpartition(separator)[2]
+        for separator in self.before:
+            word = word.partition(separator)[0]
+        return word
+
+
+def _separators(raw: Mapping, field: str) -> list[str]:
+    value = raw.get(field, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise DefinitionError(f"{field} must be a list of non-empty strings")
+    return list(value)
 
 
 class ToolPattern:
@@ -347,8 +474,7 @@ def _compatible(first: frozenset[str] | Slot, second: frozenset[str] | Slot) -> 
 class Type:
     """One validated definition. ``data`` is its normalised form, which validates to itself."""
 
-    def __init__(self, raw: Any, skipped: list[str] | None = None) -> None:
-        """With ``skipped``, ssh patterns that could never match are left out and named there."""
+    def __init__(self, raw: Any) -> None:
         if not isinstance(raw, Mapping):
             raise DefinitionError("a definition must be a JSON object")
         _limit(raw)
@@ -364,9 +490,10 @@ class Type:
             self.pool = pool_name(self.pool)
         self.parts = _parts(raw.get("parts"))
         names = [part["name"] for part in self.parts]
-        self.guard = _patterns(raw, "guard", names, skipped)
-        self.starts = _patterns(raw, "starts", names, skipped)
-        self.tools = _patterns(raw, "tools", names, skipped, ToolPattern)
+        self.guard = _patterns(raw, "guard", names)
+        self.starts = _patterns(raw, "starts", names)
+        self.tools = _patterns(raw, "tools", names, ToolPattern)
+        self.via = _patterns(raw, "via", names, Via)
         for pattern in self.starts:
             named = {slot.part for slot in pattern.slots} - {IGNORED}
             if named and named != set(names):
@@ -376,24 +503,34 @@ class Type:
             raise DefinitionError("shared must be true or false")
         if self.shared and (self.pool or self.starts):
             raise DefinitionError("a shared type is one always-on instance, so it takes no pool and no starts")
-        # `tools` is stored only when used: versions without it refuse a definition that has the field.
+        # `tools` and `via` are stored only when used: versions without them refuse a definition that has them.
         self.data = {"type": self.name, "about": self.about, "parts": self.parts, "pool": self.pool,
                      "guard": [p.source for p in self.guard], "starts": [p.source for p in self.starts],
                      "listing": self.listing, **({"shared": True} if self.shared else {}),
-                     **({"tools": [p.source for p in self.tools]} if self.tools else {})}
+                     **({"tools": [p.source for p in self.tools]} if self.tools else {}),
+                     **({"via": [via.data for via in self.via]} if self.via else {})}
         _limit(self.data)
 
     def overlap(self, other: "Type") -> tuple[str, str] | None:
         """The first pair of patterns one command or tool call could match in both types."""
-        for ours, others in ((self.guard + self.starts, other.guard + other.starts), (self.tools, other.tools)):
-            for mine in ours:
-                for theirs in others:
-                    if mine.overlaps(theirs):
-                        return mine.source, theirs.source
+        for source, words in self._shapes():
+            for other_source, others in other._shapes():
+                if all(_compatible(a, b) for a, b in zip(words, others)):
+                    return source, other_source
+        for mine in self.tools:
+            for theirs in other.tools:
+                if mine.overlaps(theirs):
+                    return mine.source, theirs.source
         return None
 
+    def _shapes(self) -> list[tuple[str, list[frozenset[str] | Slot]]]:
+        """Each command pattern with its words. Flags are left out."""
+        return ([(pattern.source, pattern.shape()) for pattern in self.guard + self.starts]
+                + [shape for via in self.via for shape in via.shapes()])
+
     def sources(self) -> list[str]:
-        return [pattern.source for pattern in [*self.guard, *self.starts, *self.tools]]
+        return ([pattern.source for pattern in [*self.guard, *self.starts, *self.tools]]
+                + [via.source(pattern) for via in self.via for pattern in via.guard])
 
     def need(self, matched: tuple[list[dict[str, str]], bool], cwd: str, starts: bool, source: str) -> Need:
         names, spelled = matched
@@ -459,26 +596,40 @@ def _parts(raw: Any) -> list[dict[str, str]]:
             raise DefinitionError(f"part {item['name']!r} is declared twice")
         if item.get("kind", "text") not in ("text", "path"):
             raise DefinitionError(f"part {item['name']!r}: kind must be text or path")
-        about = _text(item, "about")
-        parts.append({"name": item["name"], "kind": item.get("kind", "text"), **({"about": about} if about else {})})
+        about, aliases = _text(item, "about"), _aliases(item)
+        parts.append({"name": item["name"], "kind": item.get("kind", "text"), **({"about": about} if about else {}),
+                      **({"aliases": aliases} if aliases else {})})
     return parts
 
 
-def _patterns(raw: Mapping, field: str, parts: list[str], skipped: list[str] | None, make: type = Pattern) -> list:
+def _aliases(part: Mapping) -> dict[str, list[str]]:
+    """The other names of an instance, by the name that its keys use."""
+    value = part.get("aliases", {})
+    where = f"part {part['name']!r}: aliases"
+    if not isinstance(value, Mapping) or not all(isinstance(others, list) and others for others in value.values()):
+        raise DefinitionError(f"{where} must map a name to a list of its other names")
+    if value and part.get("kind", "text") != "text":
+        raise DefinitionError(f"{where} are for text parts")
+    try:
+        names = [ledger_keys.part_value(name) for main, others in value.items() for name in (main, *others)]
+    except ledger_keys.KeyFormatError as error:
+        raise DefinitionError(f"{where}: {error}") from error
+    twice = next((name for name in names if names.count(name) > 1), None)
+    if twice is not None:
+        raise DefinitionError(f"{where} give {twice!r} twice")
+    return {main: list(others) for main, others in value.items()}
+
+
+def _patterns(raw: Mapping, field: str, parts: list[str], make: type = Pattern) -> list:
     value = raw.get(field)
     if value is None:
         return []
     if not isinstance(value, list):
         raise DefinitionError(f"{field} must be a list of patterns")
-    found = []
-    for item in value:
-        try:
-            found.append(make(item, parts))
-        except DefinitionError as error:
-            if skipped is None or not isinstance(error, RemotePatternError):
-                raise DefinitionError(f"{field}: {error}") from error
-            skipped.append(f"{field}: {error}")
-    return found
+    try:
+        return [make(item, parts) for item in value]
+    except DefinitionError as error:
+        raise DefinitionError(f"{field}: {error}") from error
 
 
 # The ledger's types --------------------------------------------------------
@@ -489,13 +640,11 @@ def load(state: Mapping) -> tuple[dict[str, Type], list[str]]:
     problems = []
     stored = state.get("types")
     for name, record in stored.items() if isinstance(stored, Mapping) else ():
-        skipped: list[str] = []
         try:
-            found = Type(record["definition"], skipped)
+            found = Type(record["definition"])
             if found.name != name:
                 raise DefinitionError(f"is stored under the name {name!r}")
             types[name] = found
-            problems += [f"registered type {name!r} has a pattern that never matches: {reason}" for reason in skipped]
         except (DefinitionError, KeyError, TypeError) as error:
             problems.append(f"registered type {name!r} is unusable and was skipped: {error}")
     return types, problems
@@ -508,11 +657,19 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
         for starts, group in ((True, kind.starts), (False, kind.guard)):
             for pattern in group:
                 patterns.setdefault(pattern.program, []).append((kind, pattern, starts))
+    vias = [(kind, via) for kind in types.values() for via in kind.via]
+    carriers: dict[str, bool] = {}
+    for _, via in vias:
+        carriers[via.carrier.program] = carriers.get(via.carrier.program, False) or via.shell
     found = {}
-    for command in ledger_shell.commands(text, cwd, powershell, patterns.keys()):
+    for command in ledger_shell.commands(text, cwd, powershell, patterns.keys() | carriers.keys(), carriers):
+        for kind, via in vias:
+            for source, matched, folder in via.match(command, carriers):
+                need = kind.need(matched, folder, False, source)
+                found.setdefault((need.type, tuple(need.keys), need.spelled, need.starts, need.pattern), need)
         if "--help" in command.args and "--" not in command.args:  # after `--` it is another program's
             continue
-        for kind, pattern, starts in patterns[command.program]:
+        for kind, pattern, starts in patterns.get(command.program, ()):
             matched = pattern.match(command)
             if matched is None:
                 continue

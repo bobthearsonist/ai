@@ -130,6 +130,22 @@ def check_parts(identity: str, type_def: Mapping) -> None:
                              f"written %2F; use {right!r}.")
 
 
+def _main_name(value: str, spec: Mapping) -> str:
+    """The encoded name that keys use for ``value``, which may be one of the part's aliases."""
+    for name, others in (spec.get("aliases") or {}).items():
+        if any(part_value(other) == value for other in others):
+            return part_value(name)
+    return value
+
+
+def settle(identity: str, type_def: Mapping) -> str:
+    """A canonical key with each part's alias replaced by the name it stands for."""
+    kind, parts = parse(identity)
+    declared = list(type_def.get("parts") or [])
+    return kind + ":" + "/".join(_main_name(part, declared[index]) if index < len(declared) else part
+                                 for index, part in enumerate(parts))
+
+
 def root(kind: str) -> str:
     return type_name(kind) + ":"
 
@@ -154,7 +170,7 @@ def render(type_def: Mapping, parts: Mapping[str, object]) -> str:
             continue
         if missing:
             raise KeyFormatError(f"Type {kind} part {spec['name']!r} given without the parts before it.")
-        encoded.append(part_value(value, spec.get("kind", "text")))
+        encoded.append(_main_name(part_value(value, spec.get("kind", "text")), spec))
     return kind + ":" + "/".join(encoded)
 
 
