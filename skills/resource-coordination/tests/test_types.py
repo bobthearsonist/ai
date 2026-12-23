@@ -242,9 +242,9 @@ class ToolTests(unittest.TestCase):
 
     def test_many_patterns_read_long_arguments_once(self):
         types = {"t": kind(tools=[f"call{n % 3}|call data.a=x{n}" for n in range(90)])}
-        text = json.dumps({"a": ["v" * 10] * 150_000})
         began = time.monotonic()
-        self.assertEqual(ledger_types.tool_needs(types, "call", {"data": text}), [])
+        for text in (json.dumps({"a": ["v" * 10] * 150_000}), {"a": ["v"] * 500_000}, {"a": "v," * 500_000}):
+            self.assertEqual(ledger_types.tool_needs(types, "call", {"data": text}), [])
         self.assertLess(time.monotonic() - began, 5)
 
     def test_every_argument_must_match(self):
@@ -353,7 +353,7 @@ class ViaTests(unittest.TestCase):
         self.assertEqual(keys(distro, "wsl -d dev -e systemctl stop x"), ["k3s:dev"])
         script = kind(via=[{"command": "remote.sh <name>", "shell": True, "guard": ["reboot"]}])
         for command in ("./remote.sh nas reboot", "bash remote.sh nas reboot", "bash -x tools/remote.sh nas 'cd / && reboot'",
-                        "bash remote.sh nas <<'EOF'\nreboot\nEOF"):
+                        "bash remote.sh nas <<'EOF'\nreboot\nEOF", "bash $(pwd)/remote.sh nas reboot"):
             self.assertEqual(keys(script, command), ["k3s:nas"], command)
         fixed = kind(via=[{"command": "docker exec web|api", "guard": ["reboot"]}])
         self.assertEqual(keys(fixed, "docker exec -it web reboot"), ["k3s:"])
@@ -406,6 +406,12 @@ class ViaTests(unittest.TestCase):
         began = time.monotonic()
         found = ledger_types.needs(types, "ssh a '" + "echo a b; " * 9_000 + "tool7 stop'")
         self.assertEqual([need.keys for need in found], [["t7:a"]])
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_long_heredoc_through_many_shells_stays_quick(self):
+        began = time.monotonic()
+        text = "cat <<'E'" + " | sh" * 100 + "\n" + "echo a b; " * 9_000 + "docker stop a\nE"
+        self.assertEqual(keys(kind("docker stop <name>"), text), ["k3s:a"])
         self.assertLess(time.monotonic() - began, 5)
 
     def test_carriers_inside_carriers_stay_quick(self):

@@ -693,8 +693,8 @@ class RunGuardScriptTest(GuardTestCase):
         script = self.layout("flat/run-guard.sh", "flat/guard.py")
         self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
         chosen = (cache / "python").read_text().strip()
-        self.assertRegex(chosen, r"^(direct|any) (py|python3|python) .+")
-        for unknown in (b"false\n", b"direct false\n", b"any /bin/false\n", b"python3\n", b"direct python3\n", b"direct python3 /bin/false\n"):
+        self.assertRegex(chosen, r"^direct (py|python3|python) .+")
+        for unknown in (b"false\n", b"direct false\n", b"any /bin/false\n", b"any python3\n", b"python3\n", b"direct python3\n", b"direct python3 /bin/false\n"):
             (cache / "python").write_bytes(unknown)
             self.assertEqual(self.run_script(script)[1], "guard ran: pre-tool")
             self.assertEqual((cache / "python").read_text().strip(), chosen)
@@ -722,7 +722,11 @@ class RunGuardScriptTest(GuardTestCase):
                     done = subprocess.run([shell, script.as_posix(), "pre-tool"], capture_output=True, text=True, timeout=60,
                                           env={**os.environ, "PATH": ":".join([*folders, tools])})
                     self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
-                    self.assertEqual((self.tmp / "cache" / "python").read_text().split(), [*chosen.split(), f"{folders[chosen.startswith('direct')]}/python3"])
+                    cache = self.tmp / "cache" / "python"
+                    if chosen.startswith("direct"):
+                        self.assertEqual(cache.read_text().split(), [*chosen.split(), f"{good}/python3"])
+                    else:
+                        self.assertFalse(cache.exists())
                     self.assertEqual((self.tmp / "shim-used").exists(), chosen.startswith("any"))
 
     @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
@@ -741,6 +745,22 @@ class RunGuardScriptTest(GuardTestCase):
             done = subprocess.run([shell, script.as_posix(), "pre-tool"], capture_output=True, text=True, timeout=60,
                                   env={**os.environ, "PATH": ":".join(path)})
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "guard ran: pre-tool"), done.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
+    def test_a_shim_is_asked_again_in_every_folder(self):
+        shims = self.tmp / "shims"
+        shims.mkdir()
+        (shims / "python3").write_text(f'#!/bin/sh\n[ ! -f old-python ] || exit 127\nexec "{sys.executable}" "$@"\n')
+        (shims / "python3").chmod(0o755)
+        for name in ("uname", "mkdir"):
+            (shims / name).symlink_to(shutil.which(name))
+        (self.tmp / "project").mkdir()
+        (self.tmp / "project/old-python").touch()
+        script = self.layout("flat/run-guard.sh", "flat/guard.py").as_posix()
+        for folder, expected in (("flat", "guard ran: pre-tool"), ("project", ""), ("flat", "guard ran: pre-tool")):
+            done = subprocess.run([shutil.which("sh"), script, "pre-tool"], capture_output=True, text=True, timeout=60,
+                                  cwd=self.tmp / folder, env={**os.environ, "PATH": str(shims)})
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, expected), done.stderr)
 
     @unittest.skipIf(os.name == "nt", "the stand-in interpreters are shell scripts")
     def test_the_current_folder_is_never_searched(self):
@@ -765,9 +785,9 @@ class RunGuardScriptTest(GuardTestCase):
             (tools / name).write_text(f"#!/bin/sh\n{body}\n")
             (tools / name).chmod(0o755)
         done = subprocess.run(["/bin/sh", self.layout("flat/run-guard.sh", "flat/guard.py").as_posix(), "pre-tool"],
-                              capture_output=True, text=True, timeout=60, env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"})
+                              capture_output=True, text=True, timeout=60, env={**os.environ, "PATH": f"{tools}:/usr/bin/:/bin"})
         self.assertEqual(done.stdout.strip(), "guard ran: pre-tool", done.stderr)
-        self.assertEqual((self.tmp / "cache/python").read_text().split()[0], "any")
+        self.assertFalse((self.tmp / "cache/python").exists())
 
     @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs file permissions")
     def test_an_unreadable_guard_never_blocks(self):

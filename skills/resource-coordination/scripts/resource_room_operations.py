@@ -187,8 +187,8 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
                     fail("Invalid", f"into needs another type with the same part kinds as {name!r}.")
                 split = ledger_keys.split_by(types[name].data, types[into].data)
                 if split:
-                    fail("Conflict", f"{', '.join(map(repr, split))} would no longer be another name of the same "
-                         f"instance. Add these `aliases` of {name!r} to the parts of {into!r} first.",
+                    fail("Conflict", f"One instance of {name!r} would get two keys. Change the `aliases` of {into!r} "
+                         f"first: {'; '.join(split)}.",
                          data={"type": ledger.type_entry(state, types[into])})
                 for old, target in list(aliases.items()):
                     if target == name:

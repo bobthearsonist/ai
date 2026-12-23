@@ -149,10 +149,23 @@ def settle(identity: str, type_def: Mapping) -> str:
 
 
 def split_by(old: Mapping, new: Mapping) -> list[str]:
-    """The aliases of ``old`` that ``new``, with the same part kinds, would give a key of their own."""
-    return [other for mine, theirs in zip(old.get("parts") or [], new.get("parts") or [])
-            for name, others in (mine.get("aliases") or {}).items() for other in others
-            if _main_name(part_value(other), theirs) != _main_name(part_value(name), theirs)]
+    """What ``new``, with the same part kinds, needs so that each alias of ``old`` keeps sharing one key."""
+    advice = []
+    for mine, theirs in zip(old.get("parts") or [], new.get("parts") or []):
+        known = alias_map(theirs)
+        names = {*known, *known.values()}
+        for name, others in (mine.get("aliases") or {}).items():
+            for other in others:
+                first, second = part_value(name), part_value(other)
+                if known.get(first, first) == known.get(second, second):
+                    continue
+                if first in names and second in names:
+                    advice.append(f"{name!r} and {other!r} are different instances there")
+                elif second in names:
+                    advice.append(f"add {name!r} under {_decode(known.get(second, second))!r}")
+                else:
+                    advice.append(f"add {other!r} under {_decode(known.get(first, first))!r}")
+    return list(dict.fromkeys(advice))
 
 
 def root(kind: str) -> str:

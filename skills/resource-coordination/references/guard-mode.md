@@ -54,7 +54,7 @@ session may, even while the type is in use.
 - A `PowerShell` call is read with PowerShell quoting.
 - A command with `--help` is not judged, unless it also has a `--`.
 - Calls to `resource_room.py` and `guard.py` are never judged.
-- The first 100,000 characters are read.
+- The first 100,000 characters are read, and the first 10,000 values of an MCP argument.
 
 ## Fail open
 

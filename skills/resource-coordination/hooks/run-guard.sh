@@ -33,12 +33,13 @@ locate() { # direct|any, name
 }
 # Probing starts an interpreter, so the choice is remembered, with the path it led to. A different
 # PATH can lead to another interpreter, which is probed again. Only the known words are accepted back
-# and the path is only compared, so the file cannot name anything else to run.
+# and the path is only compared, so the file cannot name anything else to run. A shim can lead to
+# another interpreter in every folder, so it is asked each time.
 cache=${RESOURCE_GUARD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/resource-guard}
 where= name= known=
 [ ! -f "$cache/python" ] || read -r where name known < "$cache/python"
 case "$where $name" in
-  "direct py"|"direct python3"|"direct python"|"any py"|"any python3"|"any python")
+  "direct py"|"direct python3"|"direct python")
     python=$(locate "$where" "$name") && [ "$python" = "$known" ] && exec "$python" "$guard" "$@" ;;
 esac
 for where in direct any; do
@@ -48,13 +49,17 @@ for where in direct any; do
     fi
     python=$(locate "$where" "$name") || continue
     # Without the Command Line Tools, Apple's python3 only opens a dialog that offers to install them.
-    if [ "$python" = /usr/bin/python3 ] && command -v xcode-select >/dev/null 2>&1; then
-      xcode-select -p >/dev/null 2>&1 || continue
-    fi
-    if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+    case "$python" in
+      /usr/bin/python3|/usr/bin//python3)
+        if command -v xcode-select >/dev/null 2>&1; then xcode-select -p >/dev/null 2>&1 || continue; fi ;;
+    esac
+    real=$("$python" -c 'import sys; sys.version_info < (3, 9) and sys.exit(1); print(sys.executable)' 2>/dev/null) || continue
+    if [ "$where" = direct ]; then
       mkdir -p "$cache" 2>/dev/null && printf '%s\n' "$where $name $python" 2>/dev/null > "$cache/python"
-      exec "$python" "$guard" "$@"
+    elif [ -x "$real" ]; then
+      python=$real # starting the shim a second time would be slow
     fi
+    exec "$python" "$guard" "$@"
   done
 done
 exit 0

@@ -91,6 +91,11 @@ def _forms(head: str, cwd: str, powershell: bool, carriers: Mapping[str, bool],
     args = arguments(rest)
     forms = [Command(program, args, cwd, expanded_words(rest, powershell) if program in carriers else None)]
     script = script_index(args) if interpreter else None
+    if interpreter and script is None and ("$(" in rest or "`" in rest):
+        # `arguments` stops at the bracket of an unquoted `$(pwd)/app.py`.
+        words = expanded_words(rest, powershell)[0]
+        script = script_index(words)
+        args = args if script is None else words
     if script is not None:  # `python3 tools/app.py stop` also reads as `app.py stop`
         name, given = bare_name(args[script]), None
         if name in carriers:
@@ -188,7 +193,7 @@ def _split(command: str, powershell: bool, windows_paths: bool, readers: frozens
             while at > opened:
                 at -= 1
                 fed = [at] * reads_scripts(parts[at], readers) + (fed if piped[at] else [])
-            for reader in fed:
+            for reader in fed[:max(1, 4 * MAX_COMMAND // (len(body) + 1))]:  # each of them reads it all again
                 added.setdefault(reader, []).append(" <<<" + quoted_word(body))
 
     while i < len(command):
