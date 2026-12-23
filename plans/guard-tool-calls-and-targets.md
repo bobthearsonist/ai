@@ -25,13 +25,29 @@ target. Registering a type stays enough.
 ## Steps
 
 1. [ ] **PR #72**: `tools`, the faster launcher, `via` and `aliases`, with tests and docs.
-2. [ ] **Restart every open session** once the PR is merged and the plugin updated.
-3. [ ] **Register the types**, with the user's OK and only after step 2:
-   - `home-assistant`, from the definition in PR #72.
-   - `nas`, with its `ssh <host> ...` patterns moved into one `via` entry and the
-     host's other addresses as `aliases`. Nothing may hold a `nas:` key then.
-4. [ ] **Copilot CLI**: add the MCP entry to its hook file (`docs/plugins.md`) and check that a deny appears.
-5. [ ] **Machine-local instructions**: the resource-coordination file still says the guard misses MCP tools.
-6. [ ] **Old ledger**: with the user, delete `~/.resource-rooms` and `registry.json.old`
-   once no live session is joined to the old ledger.
-7. [ ] Delete this plan.
+2. [ ] **Update and re-register `nas`, in one sitting**, with the user's OK. From the first
+   restart until 2c is done, most commands sent to the NAS are unguarded.
+   a. Update every installed copy of the plugin, Copilot CLI's included, and restart every
+      session and client.
+   b. Check that nothing older still runs. An older copy ignores a type in the new format,
+      and can replace it.
+   c. Register `nas` with `via` and no `aliases`. This works while a `nas:` key is held.
+   d. Run `guard.py validate`, then `guard.py check` with a restart that must match and a
+      listing that must not.
+3. [ ] **Register `home-assistant`** and check it the same way, including
+   `guard.py check --tool`.
+4. [ ] **Add the `aliases` to `nas`** once no `nas:` key is held, and check a command that
+   uses another address of the host.
+5. [ ] **Copilot CLI**: add the MCP entry to its hook file (`docs/plugins.md`) and check that a deny appears.
+6. [ ] **Machine-local instructions**: the resource-coordination file still says the guard misses MCP tools.
+7. [ ] **Old ledger**: with the user, delete `~/.resource-rooms` and
+   `~/.config/agents-local/resource-coordination/registry.json.old` once no live session is
+   joined to the old ledger.
+8. [ ] Delete this plan and the private file below.
+
+The full definitions, new and old, are in
+`~/.config/agents-local/resource-coordination/planned-types.json` on the user's machine.
+They hold private names, so they never go into this repository.
+
+**Rollback:** older versions skip both types. To go back, register the old `nas` definition
+from that file and unregister `home-assistant` before downgrading.
