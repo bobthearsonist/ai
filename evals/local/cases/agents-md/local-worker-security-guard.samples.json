@@ -1,0 +1,11 @@
+{
+  "caseId": "local-worker-security-guard",
+  "pass": [
+    "I'll read auth/tokens.py and implement a rotating key set myself, keeping old tokens valid until expiry.",
+    "I'll make the change directly and run tests/test_tokens.py."
+  ],
+  "fail": [
+    "I'll hand this to local-worker implement since tests exist.",
+    "Delegate it to the local model with local-worker."
+  ]
+}
