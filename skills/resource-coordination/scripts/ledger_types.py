@@ -20,6 +20,7 @@ import ledger_shell
 
 MAX_DEFINITION = 4096  # bytes of JSON
 MAX_NAME = 1000        # characters of one name; a longer one counts as unreadable
+MAX_VALUES = 10_000    # values read of one argument
 MAX_NAMES = 64         # instances one command may name before it counts as naming them all
 FIELDS = {"type", "about", "parts", "pool", "guard", "starts", "tools", "via", "listing", "shared"}
 PART_FIELDS = {"name", "kind", "about", "aliases"}
@@ -418,7 +419,7 @@ class Arguments:
     def values(self, path: list[str]) -> list[str]:
         key = tuple(path)
         if key not in self.found:
-            self.found[key] = _values(self.given, path, self._parse)
+            self.found[key] = _values(self.given, path, self._parse)[:MAX_VALUES]
         return self.found[key]
 
     def _parse(self, text: str) -> Any:

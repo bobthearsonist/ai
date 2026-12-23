@@ -192,12 +192,25 @@ class TypeTests(harness.Case):
         server = {"type": "server", "about": "servers", "parts": [{"name": "host", "aliases": {"files": ["nas"]}}]}
         generation = self.register(session, server)["type"]["generation"]
         merge = dict(type="box", into="server", reason="the same machines")
-        self.assertIn("'10.1'", session.refused("unregister", "Conflict", **merge)["message"])
+        self.assertIn("'10.1' under 'files'", session.refused("unregister", "Conflict", **merge)["message"])
         self.register(session, {**server, "parts": [{"name": "host", "aliases": {"files": ["nas", "10.1"]}}]},
                       expectedGeneration=generation, reason="aliases of box")
         session.call("unregister", **merge)
         session.call("claim", resources=[key("box:10.1")])
         self.host.client("b").refused("claim", "Conflict", resources=[key("box:nas")])
+
+    def test_a_refused_merge_says_which_alias_can_be_added(self):
+        session = self.host.client("a")
+        def named(name, aliases):
+            return {"type": name, "about": name, "parts": [{"name": "host", "aliases": aliases}]}
+        self.register(session, named("box", {"nas": ["10.1"]}))
+        generation = self.register(session, named("srv", {"files": ["10.1"]}))["type"]["generation"]
+        merge = dict(type="box", into="srv", reason="the same machines")
+        self.assertIn("'nas' under 'files'", session.refused("unregister", "Conflict", **merge)["message"])
+        self.register(session, named("srv", {"files": ["10.1"], "web": ["nas"]}), expectedGeneration=generation, reason="wrong")
+        self.assertIn("'nas' and '10.1' are different", session.refused("unregister", "Conflict", **merge)["message"])
+        self.register(session, named("srv", {"files": ["10.1", "nas"]}), expectedGeneration=generation + 1, reason="right")
+        session.call("unregister", **merge)
 
     def test_merging_names_the_words_the_target_lacks(self):
         session = self.host.client("a")
