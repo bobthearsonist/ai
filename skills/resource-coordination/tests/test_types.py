@@ -56,21 +56,6 @@ class DefinitionTests(unittest.TestCase):
         with self.assertRaisesRegex(DefinitionError, "without <ns>"):
             kind("kubectl delete <name>", parts=[{"name": "ns"}, {"name": "name"}])
 
-    def test_ssh_patterns_that_could_never_match_are_refused(self):
-        for pattern in ("ssh root@nas reboot", "ssh ssh://nas reboot", "ssh -N nas", "ssh -O exit nas", "ssh nas -N",
-                        "ssh nas sudo reboot", "ssh nas:22 reboot", "ssh nas ssh box reboot", "ssh nas bash -c", "ssh nas /sbin/reboot", "ssh nas reboot.exe"):
-            with self.subTest(pattern), self.assertRaises(ledger_types.DefinitionError):
-                ledger_types.Type({"type": "nas", "about": "x", "guard": [pattern]})
-        nas = ledger_types.Type({"type": "nas", "about": "x", "guard": ["ssh nas reboot|halt", "ssh <_> uci commit"]})
-        for text in ("ssh root@nas sudo /sbin/reboot", "ssh -t nas 'sync; halt'", "ssh router 'uci commit'"):
-            self.assertEqual(1, len(ledger_types.needs({"nas": nas}, text)), text)
-
-    def test_a_stored_type_keeps_its_other_patterns(self):
-        stored = {"definition": {"type": "nas", "about": "x", "guard": ["docker stop web", "ssh nas sudo reboot"]}}
-        types, problems = ledger_types.load({"types": {"nas": stored}})
-        self.assertEqual(["docker stop web"], [pattern.source for pattern in types["nas"].guard])
-        self.assertRegex(problems[0], "never matches.*sudo")
-
     def test_one_bad_stored_definition_does_not_hide_the_others(self):
         good = kind("k3d cluster stop <name>").data
         types, problems = ledger_types.load({"types": {
@@ -275,6 +260,108 @@ class ToolTests(unittest.TestCase):
             a, b = kind(tools=[first]), kind(name="b", tools=[second])
             self.assertEqual((a.overlap(b) is not None, b.overlap(a) is not None), (expected, expected), (first, second))
         self.assertIsNone(kind("stop now").overlap(kind(name="b", tools=["stop"])))
+
+
+class ViaTests(unittest.TestCase):
+    PARTS = [{"name": "host", "aliases": {"nas": ["10.0.0.2", "nas.lan"]}}, {"name": "area"}]
+    SSH = {"command": "ssh <host> -i|-o|-p <_>", "shell": True, "after": ["://", "@"], "before": [":", "/"],
+           "guard": ["docker stop|restart <_>", "reboot"]}
+    PODS = {"command": "kubectl exec <pod> --namespace|-n <ns=default> --container|-c <_>", "after": ["/"],
+            "guard": ["nginx -s reload"]}
+
+    def server(self, **change):
+        return kind(name="server", parts=self.PARTS, via=[{**self.SSH, **change}])
+
+    def test_the_definition_is_stored_only_when_used_and_validates_to_itself(self):
+        self.assertNotIn("via", kind(via=[]).data)
+        found = self.server()
+        self.assertEqual(found.data["via"], [self.SSH])
+        self.assertEqual(found.data["parts"][0], {"name": "host", "kind": "text", "aliases": self.PARTS[0]["aliases"]})
+        self.assertEqual(Type(found.data).data, found.data)
+        self.assertEqual(found.sources(), ["ssh <host>: docker stop|restart <_>", "ssh <host>: reboot"])
+
+    def test_bad_entries_are_refused_with_the_reason(self):
+        for change, reason in (({"guard": []}, "non-empty list"), ({"guard": None}, "non-empty list"), ({"shell": 1}, "shell must"),
+                               ({"after": "@"}, "after must"), ({"before": [""]}, "before must"), ({"target": "x"}, "unknown via"),
+                               ({"command": "sudo <host>"}, "runs another"), ({"command": None}, "non-empty"),
+                               ({"guard": ["sudo reboot"]}, "runs another"), ({"guard": ["reb.*t"]}, "literal"),
+                               ({"command": "ssh <_>", "guard": ["stop <area>"]}, "without <host>")):
+            with self.subTest(change), self.assertRaisesRegex(DefinitionError, reason):
+                self.server(**change)
+        with self.assertRaisesRegex(DefinitionError, "must be an object"):
+            kind(via=["ssh <name>"])
+
+    def test_bad_aliases_are_refused_with_the_reason(self):
+        for part, reason in (({"aliases": ["a"]}, "must map"), ({"aliases": {"a": "b"}}, "must map"), ({"aliases": {"a": []}}, "must map"),
+                             ({"aliases": {"a": [""]}}, "non-empty"), ({"aliases": {"a": ["b"], "c": ["B"]}}, "'b' twice"),
+                             ({"aliases": {"a": ["A"]}}, "'a' twice"), ({"kind": "path", "aliases": {"a": ["b"]}}, "text parts")):
+            with self.subTest(part), self.assertRaisesRegex(DefinitionError, reason):
+                kind(parts=[{"name": "name", **part}])
+
+    def test_a_carried_command_names_its_target(self):
+        for command, expected in (
+                ("ssh nas docker stop web", ["server:nas"]), ("ssh me@NAS 'sudo docker stop web'", ["server:nas"]),
+                ("ssh -i key -p22 root@10.0.0.2 'docker restart web'", ["server:nas"]),
+                ("ssh ssh://me@nas.lan:22 reboot", ["server:nas"]), ("ssh -- box reboot", ["server:box"]),
+                ("ssh box 'docker ps; /sbin/reboot'", ["server:box"]), ("ssh nas <<'EOF'\nreboot\nEOF", ["server:nas"]),
+                ("ssh $HOST reboot", ["server:"]), ("ssh jump ssh nas reboot", ["server:nas"]),
+                ("ssh nas docker stop --all", ["server:nas"]), ("ssh nas docker ps", None), ("ssh nas", None),
+                ("ssh nas docker stop --help", None), ("ssh nas echo reboot", None), ("reboot", None)):
+            self.assertEqual(keys(self.server(), command), expected, command)
+        named = self.server(guard=["docker stop <area>"])
+        self.assertEqual(keys(named, "ssh nas docker stop a b"), ["server:nas/a", "server:nas/b"])
+        self.assertEqual(keys(named, "ssh nas docker stop $X"), ["server:"])
+
+    def test_only_a_shell_on_the_target_reads_the_words_again(self):
+        parts = [{"name": "ns"}, {"name": "pod"}]
+        pods = kind(name="pod", parts=parts, via=[self.PODS])
+        for command, expected in (
+                ("kubectl exec web -- nginx -s reload", ["pod:default/web"]),
+                ("kubectl -n a exec -it pod/web -c main -- nginx -s reload", ["pod:a/web"]),
+                ("kubectl exec --namespace=a web -- sh -c 'cd / && nginx -s reload'", ["pod:a/web"]),
+                ("kubectl exec -i web -- sh <<'EOF'\nnginx -s reload\nEOF", ["pod:default/web"]),
+                ("kubectl exec web -- 'nginx -s reload'", None), ("kubectl exec web -- echo 'x; nginx -s reload'", None),
+                ("kubectl logs web nginx -s reload", None), ("nginx -s reload", None)):
+            self.assertEqual(keys(pods, command), expected, command)
+
+    def test_other_carriers_need_only_a_definition(self):
+        distro = kind(via=[{"command": "wsl --distribution|-d <name=main>", "shell": True, "guard": ["systemctl stop <_>"]}])
+        self.assertEqual(keys(distro, "wsl systemctl stop x"), ["k3s:main"])
+        self.assertEqual(keys(distro, "wsl -d dev -e systemctl stop x"), ["k3s:dev"])
+        fixed = kind(via=[{"command": "docker exec web|api", "guard": ["reboot"]}])
+        self.assertEqual(keys(fixed, "docker exec -it web reboot"), ["k3s:"])
+        self.assertIsNone(keys(fixed, "docker exec db reboot"))
+
+    def test_a_target_is_never_this_machine(self):
+        local, server = kind("docker stop|restart <name>"), self.server()
+        types = {"k3s": local, "server": server}
+        for command in ("ssh nas docker restart web", "ssh nas 'docker restart web'", "ssh nas bash <<'EOF'\ndocker restart web\nEOF",
+                        "kubectl exec web -- docker restart web"):
+            found = [need.type for need in ledger_types.needs(types, command)]
+            self.assertEqual(found, ["server"] if command.startswith("ssh") else [], command)
+        both = ledger_types.needs(types, 'docker stop a && ssh nas "echo $(docker restart b); reboot"')
+        self.assertEqual(sorted(key for need in both for key in need.keys), ["k3s:a", "k3s:b", "server:nas"])
+
+    def test_path_parts_use_the_folder_on_the_target(self):
+        stack = kind(parts=[{"name": "host"}, {"name": "dir", "kind": "path"}],
+                     via=[{**self.SSH, "guard": ["compose up --project <dir=.>"]}])
+        self.assertEqual(keys(stack, "ssh nas compose up"), ["k3s:"])
+        self.assertEqual(keys(stack, "ssh nas 'cd /srv/a && compose up'"), keys(stack, "ssh nas compose up --project /srv/a"))
+
+    def test_overlap_includes_the_target(self):
+        server = self.server()
+        for definition, expected in ((dict(via=[{**self.SSH, "command": "ssh <name>"}]), True),
+                                     (dict(via=[{**self.SSH, "command": "ssh <name>", "guard": ["uptime"]}]), False),
+                                     (dict(guard=["docker stop <name>"]), False), (dict(guard=["ssh <name> docker stop <_>"]), True)):
+            other = Type({"type": "b", "about": "x", **definition})
+            self.assertEqual((server.overlap(other) is not None, other.overlap(server) is not None), (expected, expected), definition)
+
+    def test_carriers_inside_carriers_stay_quick(self):
+        server = self.server()
+        for text in ("ssh a " * 15_000 + "reboot", "ssh a '" + "reboot; " * 12_000 + "'", "ssh " + "-x " * 30_000 + "a reboot"):
+            began = time.monotonic()
+            keys(server, text)
+            self.assertLess(time.monotonic() - began, 5, text[:12])
 
 
 class OverlapTests(unittest.TestCase):

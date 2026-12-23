@@ -371,6 +371,21 @@ class ToolCallTest(GuardTestCase):
         self.assertIn("cannot be read", self.call(self.RESTART)["systemMessage"])
 
 
+class ViaTest(GuardTestCase):
+    SERVER = {"type": "server", "about": "Servers", "parts": [{"name": "host", "aliases": {"nas": ["10.0.0.2"]}}],
+              "via": [{"command": "ssh <host>", "shell": True, "after": ["@"], "guard": ["docker restart <_>"]}]}
+
+    def test_a_command_on_a_target_needs_the_targets_claim(self):
+        self.snapshot(self.SERVER, claims=[claim("server:other")])
+        reason = self.denied("ssh me@10.0.0.2 'docker restart web'")
+        self.assertIn("needs `server:nas`", reason)
+        self.assertIn("`via`", reason)
+        self.assertEqual(self.requests(reason)["register"]["definition"]["via"], self.SERVER["via"])
+        self.assertIsNone(self.hook("ssh nas docker ps"))
+        self.snapshot(self.SERVER, claims=[claim("server:nas")])
+        self.assertIsNone(self.hook("ssh me@10.0.0.2 'docker restart web'"))
+
+
 class PrintedCommandTest(GuardTestCase):
     def check_printed(self, tool):
         powershell = tool == "PowerShell"

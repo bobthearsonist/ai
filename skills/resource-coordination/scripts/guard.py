@@ -312,7 +312,7 @@ def deny_reason(unmet: list, types: dict, state: dict, mine: list[str], root: Pa
     held = holder_lines(state, mine, session, wanted, missing, call)
     if held:
         lines += ["", "In the way:", *held]
-    fields = "`guard` or `starts`" if noun == "command" else "`tools`"
+    fields = "`guard`, `starts` or `via`" if noun == "command" else "`tools`"
     lines += ["", f"If these words are wrong for this {noun}, any session may change them at any time: edit "
                   f"{fields} in the definition and register it again:"]
     for name in dict.fromkeys(need.type for need, _, _ in unmet):

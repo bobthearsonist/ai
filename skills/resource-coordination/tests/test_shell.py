@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 
 import ledger_shell  # noqa: E402
+import ledger_types  # noqa: E402
 
 
 def read(text, powershell=False, cwd="", programs=("docker",)):
@@ -89,8 +90,17 @@ class CommandPositionTests(unittest.TestCase):
 
 
 class RemoteTests(unittest.TestCase):
-    def remote(self, text):
-        return [" ".join(c.args) for c in ledger_shell.commands(text, "/work", False, {"ssh"})]
+    """What a declared carrier runs on its target, with ssh as the example."""
+    SSH = ledger_types.Via({"command": "ssh <host> -B|-b|-c|-D|-E|-e|-F|-I|-i|-J|-L|-l|-m|-O|-o|-P|-p|-Q|-R|-S|-W|-w <_>",
+                            "shell": True, "after": ["://", "@"], "before": [":", "/"], "guard": ["x"]}, ["host"])
+
+    def carried(self, text, powershell=False):
+        carriers = {"ssh": True}
+        return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"}, carriers)
+                for target, inner in self.SSH._carried(command, carriers, 1)]
+
+    def remote(self, text, powershell=False):
+        return [" ".join([host, inner.program, *inner.args]) for host, inner in self.carried(text, powershell)]
 
     def test_the_commands_ssh_runs_are_read_with_their_host(self):
         for text in ("ssh box docker restart web", "ssh box 'docker restart web'", 'ssh box "sudo docker restart web"',
@@ -113,7 +123,7 @@ class RemoteTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertIn("box docker restart web", self.remote(text))
         self.assertEqual(["box uci commit", "box wifi reload"], self.remote("ssh box 'uci commit; wifi reload'"))
-        self.assertEqual(["box"], self.remote("ssh box"))
+        self.assertEqual([], self.remote("ssh box"))
 
     def test_remote_text_that_is_only_mentioned_is_no_command(self):
         self.assertEqual(["box echo docker restart web"], self.remote("ssh box 'echo \"docker restart web\"'"))
@@ -138,7 +148,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_a_remote_command_has_the_folder_on_its_host(self):
         def folder(text):
-            return ledger_shell.commands(text, "/work", False, {"ssh"})[-1].cwd
+            return self.carried(text)[-1][1].cwd
         self.assertEqual("/srv/a", folder("ssh box 'cd /srv/a && docker compose up'"))
         self.assertEqual("", folder("ssh box docker compose up"))
         self.assertEqual("", folder("ssh box 'cd ~/a; docker compose up'"))
@@ -147,14 +157,15 @@ class RemoteTests(unittest.TestCase):
     def test_powershell_quoting_is_followed(self):
         for text in ('ssh box "echo `"hi`"; docker restart web"', "ssh.exe box 'docker restart web' 2>&1",
                      'ssh -i "C:\\keys\\id" box "docker restart web"'):
-            found = [" ".join(c.args) for c in ledger_shell.commands(text, "C:/w", True, {"ssh"})]
-            self.assertIn("box docker restart web", found, text)
+            self.assertIn("box docker restart web", self.remote(text, True), text)
 
     def test_scripts_on_the_host_are_read_without_their_interpreter(self):
         self.assertIn("box app.py stop a", self.remote("ssh box python3 /opt/app.py stop a"))
 
     def test_a_remote_command_is_never_a_local_one(self):
-        self.assertEqual([], ledger_shell.commands("ssh box 'docker restart web'", "/work", False, {"docker"}))
+        for text in ("ssh box 'docker restart web'", "ssh box docker restart web", "ssh box <<'EOF'\ndocker restart web\nEOF"):
+            for carriers in ({}, {"ssh": True}):
+                self.assertEqual([], ledger_shell.commands(text, "/work", False, {"docker"}, carriers), text)
 
 
 class DirectoryTests(unittest.TestCase):

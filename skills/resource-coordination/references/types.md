@@ -44,11 +44,12 @@ Then claim `sandbox:demo`, `start` it and run `labctl up demo`; another session'
 |---|---|
 | `type` | Required. Letters, digits, `.`, `_` and `-` |
 | `about` | Required. What the resource is and where its name comes from |
-| `parts` | `[{"name", "kind"?, "about"?}]`; `kind` is `text` (default) or `path`. Default: one text part, `name` |
+| `parts` | `[{"name", "kind"?, "about"?, "aliases"?}]`; `kind` is `text` (default) or `path`. Default: one text part, `name`. [Aliases](#aliases) are an instance's other names |
 | `pool` | The pool that limits how many run at once |
 | `guard` | Patterns of commands that change an instance |
 | `starts` | Patterns of commands that start one |
 | `tools` | [Patterns of MCP tool calls](#tools) that change an instance |
+| `via` | [Commands that carry another one](#via) to a machine or container, and what to guard there |
 | `shared` | `true` for one always-on instance that everybody shares. A deny then also asks to warn the other sessions. Default `false` |
 | `listing` | Text telling agents how to see what is running |
 
@@ -81,6 +82,17 @@ than the type declares is refused, with the key to use.
 - Use `"kind": "path"` when a folder identifies the instance, as with a stack run
   from a checkout.
 
+### Aliases
+
+When one instance has several names, such as a host with an address and a short name, give
+its text part `aliases`: the name that keys use, then the others.
+
+```json
+{"name": "host", "aliases": {"files": ["files.example", "192.0.2.10"]}}
+```
+
+`server:192.0.2.10` is then the same key as `server:files`, in claims and in commands.
+
 ## Patterns
 
 A pattern is the words of a command: a program and at least one more word.
@@ -99,7 +111,6 @@ pattern's words in order.
 | `appctl down --volumes\|-v` | `appctl down` | no match |
 | `aspire run --project <dir=.>` with a `path` part | `aspire run` | `aspire:` + the working folder |
 | `kubectl delete pod <name> -n <ns=default>` with parts `ns`, `name` | `kubectl -n test delete pod web` | `pod:test/web` |
-| `ssh <host> docker restart\|stop <_>` with parts `host`, `area` | `ssh me@nas 'sudo docker stop web'` | `server:nas` |
 | `labctl.py stop <name>` | `python3 tools/labctl.py stop a` | `lab:a` |
 
 - `a|b`: alternatives. `<part=default>`: the default applies when the command
@@ -114,10 +125,8 @@ pattern's words in order.
 - A script is written by its file name (`labctl.py`); the pattern also matches it
   run through `python`, `node` or a shell. A pattern cannot start with the
   interpreter, or with a wrapper such as `sudo`, `bash` or `cd`.
-- `ssh <host> <command>` names a command on another machine. Write the host without a
-  user name or port, and the command without ssh's options, `sudo` or a folder: the
-  guard leaves those out of what it reads, so a pattern with them is refused. For a command
-  that goes through a second `ssh`, name the last host.
+- A pattern sees only the words of this machine's command. For one that runs on another
+  machine or in a container, use [`via`](#via).
 
 The name cannot be read when the command spells it with `$`, a wildcard or a
 substitution, uses `-a` or `--all`, takes it from `xargs`, or the pattern has no
@@ -130,6 +139,47 @@ rebuild, deploy. `starts` commands also need the instance recorded with `start`,
 which takes its pool place (not checked when the name cannot be read). A `starts`
 pattern names every part, or none. Leave
 read-only commands out of both.
+
+## `via`
+
+A `via` entry names a command that carries another one to a target, and guards what it
+carries. The guard knows no such command by itself: `ssh`, `kubectl exec`, `docker exec` or
+`wsl` count once a type declares them.
+
+```json
+{"type": "server", "about": "Servers, by host name",
+ "parts": [{"name": "host", "aliases": {"files": ["192.0.2.10"]}}, {"name": "area"}],
+ "via": [{"command": "ssh <host> -i|-l|-o|-p <_>", "shell": true,
+          "after": ["://", "@"], "before": [":", "/"],
+          "guard": ["docker restart|stop <_>", "reboot"]}]}
+```
+
+`ssh -p 22 me@192.0.2.10 'cd /srv && sudo docker stop web'` then needs `server:files`.
+
+| Field | Meaning |
+|---|---|
+| `command` | Required. A pattern of the carrier up to its target. The carried command starts at the next word that is not an option |
+| `guard` | Required. Patterns of the carried commands that need the claim. One word, such as `reboot`, is enough |
+| `shell` | `true` when a shell on the target reads the words again, as with `ssh`. A heredoc is then a script too. Default `false`: the words run as given, as with `kubectl exec` |
+| `after` | Texts that end what comes before the target's name: `@` turns `me@box` into `box` |
+| `before` | Texts that begin what comes after it: `:` turns `box:22` into `box` |
+
+- **Declare every option of the carrier that takes a value**, as `--long|-s <_>`. Otherwise
+  its value is read as the target. Attached and grouped letters (`-p22`, `-tp 22`) are understood.
+- `guard` patterns follow the [rules above](#patterns), and can name the parts that `command`
+  does not. Wrappers and an inner `sh -c '...'` are read through on the target as well.
+- A carried command matches only the `via` entries of its carrier, never a pattern for this
+  machine: `docker stop <name>` in another type does not see it.
+- When a carrier runs itself, as in `ssh a ssh b reboot`, the last target counts. A
+  carrier inside a different one is not followed.
+- The separators are plain texts, so an IPv6 address as the target is not read correctly.
+
+A container example, with parts `ns` and `pod`:
+
+```json
+{"command": "kubectl exec <pod> --namespace|-n <ns=default> --container|-c <_>",
+ "after": ["/"], "guard": ["nginx -s reload"]}
+```
 
 ## `tools`
 
@@ -158,15 +208,18 @@ A `tools` pattern names an MCP tool, then the arguments that must match. Like a
   `type:`.
 - There is no pattern for "any call without this argument".
 
-Versions of this skill from before `tools` skip a type that uses it, with a warning, and
-then guard none of its commands either. Update every session on the host before
-registering one. Types without `tools` are stored exactly as before.
+## Fields that older versions refuse
+
+Versions of this skill from before `tools`, `via` and `aliases` skip a type that uses one of
+them, with a warning. They then guard none of its commands and refuse claims on it. Update
+every session on the host before registering one. Types without these fields are stored
+exactly as before.
 
 ## Overlap
 
 Two types may not own words that one command could match unless the registrar
 says why they differ; otherwise one resource gets two names. The comparison uses
-the positional words, not flags; for `tools`, the tool's name and the arguments
+the positional words, not flags; for `via`, the carrier's words and then the carried ones; for `tools`, the tool's name and the arguments
 both patterns name. `Overlap` shows the existing type in
 `data.type`. Use that type; or, when the two really differ, add the reason:
 
@@ -188,8 +241,8 @@ Registering an identical definition succeeds with `changed: false`; with a new
 `distinctFrom`, it adds that reason.
 
 While the type is in use (a claim, a queued request, a barrier or a recorded
-instance has one of its keys), `parts` and `pool` cannot change and the type
-cannot be removed. `guard`, `starts` and `tools` can always change: that is the way out of
+instance has one of its keys), `parts`, their `aliases` and `pool` cannot change and the type
+cannot be removed. `guard`, `starts`, `tools` and `via` can always change: that is the way out of
 a bad pattern.
 
 ## Remove or merge
