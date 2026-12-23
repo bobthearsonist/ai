@@ -43,6 +43,20 @@ load into the worker.
 `implement` also allows editing. The wrapper re-runs `--test-cmd` itself after every run
 and logs each run to `LOCAL_WORKER_STATE/runs.jsonl`.
 
+## Measuring whether it saves tokens
+
+Every run is logged to `LOCAL_WORKER_STATE/runs.jsonl`. `local-worker stats [--since YYYY-MM-DD]`
+summarises it per mode and backend: runs, runs with no flags, how often the re-run tests
+passed, how often the worker's PASS/FAIL claim matched them, rework rounds, median time, and
+how many tasks ended escalated (the last run still had flags, so the caller took over).
+
+The figure that decides whether a kind of task should stay delegated is **cloud tokens per
+verified success**: the cloud agent's tokens for writing the brief, reading the report and
+checking the result, against its tokens for doing the same kind of task directly. The run
+log cannot see cloud tokens; take them from the client's own usage figures (for example
+Claude Code's per-session cost and token counts) for comparable tasks done both ways.
+Narrow or drop any task type whose delegated cost is not clearly lower.
+
 ## Evidence
 
 Measured on an Apple M3 Max with 64 GB, Ollama 0.40, December 2026: five Haiku-tier Python
