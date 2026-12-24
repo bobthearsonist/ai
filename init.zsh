@@ -131,7 +131,17 @@ opencode() {
     if [[ -f "$config" ]]; then
         local worktree_path
         worktree_path=$(cat "$config")
-        if [[ -d "$worktree_path/packages/opencode/src" ]]; then
+        # The CLI in packages/cli reads its working directory and respawns itself
+        # as a server, so it only runs from another folder as a compiled binary.
+        local -a built=("$worktree_path"/packages/cli/dist/cli-darwin-*/bin/opencode(N))
+        if (( ${#built} )); then
+            echo "[opencode] Using local build: $worktree_path" >&2
+            run_cmd=("${built[1]}")
+        elif [[ -d "$worktree_path/packages/cli/src" ]]; then
+            echo "[opencode] No build in $worktree_path, using homebrew release. To build it:" >&2
+            echo "  (cd '$worktree_path' && bun install && cd packages/cli && bun run script/build.ts --single --skip-web-ui --skip-install)" >&2
+            run_cmd=(/opt/homebrew/bin/opencode)
+        elif [[ -d "$worktree_path/packages/opencode/src" ]]; then
             echo "[opencode] Using local: $worktree_path" >&2
             run_cmd=(bun run --cwd "$worktree_path/packages/opencode" --conditions=browser src/index.ts)
             is_bun=true
