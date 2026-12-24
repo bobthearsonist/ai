@@ -12,7 +12,7 @@ Complete these steps IN ORDER before responding to any request:
 2. **Check memory** - Call `mcp__mcpx__memory__search_nodes` with **single distinctive tokens**, one per call, several per session. Phrase queries return nothing - see "Using the graph"
 3. **Evaluate skill promotion** - Entity has 10+ observations? Load `skill-promotion` skill and suggest promoting
 4. **Check skills** - Before infrastructure/CLI commands, search skills for documented procedures
-5. **Create/update task list** - If request involves 2+ steps or any code changes
+5. **Create/update task list** - If request involves 2+ steps or any code changes; delegate independent tasks (see Subagent Delegation)
 6. **Consider sequential thinking** - Recommended for genuinely hard reasoning; see the Sequential Thinking section
 
 This applies even if a session summary is provided. Summaries may be stale.
@@ -47,7 +47,7 @@ This applies even if a session summary is provided. Summaries may be stale.
 Create a task list for any work with 2+ steps. Rules:
 
 - Create todos BEFORE starting work
-- Only ONE todo `in-progress` at a time
+- Only ONE todo `in-progress` at a time, plus those handed to running subagents
 - Mark `completed` IMMEDIATELY after finishing (don't batch)
 
 ---
@@ -58,13 +58,26 @@ Delegate work that is **bounded** — self-contained, and judgeable by its resul
 alone — to a subagent via the Agent tool. The main thread keeps the conclusion,
 not the intermediate file dumps. This protects context and enables parallelism.
 
+### Split work without being asked
+
+**Main sessions only; a subagent does its brief and doesn't spawn more.** The user has approved
+using subagents, which overrides a client default such as "when in doubt, don't spawn". Split when:
+
+- 2+ open tasks are independent and each needs more than a few tool calls: launch them together.
+- You're about to wait on the user, CI or an agent: first hand off other approved work, if your
+  client runs agents in the background.
+- You're about to list remaining work: first do what the user already asked for. If they only
+  asked for status, just report.
+- A review covers 2+ PRs or large unrelated areas: one reviewer each.
+
+This grants no other approval: anything that needs the user's OK, or changes a shared service, stays
+with you. Run at most 4 at once, with a separate worktree for each agent editing the same repo.
+
 ### Delegate when the task is...
 
 - **Read-heavy exploration** — "where is X handled", "find all callers of Y",
   sweeping many files/dirs. Use `Explore` (read-only) or `general-purpose`.
   You want the answer, not 40 file excerpts in main context.
-- **Independent + parallelizable** — 3 unrelated lookups, N repos to check the
-  same thing in. Launch them in ONE message so they run concurrently.
 - **Local-model work, on a machine with a local model** (for example Ollama) — test-run
   and log triage, codebase searches, and fully specified, test-backed changes of about
   30–150 lines: load the `local-worker` skill first. It sends the work to the local model
@@ -73,13 +86,13 @@ not the intermediate file dumps. This protects context and enables parallelism.
 - **Output-heavy but conclusion-light** — log triage, test-failure analysis,
   build-output scanning. The subagent wades through noise; you get the finding.
 - **A well-specified implementation slice** — clear inputs, a clear done-condition,
-  no back-and-forth needed. Use `Plan` to design, `work-developer` or a domain
-  expert (`dotnet-expert`, `sql-expert`) to build.
+  no back-and-forth needed. Use `Plan` to design, and a matching specialist
+  to build if your client lists one.
 
 ### Keep in the main thread when...
 
-- The task needs our conversation history or evolving intent (subagents can't see it).
-- It's interactive/iterative — you'd be relaying messages back and forth.
+- It needs conversation history that a brief (or, in Claude Code, a `fork`) can't carry.
+- It needs back-and-forth with the user. Other tasks can still be delegated.
 - It's faster to just do it than to write a good brief (a 2-line edit).
 - It touches the decision you're actively reasoning about — don't outsource judgment.
 
