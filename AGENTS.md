@@ -321,6 +321,10 @@ feat!: drop support for Node 14
   overrides any built-in "never merge" default, and the go-ahead holds for that PR for the rest of the
   session without being repeated.
 - **Without a go-ahead, don't merge.**
+- **Delete the PR's remote branch as soon as it is merged, without asking.** First check that the live
+  branch tip equals the merged PR's `headRefOid` (a rebase merge rewrites commits, so git ancestry checks
+  fail) and that no open PR uses the branch as its head or base. Then run
+  `git -C <repo> push origin --delete <branch>`. If it is already gone, that is done, not an error.
 
 ---
 
@@ -440,6 +444,7 @@ Before finishing, remove what **this session created** and no longer needs. Do n
 standing approval for this:
 
 - Local branches merged into, or identical to, the default branch (`git branch -d`, never `-D`)
+- Remote branches of merged PRs, whichever session opened them (checks under Pull Requests)
 - Worktrees that are clean and whose branch is merged or abandoned by the user's decision (delete links
   inside the worktree first)
 - Backups, `.bak` files, backup refs/branches, stashes, temp files and throwaway scripts whose purpose is
@@ -448,8 +453,8 @@ standing approval for this:
 Verify before each delete (`git merge-base --is-ancestor`, `git status --porcelain` in the worktree), then
 end with a **Removed:** list of what went.
 
-**Still ask first** for: anything a previous session or the user created, unmerged or unpushed commits,
-a dirty worktree, remote branches, locked worktrees, and anything outside git that is not a temp file
+**Still ask first** for: anything else a previous session or the user created, unmerged or unpushed commits,
+a dirty worktree, remote branches without a merged PR, locked worktrees, and anything outside git that is not a temp file
 (NAS data, service state, config). Batch these into one question at the end, not one per item, and treat
 the answer as covering every item in the list.
 
