@@ -39,6 +39,8 @@ class CommandPositionTests(unittest.TestCase):
                      "sed 's/ssh/x/' <<'E' | bash\ndocker restart web\nE", "tee /etc/ssh/x <<'E' | bash\ndocker restart web\nE",
                      "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
                      "X=`date +%F` docker restart web", "echo $(( $(docker restart web) / 2 ))",
+                     "(( mask = 1 << bits ))\ndocker restart web", ': "${ID:=$(docker restart web)}"',
+                     'echo "${a:-"}"}"; docker restart web',
                      "uv run --group dev docker restart web",
                      "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
             self.assertEqual(read(text), ["docker restart web"], text)
@@ -55,7 +57,8 @@ class CommandPositionTests(unittest.TestCase):
                      "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
                      "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
                      "$h.out = docker restart web", "docker restart web *> $null", "docker restart web *>&1",
-                     "$out = docker restart web", '$x = @"\n$(docker restart web)\n"@'):
+                     "$out = docker restart web", "[string] $x = docker restart web",
+                     "$x = @'\n'@\ndocker restart web", '$x = @"\n$(docker restart web)\n"@'):
             self.assertEqual(read(text, True), ["docker restart web"], text)
         for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
             self.assertEqual(read(text, True), [], text)
@@ -214,10 +217,16 @@ class LinearTimeTests(unittest.TestCase):
             ledger_shell.commands(text, "/w", False, ("docker",))
             self.assertLess(time.monotonic() - began, 5, line)
 
+    def test_deep_nesting_does_not_hide_the_rest(self):
+        text = "ls"
+        for n in range(200):
+            text = f"echo $(cat <<t{n}\n{text}\nt{n}\n)"
+        self.assertIn("docker restart web", read(text + "\ndocker restart web"))
+
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
-                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b=", "{", "!", "@(", "[void]"):
+                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b=", "{", "a|", "${", '"${a:-', "((", "!", "@(", "[void]"):
             for powershell in (False, True):
                 began = time.monotonic()
                 try:

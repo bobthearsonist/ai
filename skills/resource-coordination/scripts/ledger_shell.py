@@ -20,11 +20,10 @@ MAX_BRACKETS = 40      # substitutions inside one another
 COORDINATOR_SCRIPTS = {"resource_room.py", "guard.py"}
 
 PLAIN = re.compile(r"""[^\s'"\\`$;&|(){}<>#@]+""")
-PLAIN_QUOTED = re.compile(r'[^"\\`$]+')
-PLAIN_BODY = re.compile(r"[^\\`$]+")
+PLAIN_UP_TO = {'"': re.compile(r'[^"\\`$]+'), "}": re.compile(r'[^"}\\`$]+'), "": re.compile(r"[^\\`$]+")}
 ANSI = re.compile(r"((?:[^'\\]|\\.)*)'?", re.S)
 HEREDOC = re.compile(r"""<<-?[ \t]*(?:(?P<q>['"])|(?P<escaped>\\))?(?P<tag>[A-Za-z_][\w.-]*)(?(q)(?P=q))""")
-ARITHMETIC = re.compile(r"\$\(\([^()]*(?:\([^()]*\)[^()]*)*\)\)")
+ARITHMETIC = re.compile(r"\$?\(\([^()]*(?:\([^()]*\)[^()]*)*\)\)")
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
             "&", "!", "{", "(", ".", "return", "-not"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -68,10 +67,12 @@ class Simple:
         self.inner: list[list] = []  # what each substitution runs, as `Reader.read` gives it
 
     def body(self) -> str | None:
-        at: Simple | None = self
-        while at is not None and at.own is None:
+        at = self
+        while at.own is None and at.source is not None:
             at = at.source
-        return at.own if at is not None else None
+        if at is not self:
+            self.source = at  # a long pipeline is walked only once
+        return at.own
 
 
 class Reader:
@@ -146,6 +147,8 @@ class Reader:
             elif char == ")" and inside and not opened:
                 end()
                 return items
+            elif char == "(" and not self.powershell and (found := ARITHMETIC.match(text, start)):
+                self._arithmetic(found, command)
             elif char in "()" and not self.powershell:
                 end()
                 opened += 1 if char == "(" else -1
@@ -176,10 +179,10 @@ class Reader:
         if char == "@" and self.powershell and following in ("'", '"') \
                 and text[start + 2:start + 4].lstrip("\r").startswith("\n"):
             first = text.index("\n", start) + 1
-            self.at = first
+            self.at = first - 1
             self._skip_to("\n" + following + "@")
             body = text[first:max(first, self.at - 3)]
-            return [body] if following == "'" else [expanded(body, True, command)]
+            return [body] if following == "'" else [self._expanded(body, command)]
         if char == "'":
             if not self.powershell and word and word[-1].endswith("$"):
                 word[-1] = word[-1][:-1]
@@ -206,15 +209,33 @@ class Reader:
             return ["$_"]
         if text.startswith("$(", start):
             if found := ARITHMETIC.match(text, start):
-                self.at = found.end()
-                expanded(found.group()[3:-2], False, command)
+                self._arithmetic(found, command)
                 return ["$_"]
             self.at = start + 2
             return self._substitution(command)
         if text.startswith("${", start):
-            self._skip_to("}")
-            return [text[start:self.at]]
+            self.at = start + 2
+            if self.depth >= MAX_BRACKETS:
+                self._skip_to("}")
+                return ["$_"]
+            self.depth += 1
+            inside = self._quoted(command, "}")
+            self.depth -= 1
+            return ["${" + inside + "}"]
         return []
+
+    def _arithmetic(self, found: re.Match, command: Simple) -> None:
+        """`((...))` runs only the substitutions inside it, and its `<<` opens no heredoc."""
+        self.at = found.end()
+        self._expanded(found.group(), command, 3 if found.group()[0] == "$" else 2)
+
+    def _expanded(self, body: str, command: Simple, start: int = 0) -> str:
+        """A heredoc or here-string body as its reader sees it; its substitutions belong to ``command``."""
+        if self.depth >= MAX_BRACKETS:
+            return body
+        inner = Reader(body, self.powershell)
+        inner.at, inner.depth = start, self.depth + 1
+        return inner._quoted(command)
 
     def _substitution(self, command: Simple) -> list[str]:
         """Reads up to the closing bracket."""
@@ -225,10 +246,10 @@ class Reader:
         return ["$_"]
 
     def _quoted(self, command: Simple, close: str = "") -> str:
-        """Text in double quotes, or a whole heredoc body when nothing closes it."""
+        """Text up to the quote or brace that closes it, or a whole heredoc body when nothing does."""
         text, found = self.text, []
         while self.at < len(text):
-            if plain := (PLAIN_QUOTED if close else PLAIN_BODY).match(text, self.at):
+            if plain := PLAIN_UP_TO[close].match(text, self.at):
                 found.append(plain.group())
                 self.at = plain.end()
                 continue
@@ -236,7 +257,9 @@ class Reader:
             self.at += 1
             if char == close:
                 return "".join(found)
-            if char == self.escape and self.at < len(text):
+            if char == '"' and close == "}":
+                found.append(self._quoted(command, '"'))
+            elif char == self.escape and self.at < len(text):
                 following = text[self.at]
                 self.at += 1
                 if following != "\n":
@@ -269,12 +292,7 @@ class Reader:
                     break
                 lines.append(line)
             body = "".join(lines)
-            command.own = body if literal else expanded(body, False, command)
-
-
-def expanded(body: str, powershell: bool, command: Simple) -> str:
-    """A heredoc or here-string body as its reader sees it; its substitutions belong to ``command``."""
-    return Reader(body, powershell)._quoted(command)
+            command.own = body if literal else self._expanded(body, command)
 
 
 # Commands ------------------------------------------------------------------
@@ -379,6 +397,9 @@ def strip_wrappers(words: list[str]) -> list[str]:
         if word.startswith(("[", "$")):
             cast = CAST.match(word)
             word = word[cast.end():] if cast else word
+            if not word:
+                at += 1
+                continue
             variable = VARIABLE.match(word)
             if variable and (variable["sign"] or re.fullmatch(r"[-+*/]?=", "".join(words[at + 1:at + 2]))):
                 rest = word[variable.end():]
