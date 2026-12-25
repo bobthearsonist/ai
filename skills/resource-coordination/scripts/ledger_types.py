@@ -241,7 +241,7 @@ class Via:
     def match(self, command: ledger_shell.Command, read: Callable[..., list[ledger_shell.Command]]
               ) -> Iterable[tuple[str, tuple[list[dict[str, str]], bool], str]]:
         """(pattern, instances as in ``Pattern.match``, folder on the target) for each carried command.
-        ``read`` is ``ledger_shell.carried_commands`` for the known carriers."""
+        ``read`` is ``ledger_shell.carried_commands``."""
         for target, carried in self._carried(command, read, 1):
             if "--help" in carried.args and "--" not in carried.args:
                 continue
@@ -262,15 +262,14 @@ class Via:
                  ) -> list[tuple[dict[str, list[str]], ledger_shell.Command]]:
         """Each command on the target with the names of that target. When the carrier runs
         itself, as in `ssh a ssh b`, the last target counts."""
-        if command.program != self.carrier.program or command.given is None:
+        if command.program != self.carrier.program:
             return []
-        words, body = command.given
-        named = self._target(words)
+        named = self._target(command.args)
         if named is None:
             return []
         target, rest = named
         found = []
-        for inner in read(tuple(rest), body, self.shell, depth):
+        for inner in read(tuple(rest), command.body, self.shell, depth):
             found += self._carried(inner, read, depth + 1) or [(target, inner)]
         return found
 
@@ -692,14 +691,12 @@ def needs(types: Mapping[str, Type], text: str, cwd: str = "", powershell: bool 
             for pattern in group:
                 patterns.setdefault(pattern.program, []).append((kind, pattern, starts))
     vias = [(kind, via) for kind in types.values() for via in kind.via]
-    carriers: dict[str, bool] = {}
-    for _, via in vias:
-        carriers[via.carrier.program] = carriers.get(via.carrier.program, False) or via.shell
+    programs = patterns.keys() | {via.carrier.program for _, via in vias}
     # Types often share a carrier, so what it carries is read once.
     read = functools.lru_cache(maxsize=None)(
-        lambda words, body, shell, depth: ledger_shell.carried_commands(list(words), body, shell, carriers, depth))
+        lambda words, body, shell, depth: ledger_shell.carried_commands(list(words), body, shell, depth))
     found = {}
-    for command in ledger_shell.commands(text, cwd, powershell, patterns.keys() | carriers.keys(), carriers):
+    for command in ledger_shell.commands(text, cwd, powershell, programs):
         for kind, via in vias:
             for source, matched, folder in via.match(command, read):
                 need = kind.need(matched, folder, False, source)

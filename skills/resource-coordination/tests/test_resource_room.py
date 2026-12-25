@@ -274,6 +274,19 @@ class ConflictTests(LedgerCase):
         first.release(held)
         second.claim({"kind": "path", "identity": str(child), "mode": "exclusive"})
 
+    def test_a_linked_folder_and_its_target_are_one_path(self):
+        first, second = self.agent("first"), self.agent("second")
+        real, link = self.tmp / "real", self.tmp / "link"
+        real.mkdir()
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+        else:
+            link.symlink_to(real)
+        self.addCleanup(link.rmdir if os.name == "nt" else link.unlink)
+        first.claim({"kind": "path", "identity": str(link / "src"), "mode": "exclusive"})
+        for prefix in ("", "\\\\?\\") if os.name == "nt" else ("",):
+            self.fails("Conflict", second.claim, {"kind": "path", "identity": prefix + str(real), "mode": "exclusive"})
+
     def test_paths_cannot_overlap_the_ledger_root(self):
         first = self.agent("first")
         self.fails("Path", first.claim, {"kind": "path", "identity": str(self.root), "mode": "exclusive"})
@@ -526,7 +539,7 @@ class SweepTests(LedgerCase):
 
     def test_dead_runner_leaves_the_run_claim_needing_attention(self):
         runner, other = self.agent("runner"), self.agent("other")
-        with runner.ledger.txn("test", runner.sid) as state:
+        with runner.ledger.txn() as state:
             claim = runner.ledger.new_claim(
                 state, runner.sid, runner.rid, "run",
                 [key("repo:a"), key("repo:b", "shared")], runner={"pid": 999, "started": 5})
@@ -995,11 +1008,11 @@ class TypeTests(LedgerCase):
 
         def only_the_queued_start():
             waiter.hook = None
-            with holder.ledger.txn("test", holder.sid) as state:
+            with holder.ledger.txn() as state:
                 kept = state["claims"], state["instances"]
                 state["claims"], state["instances"] = [], []
             self.assert_in_use(holder)
-            with holder.ledger.txn("test", holder.sid) as state:
+            with holder.ledger.txn() as state:
                 state["claims"], state["instances"] = kept
 
         waiter.hook = only_the_queued_start
@@ -1009,14 +1022,14 @@ class TypeTests(LedgerCase):
 
         def only_the_queued_claim():
             third.hook = None
-            with holder.ledger.txn("test", holder.sid) as state:
+            with holder.ledger.txn() as state:
                 state["claims"], state["instances"] = [], []
             self.assert_in_use(holder)
 
         third.hook = only_the_queued_claim
         third.claim("k3d-cluster:a", wait={"timeoutMs": 5000, "pollMs": 50})
 
-        with holder.ledger.txn("test", holder.sid) as state:
+        with holder.ledger.txn() as state:
             state["claims"] = []
         holder.call("cohort", roomId=holder.rid, expectedGeneration=0, candidate="c", cohort=[holder.sid],
                     resources=[key("k3d-cluster:z")])
@@ -1025,7 +1038,7 @@ class TypeTests(LedgerCase):
     def test_one_bad_stored_definition_is_skipped_and_can_be_replaced(self):
         agent = self.agent("a")
         for name in ("repo", "tool"):
-            with agent.ledger.txn("test", agent.sid) as state:
+            with agent.ledger.txn() as state:
                 state["types"][name] = {"definition": {"type": name}}
         view = agent.call("inspect")
         self.assertEqual(len(view["warnings"]), 2)
@@ -1040,7 +1053,7 @@ class TypeTests(LedgerCase):
     def test_a_definition_this_version_cannot_read_is_replaced_only_on_purpose(self):
         agent = self.agent("a")
         generation = agent.register(definition("server"))["type"]["generation"]
-        with agent.ledger.txn("test", agent.sid) as state:
+        with agent.ledger.txn() as state:
             state["types"]["server"]["definition"]["later"] = True
         error = self.fails("Registered", agent.register, definition("server"))
         self.assertIn(f"expectedGeneration {generation} and a reason", str(error))
@@ -1062,7 +1075,7 @@ class TypeTests(LedgerCase):
     def test_replacing_a_bad_definition_keeps_the_shape_of_keys_in_use(self):
         agent = self.agent("a")
         agent.claim("broker:h/q")
-        with agent.ledger.txn("test", agent.sid) as state:
+        with agent.ledger.txn() as state:
             state["types"]["broker"] = {"definition": {"type": "broker"}}
         self.fails("Conflict", agent.register, definition("broker"))
         agent.register(definition("broker", parts=[{"name": "host"}, {"name": "queue"}]))
@@ -1071,7 +1084,7 @@ class TypeTests(LedgerCase):
         agent = self.agent("a")
         raw = definition("vm", pool="machines")
         agent.register(raw, newPool=True)
-        with agent.ledger.txn("test", agent.sid) as state:
+        with agent.ledger.txn() as state:
             del state["pools"]["machines"]
         agent.claim("vm:a")
         self.fails("UnknownPool", agent.start, "vm:a")
@@ -1211,7 +1224,7 @@ class ReleasedStateTests(LedgerCase):
         self.registry = ledger_registry.load(host_file)
         self.a, self.b, self.c = (self.agent(name, join=False) for name in "abc")
         self.released = json.loads((SCRIPTS.parent / "tests/support/released_state.json").read_text(encoding="utf-8"))
-        state = dict(self.released, root=rr._canonical_root(self.a.ledger.root), host=self.a.ledger.host)
+        state = dict(self.released, root=rr.path_identity(self.a.ledger.root), host=self.a.ledger.host)
         for agent, record in zip((self.a, self.b), state["sessions"]):
             agent.sid, agent.rid = record["id"], state["rooms"][0]["id"]
         data = rr.compact_json(state)
@@ -1234,7 +1247,7 @@ class ReleasedStateTests(LedgerCase):
 
     def test_a_first_registration_must_fit_the_keys_in_use(self):
         self.c.join()
-        with self.c.ledger.txn("test", self.c.sid) as state:
+        with self.c.ledger.txn() as state:
             self.c.ledger.new_claim(state, self.a.sid, self.a.rid, "claim", [key("image:org/app")])
         error = self.fails("Conflict", self.c.register, definition("image"))
         self.assertIn("image:org/app", str(error))
@@ -1338,13 +1351,14 @@ class RunTests(LedgerCase):
 
                 def run_then_lock(*args, **kwargs):
                     result = real(*args, **kwargs)
-                    locks.append(rr._lock_file(self.root / "state.lock")[0])
+                    locks.append(rr.lock_file(self.root / "state.lock"))
+                    locks[-1].__enter__()
                     return result
 
                 def pause(seconds):
                     pauses.append(seconds)
                     if recorded and len(pauses) == 3:
-                        locks.pop().close()
+                        locks.pop().__exit__(None, None, None)
 
                 agent.ledger.sleep = pause
                 with mock.patch.object(ledger_proc, "run_process", run_then_lock), \
@@ -1352,7 +1366,7 @@ class RunTests(LedgerCase):
                         mock.patch.object(operations, "RECORD_ATTEMPTS", attempts):
                     result = agent.run(self.outcome_script("applied"), resources=[key(f"repo:{attempts}")])
                 for lock in locks:
-                    lock.close()
+                    lock.__exit__(None, None, None)
                 self.assertEqual((result["outcome"], result["recorded"]), ("applied", recorded))
 
     def test_the_outcome_survives_a_ledger_that_cannot_be_written(self):
@@ -1373,7 +1387,7 @@ class RunTests(LedgerCase):
 
     def test_slot_pool_has_one_place(self):
         agent = self.agent("a")
-        with agent.ledger.txn("test", agent.sid) as state:
+        with agent.ledger.txn() as state:
             agent.ledger.new_claim(state, agent.sid, agent.rid, "run", [], runner={"pid": agent.cli_pid}, pool="builds")
         self.fails("Busy", agent.run, self.outcome_script("applied"), resources=[], pool="builds")
         self.fails("Invalid", agent.run, self.outcome_script("applied"), resources=[], pool="local-stack")
@@ -1445,7 +1459,7 @@ class HoldTests(LedgerCase):
         """A run claim whose script is a process of its own, as if ``run`` were in progress."""
         self.procs.add(pid, 1, "python.exe", 1000 + agent.client_pid + 5)  # not below the client, as with a client override
         runner = {"pid": pid, "started": self.procs.started(pid)}
-        with agent.ledger.txn("test", agent.sid) as state:
+        with agent.ledger.txn() as state:
             claim = agent.ledger.new_claim(state, agent.sid, agent.rid, "run", list(resources), runner=runner, pool=pool)
         return claim["id"], runner
 
@@ -1472,7 +1486,7 @@ class HoldTests(LedgerCase):
     def test_finishing_a_run_leaves_a_claim_that_changed_hands(self):
         first, other = self.agent("first"), self.agent("other")
         claim_id, runner = self.running_claim(first, key("repo:a"))
-        with other.ledger.txn("test", other.sid) as state:
+        with other.ledger.txn() as state:
             next(item for item in state["claims"] if item["id"] == claim_id).update(owner=other.sid, runner=None)
         operations._finish_run(first.ledger, first.sid, claim_id, runner, [key("repo:a")], "applied", "", first.rid)
         self.assertEqual(self.claim_state(claim_id)["owner"], other.sid)
@@ -1526,7 +1540,7 @@ class HoldTests(LedgerCase):
         failed = dead.run(self.script("sys.exit(3)\n"), resources=[key("k3d-cluster:a")])
         dead.die()
         self.sweep(other)
-        with other.ledger.txn("test", other.sid) as state:  # leave only the claim that needs attention
+        with other.ledger.txn() as state:  # leave only the claim that needs attention
             state["claims"] = [item for item in state["claims"] if item["id"] == failed["claimId"]]
         before = self.clock.now
         for attempt in (lambda: other.claim("k3d-cluster:a", wait={"timeoutMs": 60_000}),
@@ -1583,7 +1597,7 @@ class HoldTests(LedgerCase):
         held = dead.claim("repo:a")
         dead.die()
         self.sweep(other)
-        with live.ledger.txn("test", live.sid) as state:
+        with live.ledger.txn() as state:
             live.ledger.new_claim(state, live.sid, live.rid, "claim", [key("repo:a")])
         self.fails("Conflict", other.call, "adopt", roomId=other.rid, claimId=held["claimId"])
 
@@ -1667,9 +1681,10 @@ class DurabilityTests(LedgerCase):
         def hook():
             polls.append(len(self.state()["requests"]))
             if len(polls) == 1:
-                locks.append(rr._lock_file(self.root / "state.lock")[0])
+                locks.append(rr.lock_file(self.root / "state.lock"))
+                locks[-1].__enter__()
             elif len(polls) == 3:
-                locks.pop().close()
+                locks.pop().__exit__(None, None, None)
                 holder.release(held)
 
         waiter.hook = hook

@@ -24,7 +24,7 @@ class CommandPositionTests(unittest.TestCase):
                      "cat <<EOF\n$(docker restart web)\nEOF", "bash <<'EOF'\ndocker restart web\nEOF",
                      "docker \\\nrestart web", "grep x f # it's fine\ndocker restart web",
                      'git commit -m "$(docker restart web)"', "cat <(docker restart web)", "watch -n 5 docker restart web",
-                     'cd "C:\\repo\\" && docker restart web', 'docker "restart" \'web\'',
+                     'docker "restart" \'web\'',
                      "docker restart web 2>/dev/null", "docker restart web>out.txt", "docker restart 2>err web",
                      "x=$(date) docker restart web", 'X="$(date +"%F %T")" docker restart web',
                      "X='a b' Y=\"c $(d e)\" docker restart web", "uv run docker restart web",
@@ -38,7 +38,10 @@ class CommandPositionTests(unittest.TestCase):
                      "(cd /srv && bash <<'E')\ndocker restart web\nE",
                      "sed 's/ssh/x/' <<'E' | bash\ndocker restart web\nE", "tee /etc/ssh/x <<'E' | bash\ndocker restart web\nE",
                      "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
-                     "X=`date +%F` docker restart web", "uv run --group dev docker restart web",
+                     "X=`date +%F` docker restart web", "echo $(( $(docker restart web) / 2 ))",
+                     "(( mask = 1 << bits ))\ndocker restart web", ': "${ID:=$(docker restart web)}"',
+                     'echo "${a:-"}"}"; docker restart web',
+                     "uv run --group dev docker restart web",
                      "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
             self.assertEqual(read(text), ["docker restart web"], text)
 
@@ -54,7 +57,8 @@ class CommandPositionTests(unittest.TestCase):
                      "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
                      "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
                      "$h.out = docker restart web", "docker restart web *> $null", "docker restart web *>&1",
-                     "$out = docker restart web", '$x = @"\n$(docker restart web)\n"@'):
+                     "$out = docker restart web", "[string] $x = docker restart web",
+                     "$x = @'\n'@\ndocker restart web", '$x = @"\n$(docker restart web)\n"@'):
             self.assertEqual(read(text, True), ["docker restart web"], text)
         for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
             self.assertEqual(read(text, True), [], text)
@@ -95,10 +99,9 @@ class RemoteTests(unittest.TestCase):
                             "shell": True, "after": ["://", "@"], "before": [":", "/"], "guard": ["x"]}, ["host"])
 
     def carried(self, text, powershell=False):
-        carriers = {"ssh": True}
         def read(words, body, shell, depth):
-            return ledger_shell.carried_commands(list(words), body, shell, carriers, depth)
-        return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"}, carriers)
+            return ledger_shell.carried_commands(list(words), body, shell, depth)
+        return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"})
                 for target, inner in self.SSH._carried(command, read, 1)]
 
     def remote(self, text, powershell=False):
@@ -166,8 +169,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_a_remote_command_is_never_a_local_one(self):
         for text in ("ssh box 'docker restart web'", "ssh box docker restart web", "ssh box <<'EOF'\ndocker restart web\nEOF"):
-            for carriers in ({}, {"ssh": True}):
-                self.assertEqual([], ledger_shell.commands(text, "/work", False, {"docker"}, carriers), text)
+            self.assertEqual([], ledger_shell.commands(text, "/work", False, {"docker"}), text)
 
 
 class DirectoryTests(unittest.TestCase):
@@ -215,10 +217,16 @@ class LinearTimeTests(unittest.TestCase):
             ledger_shell.commands(text, "/w", False, ("docker",))
             self.assertLess(time.monotonic() - began, 5, line)
 
+    def test_deep_nesting_does_not_hide_the_rest(self):
+        text = "ls"
+        for n in range(200):
+            text = f"echo $(cat <<t{n}\n{text}\nt{n}\n)"
+        self.assertIn("docker restart web", read(text + "\ndocker restart web"))
+
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000
         for piece in ('\\"', '"', "'", "$(", '"$(', "<<", "<<A ", "{ ", ")", "(", "`", "a ", ";", "a=", "bash <<A;", "\n",
-                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b=", "{", "!", "@(", "[void]"):
+                      "bash -c '", "sudo ", "| xargs ", "cd x;", "} ", "\\", "(cd x;", "[a]$b=", "{", "a|", "${", '"${a:-', "((", "!", "@(", "[void]"):
             for powershell in (False, True):
                 began = time.monotonic()
                 try:
