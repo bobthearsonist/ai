@@ -33,7 +33,8 @@ A request declares resources as
 `{"kind": "key" | "path", "identity": "...", "mode": "shared" | "exclusive"}`.
 A `key` belongs to a [registered type](types.md#keys). A `path` is an absolute
 local path, never the ledger root, and covers its subtree, compared
-case-insensitively at name boundaries. Shared with shared is compatible; anything
+case-insensitively at name boundaries. Links in the path itself are followed; links inside
+the subtree are not, so claim what they point to as well. Shared with shared is compatible; anything
 with an exclusive side conflicts, across all rooms.
 
 ## Actions
@@ -114,7 +115,7 @@ must finish or be noted.
   process, and while that runs the claim cannot be released or adopted and
   keeps its slot, even after `leave` or the client's death. With no resources and no `pool` it creates no claim
   (`claimId: null`).
-- `scriptPath` is an absolute local `.py` file, with backslashes on Windows. A
+- `scriptPath` is an absolute local `.py` file. A
   private copy, checked against `sha256`, runs with the engine's own Python.
   `parameters` arrive on stdin as JSON. `timeoutSeconds` is 1 to 86400 (default
   3600).

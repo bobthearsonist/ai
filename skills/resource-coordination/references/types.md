@@ -262,9 +262,6 @@ a bad pattern.
 {"sessionId": "<sessionId>", "type": "mq", "into": "broker", "reason": "same containers as broker"}
 ```
 
-Sessions still on version 0.5.0 of this skill see neither types nor aliases: until
-they end, they can claim `mq:orders` beside your `broker:orders`.
-
 `unregister` removes a type that is not in use. With `into`, which needs the same
 part kinds, the old name becomes an alias: its keys resolve to the new type, its
 notes move there, and older aliases follow. `dropped` in the result lists the old
@@ -318,7 +315,6 @@ Optional, and edited only by a person: never create or change it. It is
 | `log` | The guard's log file |
 | `guard` | The plugin whose copy of the guard enforces |
 | `clients` | How client processes are recognised for liveness |
-| `shadow` | The guard logs decisions and enforces nothing |
 | `pools` | `name`, `kind`, `size`, `max`, `locked`: `set-policy` cannot change a locked pool or exceed `max` |
 
 A pool without `kind` keeps the kind it has in the ledger, else `instance`. Other

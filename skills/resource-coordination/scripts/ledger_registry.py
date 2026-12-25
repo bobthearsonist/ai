@@ -1,7 +1,7 @@
 """The optional host file: what a person fixes for this machine.
 
-It holds the ledger root, the guard owner, how to recognise client processes, shadow mode and
-capped or locked pools. Resource types and their guard words are registered in the ledger.
+It holds the ledger root, the guard owner, how to recognise client processes and capped
+or locked pools. Resource types and their guard words are registered in the ledger.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 
 DEFAULT_PATH = Path.home() / ".config" / "agents-local" / "resource-coordination" / "registry.json"
 DEFAULT_ROOT = "~/.resource-ledger"
-KNOWN = {"root", "log", "guard", "clients", "shadow", "pools"}
+KNOWN = {"root", "log", "guard", "clients", "pools"}
 
 
 class RegistryError(ValueError):
@@ -26,8 +26,7 @@ def registry_path() -> Path:
 
 
 def load(path: Any = None) -> dict[str, Any]:
-    """The host file's settings; the defaults when there is none. ``shadow`` is present only
-    when the file sets it, and ``warnings`` says what was ignored."""
+    """The host file's settings; the defaults when there is none. ``warnings`` says what was ignored."""
     path = Path(path).expanduser() if path else registry_path()
     host = {"root": os.path.expanduser(DEFAULT_ROOT), "log": None, "guard": None, "clients": [], "pools": {},
             "warnings": []}
@@ -46,8 +45,6 @@ def load(path: Any = None) -> dict[str, Any]:
             name, pool = _pool(item)
             _need(name not in host["pools"], f"pool {name} is listed twice")
             host["pools"][name] = pool
-        if "shadow" in data:
-            host["shadow"] = _shadow(data["shadow"])
     except (OSError, ValueError, re.error) as error:
         raise RegistryError(f"{path}: {error}") from error
     ignored = sorted(set(data) - KNOWN - {"version"})
@@ -92,12 +89,3 @@ def _pool(item: Any) -> tuple[str, dict[str, Any]]:
           f"pool {name}: max must be at least size")
     _need(isinstance(pool["locked"], bool), f"pool {name}: locked must be true or false")
     return name, pool
-
-
-def _shadow(value: Any) -> bool | dict:
-    """true, false, or an object that may name a reference guard to compare with."""
-    _need(isinstance(value, (bool, dict)), "shadow must be true, false or an object")
-    compare = value.get("compare") if isinstance(value, dict) else None
-    _need(compare is None or isinstance(compare, list) and compare and all(isinstance(c, str) for c in compare),
-          "shadow.compare must be a command: a list of strings")
-    return value
