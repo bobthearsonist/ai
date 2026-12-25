@@ -14,8 +14,8 @@ import ledger_keys
 import ledger_proc
 import ledger_types
 from resource_room import (
-    NOTE_LIMIT, Blocked, Ledger, LockBusy, RoomError, _canonical_path, add_event, add_history, assert_generation,
-    assert_no_state_overlap, convert_resources, epoch_of, fail, get_room, new_id, require_map, required, text,
+    NOTE_LIMIT, Blocked, Ledger, LockBusy, RoomError, add_event, add_history, assert_generation,
+    assert_no_state_overlap, convert_resources, epoch_of, fail, get_room, local_path, new_id, require_map, required, text,
 )
 
 OUTCOME_PREFIX = "RESOURCE_LEDGER_OUTCOME "
@@ -95,7 +95,7 @@ def register(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     given = require_map(request.get("distinctFrom", {}), "distinctFrom")
     create = _flag(request, "newPool")
     name = new.name
-    with ledger.txn("register", owner) as state:
+    with ledger.txn() as state:
         session = ledger.session(state, owner)
         types, _ = ledger_types.load(state)
         if name in state["aliases"]:
@@ -165,7 +165,7 @@ def unregister(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     name = ledger_keys.type_name(text(request, "type"))
     reason = text(request, "reason")
     into = ledger_keys.type_name(text(request, "into")) if "into" in request else None
-    with ledger.txn("unregister", owner) as state:
+    with ledger.txn() as state:
         session = ledger.session(state, owner)
         types, _ = ledger_types.load(state)
         aliases, at, dropped = state["aliases"], ledger._now(), []
@@ -296,7 +296,7 @@ def start(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
 
 def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     identity = text(request, "instance")
-    with ledger.txn("stopped", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         # A recorded instance can always be stopped, also one whose type nobody has registered here.
         canonical = ledger_keys.canonical(identity)
@@ -323,7 +323,7 @@ def stopped(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
 def note(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     identity = text(request, "key")
     body = text(request, "text")
-    with ledger.txn("note", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         key = ledger.resolve_key(state, identity)
         entries = state["notes"].setdefault(key, [])
@@ -338,7 +338,7 @@ def set_policy(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     reason = text(request, "reason")
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         fail("Invalid", "size must be an integer of at least 1.")
-    with ledger.txn("set-policy", owner) as state:
+    with ledger.txn() as state:
         session = ledger.session(state, owner)
         before = ledger.pool_info(state, name)
         if before["locked"]:
@@ -360,7 +360,7 @@ def report(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     listed = required(request, "running")
     if not isinstance(listed, list):
         fail("Invalid", "running must be an array of keys.")
-    with ledger.txn("report", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         types = ledger_types.load(state)[0]
         name = state["aliases"].get(name, name)
@@ -412,7 +412,7 @@ def adopt(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
 
 
 def _adopt_claim(ledger: Ledger, room_id: str, claim_id: str, owner: str) -> Any:
-    with ledger.txn("adopt", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         room = get_room(state, room_id, owner)
         claim = next((item for item in state["claims"] if item["id"] == claim_id), None)
@@ -489,7 +489,7 @@ def _assert_no_live_holder(ledger: Ledger, state: dict[str, Any], taken: list[di
 def _adopt_instance(ledger: Ledger, request: dict[str, Any], room_id: str, owner: str) -> Any:
     identity = text(request, "instance")
     unmanaged = _flag(request, "unmanaged")
-    with ledger.txn("adopt", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         get_room(state, room_id, owner)
         key, _ = _instance_key(ledger, state, identity)
@@ -537,7 +537,7 @@ def _parse_outcome(stdout: str, returncode: int | None, timed_out: bool, timeout
 
 def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     room_id = text(request, "roomId")
-    script = _canonical_path(text(request, "scriptPath"), must_exist=True, file=True)
+    script = local_path(text(request, "scriptPath"))
     if script.suffix.casefold() != ".py":
         fail("Invalid", "run requires a Python .py script.")
     sha = text(request, "sha256").upper()
@@ -561,8 +561,6 @@ def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
     try:
         copy = private / "script.py"
         copy.write_bytes(content)
-        if hashlib.sha256(copy.read_bytes()).hexdigest().upper() != sha:
-            fail("Invalid", "Run script changed while it was copied.")
         runner = ledger.caller_identity()
         claim_id, resources = _begin_run(ledger, room_id, owner, wanted, pool, create, runner)
         try:
@@ -583,7 +581,7 @@ def run(ledger: Ledger, request: dict[str, Any], owner: str) -> Any:
 
 def _begin_run(ledger: Ledger, room_id: str, owner: str, requested: list[dict[str, Any]], pool: str | None,
                create: bool, runner: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
-    with ledger.txn("run", owner) as state:
+    with ledger.txn() as state:
         ledger.session(state, owner)
         get_room(state, room_id, owner)
         resources = ledger.resolve(state, requested)
@@ -629,7 +627,7 @@ def _record_outcome(ledger: Ledger, *finished: Any) -> dict[str, Any]:
 
 def _finish_run(ledger: Ledger, owner: str, claim_id: str | None, runner: dict[str, Any],
                 resources: list[dict[str, Any]], outcome: str, note_text: str, room_id: str) -> None:
-    with ledger.txn("run", owner) as state:
+    with ledger.txn() as state:
         at = ledger._now()
         claim = next((item for item in state["claims"] if item["id"] == claim_id and item["owner"] == owner
                       and item["kind"] == "run" and item["runner"] == runner), None) if claim_id else None

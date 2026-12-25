@@ -20,7 +20,6 @@ import pathlib
 import platform
 import re
 import socket
-import stat
 import subprocess
 import sys
 import time
@@ -111,6 +110,7 @@ def required(value: dict[str, Any], name: str) -> Any:
         fail("Invalid", f"Missing {name}.")
     return value[name]
 
+
 # Session IDs that harnesses expose to an agent's shell commands, in priority order.
 HARNESS_SESSION_VARIABLES = ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID")
 
@@ -135,7 +135,6 @@ def assert_id(value: str) -> None:
         fail("Invalid", "Identifiers must be 1-128 ASCII letters, numbers, dots, underscores or hyphens, without traversal.")
 
 
-
 def assert_generation(actual: Any, expected: Any) -> None:
     if isinstance(expected, bool) or not isinstance(expected, int):
         fail("Invalid", "An explicit integer generation is required.")
@@ -147,308 +146,51 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _canonical_path(raw: str, *, must_exist: bool = False, file: bool = False) -> pathlib.Path:
-    if not isinstance(raw, str) or not raw or re.search(r"[\x00-\x1f]", raw):
-        fail("Path", "An absolute local path is required.")
-    path = pathlib.Path(raw)
-    if not path.is_absolute():
-        fail("Path", "Use an absolute local path.")
+def local_path(raw: str) -> pathlib.Path:
+    """An absolute path with links followed, so that every spelling of it is one resource."""
+    if re.search(r"[\x00-\x1f]", raw) or not pathlib.Path(raw).is_absolute():
+        fail("Path", "Use an absolute path.")
+    try:
+        return pathlib.Path(raw).resolve()
+    except (OSError, RuntimeError) as error:
+        fail("Path", f"Cannot resolve {raw}: {error}")
+
+
+@contextlib.contextmanager
+def lock_file(path: pathlib.Path) -> Iterator[None]:
+    """Hold one persistent lock file exclusively; never unlink it."""
     if _is_windows():
-        if not re.match(r"^[A-Za-z]:\\", raw) or "/" in raw or re.search(r'[*?"<>|]', raw):
-            fail("Path", "Use a fully qualified local drive path with backslashes, without wildcards or alternate streams.")
-        for part in raw[3:].split("\\"):
-            if (part in (".", "..") or part.endswith((" ", "."))
-                    or re.match(r"(?i)^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$)", part)):
-                fail("Path", f"Ambiguous or traversal path component: {part}")
-        if len(raw) >= 2 and raw[1] == ":":
-            drive_type = _windows_drive_type(raw[:3])
-            if drive_type != 3:
-                fail("Path", "Coordination and resource paths must use a local fixed drive, not network/removable storage.")
-    elif raw.startswith("//"):
-        fail("Path", "Network paths are unsupported.")
+        import msvcrt
+
+        busy = PermissionError  # versions up to 1.0.0 open it unshared, which refuses even the open
     else:
-        if any(part in (".", "..") for part in re.split(r"[/\\]", raw)):
-            fail("Path", "Traversal path components are unsupported.")
-
-    try:
-        _assert_no_symlink_ancestors(path)
-        full = path.resolve(strict=False)
-    except OSError as error:
-        fail("Path", f"Cannot resolve path: {error}")
-    if must_exist and not full.exists():
-        fail("Path", f"Path does not exist: {full}")
-    _assert_local_filesystem(full)
-    if file and (not full.is_file() or full.is_symlink()):
-        fail("Path", f"Expected an existing regular file: {full}")
-    if file and full.exists():
-        try:
-            if full.stat().st_nlink > 1:
-                fail("Path", "Hard-linked files are ambiguous resource identities.")
-        except OSError as error:
-            fail("Path", f"Cannot establish file identity: {error}")
-    return full
-
-
-def _assert_local_filesystem(path: pathlib.Path) -> None:
-    probe = path
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    if sys.platform.startswith("linux"):
-        network_types = {
-            "9p", "afs", "ceph", "cifs", "davfs", "fuse.sshfs", "glusterfs", "nfs", "nfs4", "smb3",
-        }
-        try:
-            best: tuple[int, str] = (-1, "")
-            for line in pathlib.Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
-                fields = line.split()
-                separator = fields.index("-")
-                mountpoint = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
-                mount = pathlib.Path(mountpoint)
-                try:
-                    if probe == mount or mount in probe.parents:
-                        if len(str(mount)) > best[0]:
-                            best = (len(str(mount)), fields[separator + 1])
-                except ValueError:
-                    continue
-        except (OSError, ValueError, IndexError) as error:
-            fail("Path", f"Cannot determine the local filesystem for {path}: {error}")
-        if best[0] < 0:
-            fail("Path", f"Cannot determine the mounted filesystem for {path}.")
-        if best[1].casefold() in network_types:
-            fail("Path", "Coordination state and resources must use local storage, not a network filesystem.")
-    elif sys.platform == "darwin":
-        try:
-            fs_type = subprocess.run(
-                ["/usr/bin/stat", "-f", "%T", str(probe)], check=True,
-                capture_output=True, text=True, timeout=5,
-            ).stdout.strip().casefold()
-        except (OSError, subprocess.SubprocessError) as error:
-            fail("Path", f"Cannot determine the local filesystem for {path}: {error}")
-        if fs_type in {"nfs", "smbfs", "webdav", "afpfs", "sshfs"}:
-            fail("Path", "Coordination state and resources must use local storage, not a network filesystem.")
-
-
-def _windows_drive_type(root: str) -> int:
-    import ctypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetDriveTypeW.argtypes = (ctypes.c_wchar_p,)
-    kernel32.GetDriveTypeW.restype = ctypes.c_uint
-    return int(kernel32.GetDriveTypeW(root))
-
-
-def _assert_no_symlink_ancestors(path: pathlib.Path) -> None:
-    current = path
-    while True:
-        try:
-            if current.exists() or current.is_symlink():
-                if current.is_symlink():
-                    fail("Path", f"Symbolic links/reparse points are unsupported: {current}")
-                if _is_windows():
-                    import ctypes
-
-                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                    kernel32.GetFileAttributesW.argtypes = (ctypes.c_wchar_p,)
-                    kernel32.GetFileAttributesW.restype = ctypes.c_uint
-                    attrs = kernel32.GetFileAttributesW(str(current))
-                    if attrs != 0xFFFFFFFF and attrs & 0x400:
-                        fail("Path", f"Symbolic links/reparse points are unsupported: {current}")
-        except OSError as error:
-            fail("Path", f"Cannot safely inspect path ancestor {current}: {error}")
-        if current.parent == current:
-            break
-        current = current.parent
-
-
-def _safe_resource_path(raw: str) -> pathlib.Path:
-    full = _canonical_path(raw)
-    if not full.is_dir():
-        if full.is_file():
-            try:
-                if full.stat().st_nlink > 1:
-                    fail("Path", "Hard-linked files are ambiguous resource identities.")
-            except OSError as error:
-                fail("Path", f"Cannot establish file identity: {error}")
-        return full
-    pending = [full]
-    while pending:
-        directory = pending.pop()
-        try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    child = pathlib.Path(entry.path)
-                    if entry.is_symlink():
-                        fail("Path", f"A subtree claim cannot traverse a symbolic link/reparse descendant: {child}")
-                    if _is_windows():
-                        import ctypes
-
-                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                        kernel32.GetFileAttributesW.argtypes = (ctypes.c_wchar_p,)
-                        kernel32.GetFileAttributesW.restype = ctypes.c_uint
-                        attrs = kernel32.GetFileAttributesW(str(child))
-                        if attrs != 0xFFFFFFFF and attrs & 0x400:
-                            fail("Path", f"A subtree claim cannot traverse a symbolic link/reparse descendant: {child}")
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(child)
-                    elif entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_nlink > 1:
-                        fail("Path", f"A hard-linked descendant makes this subtree ambiguous: {child}")
-        except RoomError:
-            raise
-        except OSError as error:
-            fail("Path", f"Cannot establish an alias-free resource subtree {full}: {error}")
-    return full
-
-
-def _skip_ws(source: str, index: int) -> int:
-    while index < len(source) and source[index] in " \t\r\n":
-        index += 1
-    return index
-
-
-def _raw_member(source: str, name: str) -> str:
-    """Return a JSON object's property's original bytes for legacy checksum validation."""
-    decoder = json.JSONDecoder()
-    index = _skip_ws(source, 0)
-    if index >= len(source) or source[index] != "{":
-        fail("State", "Malformed snapshot envelope.", 5)
-    index += 1
-    while True:
-        index = _skip_ws(source, index)
-        if index >= len(source) or source[index] == "}":
-            break
-        key, index = decoder.raw_decode(source, index)
-        index = _skip_ws(source, index)
-        if index >= len(source) or source[index] != ":":
-            fail("State", "Malformed snapshot envelope.", 5)
-        start = _skip_ws(source, index + 1)
-        _, end = decoder.raw_decode(source, start)
-        if key == name:
-            return source[start:end]
-        index = _skip_ws(source, end)
-        if index < len(source) and source[index] == ",":
-            index += 1
-        else:
-            break
-    fail("State", f"Missing snapshot.{name}.", 5)
-
-
-def _lock_file(path: pathlib.Path, *, wait_ms: int = 2000) -> tuple[Any, bool]:
-    """Open and exclusively lock one persistent lock file; never unlink it."""
-    _canonical_path(str(path))
-    created = False
-    deadline = time.monotonic() + wait_ms / 1000
-    if _is_windows():
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateFileW.argtypes = (
-            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-        )
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        create_new = 1
-        open_always = 4
-        invalid = wintypes.HANDLE(-1).value
-        handle = kernel32.CreateFileW(str(path), 0xC0000000, 0, None, create_new, 0x80 | 0x00200000, None)
-        if handle == invalid:
-            error = ctypes.get_last_error()
-            if error == 80:
-                handle = kernel32.CreateFileW(str(path), 0xC0000000, 0, None, open_always, 0x80 | 0x00200000, None)
-            else:
-                fail("Path", f"Cannot safely open lock file {path} (Windows error {error}).")
-        else:
-            created = True
-        while handle == invalid:
-            error = ctypes.get_last_error()
-            if error != 32 or time.monotonic() >= deadline:
-                raise LockBusy("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
-            time.sleep(0.025)
-            handle = kernel32.CreateFileW(str(path), 0xC0000000, 0, None, open_always, 0x80 | 0x00200000, None)
-        return _WindowsLock(handle, path, kernel32), created
-
-    import fcntl
-
-    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        try:
-            fd = os.open(path, flags, 0o600)
-            created = True
-        except FileExistsError:
-            flags &= ~os.O_EXCL
-            fd = os.open(path, flags, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink > 1:
-            fail("Path", f"Lock must be a regular file: {path}.")
-    except OSError as error:
-        fail("Path", f"Cannot safely open lock file {path}: {error}")
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return _PosixLock(fd), created
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                os.close(fd)
-                raise LockBusy("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.", 6)
-            time.sleep(0.025)
-
-
-class _PosixLock:
-    def __init__(self, fd: int) -> None:
-        self.fd = fd
-
-    def write(self, data: bytes) -> None:
-        os.ftruncate(self.fd, 0)
-        os.lseek(self.fd, 0, os.SEEK_SET)
-        os.write(self.fd, data)
-        os.fsync(self.fd)
-
-    def close(self) -> None:
         import fcntl
 
-        fcntl.flock(self.fd, fcntl.LOCK_UN)
-        os.close(self.fd)
-
-
-class _WindowsLock:
-    def __init__(self, handle: Any, path: pathlib.Path, kernel32: Any) -> None:
-        self.handle = handle
-        self.path = path
-        self.kernel32 = kernel32
-        import ctypes
-        from ctypes import wintypes
-
-        self.kernel32.SetFilePointerEx.argtypes = (
-            wintypes.HANDLE, ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong), wintypes.DWORD,
-        )
-        self.kernel32.SetFilePointerEx.restype = wintypes.BOOL
-        self.kernel32.SetEndOfFile.argtypes = (wintypes.HANDLE,)
-        self.kernel32.SetEndOfFile.restype = wintypes.BOOL
-        self.kernel32.WriteFile.argtypes = (
-            wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
-        )
-        self.kernel32.WriteFile.restype = wintypes.BOOL
-        self.kernel32.FlushFileBuffers.argtypes = (wintypes.HANDLE,)
-        self.kernel32.FlushFileBuffers.restype = wintypes.BOOL
-
-    def write(self, data: bytes) -> None:
-        import ctypes
-        from ctypes import wintypes
-
-        if not self.kernel32.SetFilePointerEx(self.handle, 0, None, 0) or not self.kernel32.SetEndOfFile(self.handle):
-            fail("State", f"Cannot truncate lock owner metadata for {self.path}.", 5)
-        written = wintypes.DWORD()
-        buffer = ctypes.create_string_buffer(data)
-        if not self.kernel32.WriteFile(self.handle, buffer, len(data), ctypes.byref(written), None):
-            fail("State", f"Cannot write lock owner metadata for {self.path}.", 5)
-        self.kernel32.FlushFileBuffers(self.handle)
-
-    def close(self) -> None:
-        self.kernel32.CloseHandle(self.handle)
-
+        busy = BlockingIOError
+    deadline = time.monotonic() + LOCK_WAIT_MS / 1000
+    while True:
+        handle = None
+        try:
+            handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            if _is_windows():
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as error:
+            if handle is not None:
+                os.close(handle)
+            if not isinstance(error, busy):
+                fail("Path", f"Cannot open the lock file: {error}")
+            if time.monotonic() >= deadline:
+                raise LockBusy("Busy", f"Exclusive lock is held: {path}. Retry; never delete lock files.")
+            time.sleep(0.025)
+    try:
+        yield
+    finally:
+        if _is_windows():
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+        os.close(handle)
 
 
 def _host_identity() -> str:
@@ -480,210 +222,19 @@ def _host_identity() -> str:
     fail("Host", f"Unsupported platform: {platform.system()}")
 
 
-def _lock_owner(lock: Any, action: str, session_id: str, started: Any) -> None:
-    payload = {"token": new_id(), "action": action, "sessionId": session_id, "pid": os.getpid(),
-               "processStarted": started, "acquired": iso(time.time())}
-    lock.write(compact_json(payload).encode("utf-8"))
-
-
-def _canonical_root(root: pathlib.Path) -> str:
+def path_identity(root: pathlib.Path) -> str:
     return str(root).upper() if _is_windows() else str(root)
 
 
 def _new_state(root: pathlib.Path, host: str, boot: str) -> dict[str, Any]:
     return {
-        "schema": SCHEMA, "engine": ENGINE_VERSION, "root": _canonical_root(root), "host": host, "boot": boot,
+        "schema": SCHEMA, "engine": ENGINE_VERSION, "root": path_identity(root), "host": host, "boot": boot,
         "revision": 0, "sequence": 0,
         "sessions": [], "rooms": [], "claims": [], "requests": [], "instances": [],
         "pools": {}, "notes": {}, "types": {}, "aliases": {},
         "listings": {},  # unused, but version 0.5.0 on the same root refuses a state without it
         "records": [], "messages": [], "events": [], "history": [],
     }
-
-
-def _integer(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _record(value: Any, name: str, fields: tuple[str, ...]) -> None:
-    if not isinstance(value, dict) or any(field not in value for field in fields):
-        fail("State", f"Malformed {name} record.")
-
-
-def _validate_resources(resources: Any, *, allow_empty: bool = False) -> None:
-    if not isinstance(resources, list) or (not resources and not allow_empty):
-        fail("State", "Malformed stored resource array.")
-    for item in resources:
-        if (not isinstance(item, dict) or any(key not in item for key in ("kind", "identity", "mode"))
-                or item["kind"] not in ("key", "path") or item["mode"] not in ("shared", "exclusive")
-                or not isinstance(item["identity"], str) or not item["identity"].strip()):
-            fail("State", "Malformed stored resource identity/mode.")
-        if item["kind"] == "path" and not pathlib.Path(item["identity"]).is_absolute():
-            fail("State", "Stored resource path is not absolute.")
-
-
-def _validate_state(state: dict[str, Any]) -> None:
-    for field in ("schema", "root", "host", "boot", "revision", "sequence", "sessions", "rooms", "claims",
-                  "requests", "instances", "pools", "notes", "types", "aliases", "records", "messages", "events",
-                  "history"):
-        required(state, field)
-    if state["schema"] != SCHEMA:
-        fail("Schema", "Unsupported state schema.")
-    for field in ("sessions", "rooms", "claims", "requests", "instances", "records", "messages", "events", "history"):
-        if not isinstance(state[field], list):
-            fail("State", f"Invalid state array: {field}")
-    for field in ("pools", "notes", "types", "aliases"):
-        if not isinstance(state[field], dict):
-            fail("State", f"Invalid state map: {field}")
-    for field in ("revision", "sequence"):
-        if not _integer(state[field]) or state[field] < 0:
-            fail("State", f"Invalid state counter: {field}")
-    for collection in ("sessions", "rooms", "claims", "requests", "events", "records", "messages"):
-        ids: set[str] = set()
-        for item in state[collection]:
-            if not isinstance(item, dict):
-                fail("State", f"Malformed {collection} record.")
-            ident = text(item, "id")
-            assert_id(ident)
-            if ident in ids:
-                fail("State", f"Invalid/duplicate {collection} ID.")
-            ids.add(ident)
-    sessions = {item["id"] for item in state["sessions"]}
-    rooms = {item["id"] for item in state["rooms"]}
-    for item in state["sessions"]:
-        _record(item, "session", ("purpose", "client", "joined", "seen", "left"))
-        if not isinstance(item["left"], bool) or not (item["client"] is None or isinstance(item["client"], dict)):
-            fail("State", "Invalid session record.")
-    for room in state["rooms"]:
-        _record(room, "room", ("key", "name", "owner", "members", "generation", "barrier", "created"))
-        if (not isinstance(room["owner"], str) or not isinstance(room["members"], list)
-                or any(member not in sessions for member in room["members"]) or not _integer(room["generation"])):
-            fail("State", "Invalid room ownership.")
-        barrier = room["barrier"]
-        if barrier is not None:
-            _record(barrier, "barrier", ("generation", "candidate", "cohort", "resources", "ready", "dirty",
-                                         "frozen", "owner", "claimId", "participantClaimIds"))
-            if (not isinstance(barrier["cohort"], list) or not isinstance(barrier["ready"], list)
-                    or not isinstance(barrier["participantClaimIds"], list)
-                    or not isinstance(barrier["dirty"], bool) or not isinstance(barrier["frozen"], bool)):
-                fail("State", "Invalid stored barrier.")
-            _validate_resources(barrier["resources"])
-    for claim in state["claims"]:
-        _record(claim, "claim", ("owner", "roomId", "kind", "resources", "created", "state", "busy",
-                                 "runner", "note", "suspendedBy"))
-        if (claim["kind"] not in ("claim", "freeze", "run") or claim["state"] not in ("held", "orphaned", "attention")
-                or claim["owner"] not in sessions or (claim["roomId"] is not None and claim["roomId"] not in rooms)):
-            fail("State", "Invalid stored claim ownership/kind.")
-        _validate_resources(claim["resources"], allow_empty=claim["kind"] == "run")
-    previous = 0
-    for item in state["requests"]:
-        _record(item, "request", ("owner", "roomId", "sequence", "resources", "pool", "waiter", "created", "deadline"))
-        if (item["owner"] not in sessions or not _integer(item["sequence"]) or item["sequence"] <= previous
-                or item["sequence"] > state["sequence"]):
-            fail("State", "Invalid FIFO request ownership/order.")
-        _validate_resources(item["resources"], allow_empty=True)
-        previous = item["sequence"]
-    for item in state["instances"]:
-        _record(item, "instance", ("key", "type", "pool", "state", "source", "startedBy", "startedAt", "absentSince"))
-        if item["source"] not in ("managed", "unmanaged"):
-            fail("State", "Invalid instance source.")
-    for item in state["records"]:
-        _record(item, "record", ("roomId", "owner", "key", "canonicalKey", "value", "created"))
-        if item["roomId"] not in rooms or not isinstance(item["owner"], str) or not isinstance(item["value"], dict):
-            fail("State", "Invalid room record.")
-    for item in state["messages"]:
-        _record(item, "message", ("roomId", "owner", "text", "data", "created"))
-        if ((item["roomId"] is not None and item["roomId"] not in rooms) or not isinstance(item["owner"], str)
-                or not isinstance(item["text"], str) or not isinstance(item["data"], dict)):
-            fail("State", "Invalid message.")
-
-
-class RoomStore:
-    def __init__(self, root: pathlib.Path, host: str, boot: str, action: str, session_id: str, started: Any) -> None:
-        self.root = root
-        self.host = host
-        self.boot = boot
-        self.action = action
-        self.session_id = session_id
-        self.started = started
-
-    def _read(self) -> dict[str, Any]:
-        state_path = self.root / "state.json"
-        _canonical_path(str(state_path))
-        if not state_path.exists():
-            # A first write that was refused or interrupted leaves only the lock and pending snapshots.
-            if any(p.name != "state.lock" and p.suffix != ".pending" for p in self.root.iterdir()):
-                fail("State", "Refusing initialization of a nonempty/legacy root.")
-            return _new_state(self.root, self.host, self.boot)
-        try:
-            raw = state_path.read_text(encoding="utf-8")
-            envelope = json.loads(raw)
-            require_map(envelope, "snapshot")
-            if required(envelope, "schema") == 2:
-                fail("Schema", f"This root holds a schema 2 ledger, which this engine no longer reads. "
-                     f"Nothing migrates: use the fresh root {DEFAULT_ROOT} (or pass --root).")
-            if envelope["schema"] != SCHEMA:
-                fail("Schema", "Unsupported snapshot schema.")
-            state = require_map(required(envelope, "data"), "snapshot.data")
-            if text(envelope, "sha256") != digest(_raw_member(raw, "data")):
-                fail("State", "Snapshot integrity check failed; preserve it for reconciliation.")
-            state.setdefault("types", {})
-            state.setdefault("aliases", {})
-            _validate_state(state)
-            if state["root"] != _canonical_root(self.root):
-                fail("State", "Snapshot belongs to another root.")
-            if state["host"] != self.host:
-                fail("Host", "Snapshot belongs to another host.")
-            return state
-        except RoomError:
-            raise
-        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-            fail("State", f"Malformed state: {error}")
-
-    def _save(self, state: dict[str, Any]) -> None:
-        state["revision"] += 1
-        data_json = compact_json(state)
-        encoded = compact_json({"schema": SCHEMA, "sha256": digest(data_json), "data": state}).encode("utf-8")
-        pending = self.root / f"snapshot-{new_id()}.pending"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd = os.open(pending, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb", closefd=False) as stream:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-        finally:
-            os.close(fd)
-        deadline = time.monotonic() + (2 if _is_windows() else 0)
-        while True:
-            try:
-                os.replace(pending, self.root / "state.json")
-                if not _is_windows():
-                    directory_fd = os.open(self.root, os.O_RDONLY)
-                    try:
-                        os.fsync(directory_fd)
-                    finally:
-                        os.close(directory_fd)
-                return
-            except OSError as error:
-                if not _is_windows() or getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
-                    fail("State", f"Cannot commit snapshot; ownership remains at the last committed state. Preserve {pending}. {error}")
-                time.sleep(0.025)
-
-    @contextlib.contextmanager
-    def transaction(self, *, read_only: bool = False) -> Iterator[dict[str, Any]]:
-        lock, _ = _lock_file(self.root / "state.lock", wait_ms=LOCK_WAIT_MS)
-        try:
-            fresh = not (self.root / "state.json").exists()
-            state = self._read()
-            _lock_owner(lock, self.action, self.session_id, self.started)
-            yield state
-            if not read_only or fresh:
-                self._save(state)
-        finally:
-            lock.close()
 
 
 def get_session(state: dict[str, Any], ident: str) -> dict[str, Any]:
@@ -723,26 +274,18 @@ def convert_resources(resources: Any, *, exclusive: bool = False, allow_empty: b
         if kind not in ("key", "path") or mode not in ("shared", "exclusive"):
             fail("Invalid", "Resource kind must be key/path and mode shared/exclusive.")
         if kind == "path":
-            ident = str(_safe_resource_path(ident))
-            if _is_windows():
-                ident = ident.upper()
+            ident = path_identity(local_path(ident))
         result.append({"kind": kind, "identity": ident, "mode": "exclusive" if exclusive else mode})
     return result
 
 
-def _path_overlap(first: str, second: str) -> bool:
-    left, right = first.casefold(), second.casefold()
-    if left == right:
-        return True
-    sep = "\\" if _is_windows() else os.sep
-    left_prefix, right_prefix = left.rstrip("\\/") + sep, right.rstrip("\\/") + sep
-    return left.startswith(right_prefix) or right.startswith(left_prefix)
-
-
 def _path_covers(held: str, wanted: str) -> bool:
     left, right = held.casefold(), wanted.casefold()
-    sep = "\\" if _is_windows() else os.sep
-    return left == right or right.startswith(left.rstrip("\\/") + sep)
+    return left == right or right.startswith(left.rstrip("\\/") + os.sep)
+
+
+def _path_overlap(first: str, second: str) -> bool:
+    return _path_covers(first, second) or _path_covers(second, first)
 
 
 def is_exclusive(claim: dict[str, Any]) -> bool:
@@ -809,16 +352,67 @@ class Ledger:
         self.sleep = sleep or time.sleep
         self._boot = boot
         self.caller = dict(caller or {"pid": os.getpid()})
-        resolved = _canonical_path(os.path.normpath(os.path.expanduser(str(root))))
-        if str(resolved) == resolved.anchor:
+        self.root = local_path(os.path.expanduser(str(root)))
+        if str(self.root) == self.root.anchor:
             fail("Path", "A filesystem root is not a coordination directory.")
-        resolved.mkdir(parents=True, exist_ok=True)
-        self.root = _canonical_path(str(resolved), must_exist=True)
+        self.root.mkdir(parents=True, exist_ok=True)
         self.host = _host_identity()
 
     def verify(self) -> None:
         """Raise what any action on this root would raise, without the lock."""
-        RoomStore(self.root, self.host, "", "inspect", "", None)._read()
+        self._read()
+
+    # ------------------------------------------------------------------ snapshot
+
+    def _read(self) -> dict[str, Any]:
+        path = self.root / "state.json"
+        fresh = _new_state(self.root, self.host, self.current_boot())
+        if not path.exists():
+            # A first write that was refused or interrupted leaves only the lock and pending snapshots.
+            if any(p.name != "state.lock" and p.suffix != ".pending" for p in self.root.iterdir()):
+                fail("State", "Refusing initialization of a nonempty/legacy root.", 5)
+            return fresh
+        try:
+            envelope = json.loads(path.read_text(encoding="utf-8"))
+            if envelope["schema"] == 2:
+                fail("Schema", "This root holds a schema 2 ledger, which this engine no longer reads. "
+                     f"Nothing migrates: use the fresh root {DEFAULT_ROOT} (or pass --root).")
+            if envelope["schema"] != SCHEMA:
+                fail("Schema", "Unsupported snapshot schema.")
+            state = envelope["data"]
+            if envelope["sha256"] != digest(compact_json(state)):
+                fail("State", "Snapshot integrity check failed; preserve it for reconciliation.")
+            state.setdefault("types", {})
+            state.setdefault("aliases", {})
+            for field, value in fresh.items():
+                if field != "listings" and type(state.get(field)) is not type(value):
+                    fail("State", f"Malformed state: {field}.")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            fail("State", f"Malformed state: {type(error).__name__}: {error}")
+        if state["root"] != fresh["root"]:
+            fail("State", "Snapshot belongs to another root.")
+        if state["host"] != self.host:
+            fail("Host", "Snapshot belongs to another host.")
+        return state
+
+    def _save(self, state: dict[str, Any]) -> None:
+        state["revision"] += 1
+        encoded = compact_json({"schema": SCHEMA, "sha256": digest(compact_json(state)), "data": state})
+        pending = self.root / f"snapshot-{new_id()}.pending"
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(encoded.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                return os.replace(pending, self.root / "state.json")
+            except OSError as error:
+                # Windows refuses to replace a file that a guard is reading at this moment.
+                if not isinstance(error, PermissionError) or time.monotonic() >= deadline:
+                    fail("State", f"Cannot commit snapshot; ownership remains at the last committed state. Preserve "
+                         f"{pending}. {error}")
+                time.sleep(0.025)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -834,30 +428,30 @@ class Ledger:
         return {"pid": pid, "started": self.caller.get("started", self.processes.started(pid))}
 
     @contextlib.contextmanager
-    def txn(self, action: str, owner: str = "", *, write: bool = True) -> Iterator[dict[str, Any]]:
+    def txn(self, *, write: bool = True) -> Iterator[dict[str, Any]]:
         """A locked transaction. The sweep is saved even when the action itself fails.
 
         Without that, a refused call would leave a dead session's claims looking
         held to a guard that reads the snapshot directly.
         """
-        started = self.processes.started(os.getpid()) if write else None
-        store = RoomStore(self.root, self.host, self.current_boot(), action, owner, started)
         refused: RoomError | None = None
-        with store.transaction(read_only=not write) as state:
-            swept_changes = False
+        with lock_file(self.root / "state.lock"):
+            fresh = not (self.root / "state.json").exists()
+            state = self._read()
+            swept = None
             if write:
                 before = compact_json(state)
                 self._sweep(state)
-                swept = copy.deepcopy(state)
-                swept_changes = compact_json(state) != before
+                if compact_json(state) != before:
+                    swept = copy.deepcopy(state)
             try:
                 yield state
             except RoomError as error:
-                if not swept_changes:
+                if swept is None:
                     raise
-                state.clear()
-                state.update(swept)
-                refused = error
+                state, refused = swept, error
+            if write or fresh:
+                self._save(state)
         if refused is not None:
             raise refused
 
@@ -874,8 +468,11 @@ class Ledger:
         if action not in ("join", "inspect") and not owner:
             fail("Invalid", "sessionId is required.")
         name = action.replace("-", "_")
-        handler = getattr(self, "_do_" + name, None)
-        if handler is None:
+        if action in ("ready", "unready", "freeze", "thaw"):
+            handler = functools.partial(self._barrier_action, action)
+        elif hasattr(self, "_do_" + name):
+            handler = getattr(self, "_do_" + name)
+        else:
             import resource_room_operations as operations
 
             handler = functools.partial(getattr(operations, name), self)
@@ -1255,7 +852,7 @@ class Ledger:
         try:
             while True:
                 try:
-                    with self.txn(action, owner) as state:
+                    with self.txn() as state:
                         self.session(state, owner)
                         queued = next((item for item in state["requests"] if item["id"] == queued_id), None)
                         if queued_id and queued is None:
@@ -1314,7 +911,7 @@ class Ledger:
             raise
 
     def cancel_requests(self, owner: str, ids: list[str]) -> None:
-        with self.txn("release", owner) as state:
+        with self.txn() as state:
             state["requests"] = [item for item in state["requests"] if item["id"] not in ids]
 
     def earlier_requests(self, state: dict[str, Any], owner: str, queued: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -1335,7 +932,7 @@ class Ledger:
         }
 
     def _do_inspect(self, request: dict[str, Any], owner: str) -> Any:
-        with self.txn("inspect", owner, write=False) as state:
+        with self.txn(write=False) as state:
             return self.view(state)
 
     # ------------------------------------------------------------------ sessions
@@ -1372,7 +969,7 @@ class Ledger:
             client = self._resolve_client(request)
             client_session = text(request, "clientSession") if "clientSession" in request else harness_session()
         room_name = text(request, "name") if "name" in request else None
-        with self.txn("join", owner) as state:
+        with self.txn() as state:
             at = self._now()
             if owner:
                 session = self.session(state, owner)
@@ -1399,7 +996,7 @@ class Ledger:
                     **self.type_view(state)}
 
     def _do_leave(self, request: dict[str, Any], owner: str) -> Any:
-        with self.txn("leave", owner) as state:
+        with self.txn() as state:
             at = self._now()
             session = next((item for item in state["sessions"] if item["id"] == owner), None)
             if session is not None and not session["left"]:
@@ -1425,7 +1022,7 @@ class Ledger:
     # ------------------------------------------------------------------ records and messages
 
     def _do_record(self, request: dict[str, Any], owner: str) -> Any:
-        with self.txn("record", owner) as state:
+        with self.txn() as state:
             self.session(state, owner)
             room = get_room(state, text(request, "roomId"), owner)
             key = text(request, "key")
@@ -1439,7 +1036,7 @@ class Ledger:
             return record
 
     def _do_message(self, request: dict[str, Any], owner: str) -> Any:
-        with self.txn("message", owner) as state:
+        with self.txn() as state:
             self.session(state, owner)
             room_id = request.get("roomId")
             room = None if room_id is None else get_room(state, text(request, "roomId"), owner)
@@ -1498,7 +1095,7 @@ class Ledger:
         resolved = request.get("resolved")
         if resolved is not None and (not isinstance(resolved, str) or not resolved.strip()):
             fail("Invalid", "resolved must say what was checked or repaired.")
-        with self.txn("release", owner) as state:
+        with self.txn() as state:
             self.session(state, owner)
             for ident in claim_ids:
                 claim = next((item for item in state["claims"] if item["id"] == ident), None)
@@ -1533,19 +1130,12 @@ class Ledger:
 
     # ------------------------------------------------------------------ barriers
 
-    def _scope_covers(self, scopes: list[dict[str, Any]], resource: dict[str, Any]) -> bool:
-        return any(
-            scope["kind"] == resource["kind"] and (
-                ledger_keys.covers(scope["identity"], resource["identity"]) if scope["kind"] == "key"
-                else _path_covers(scope["identity"], resource["identity"]))
-            for scope in scopes)
-
     def _cohort_claim_ids(self, state: dict[str, Any], room: dict[str, Any]) -> list[str]:
         barrier = room["barrier"]
         return [claim["id"] for claim in state["claims"]
                 if claim["kind"] == "claim" and claim["state"] == "held" and claim["roomId"] == room["id"]
                 and claim["owner"] in barrier["cohort"] and claim["suspendedBy"] is None
-                and all(self._scope_covers(barrier["resources"], item) for item in claim["resources"])]
+                and all(self.covers(barrier["resources"], item) for item in claim["resources"])]
 
     def _assert_available(self, state: dict[str, Any], resources: list[dict[str, Any]], skip: list[str]) -> None:
         assert_no_state_overlap(state, resources)
@@ -1554,7 +1144,7 @@ class Ledger:
             self.raise_blockers(state, blockers, "The candidate's resources")
 
     def _do_cohort(self, request: dict[str, Any], owner: str) -> Any:
-        with self.txn("cohort", owner) as state:
+        with self.txn() as state:
             self.session(state, owner)
             room = get_room(state, text(request, "roomId"), owner)
             if room["barrier"] is not None and room["owner"] != owner:
@@ -1578,7 +1168,7 @@ class Ledger:
             return room["barrier"]
 
     def _barrier_action(self, action: str, request: dict[str, Any], owner: str) -> Any:
-        with self.txn(action, owner) as state:
+        with self.txn() as state:
             self.session(state, owner)
             room = get_room(state, text(request, "roomId"), owner)
             barrier = room["barrier"]
@@ -1621,18 +1211,6 @@ class Ledger:
                 self._thaw(state, room, self._now())
             add_event(state, action, owner, at=self._now())
             return {"roomId": room["id"], "generation": room["generation"], "barrier": room["barrier"]}
-
-    def _do_ready(self, request: dict[str, Any], owner: str) -> Any:
-        return self._barrier_action("ready", request, owner)
-
-    def _do_unready(self, request: dict[str, Any], owner: str) -> Any:
-        return self._barrier_action("unready", request, owner)
-
-    def _do_freeze(self, request: dict[str, Any], owner: str) -> Any:
-        return self._barrier_action("freeze", request, owner)
-
-    def _do_thaw(self, request: dict[str, Any], owner: str) -> Any:
-        return self._barrier_action("thaw", request, owner)
 
 
 # ---------------------------------------------------------------------- command line

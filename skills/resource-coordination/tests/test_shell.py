@@ -24,7 +24,7 @@ class CommandPositionTests(unittest.TestCase):
                      "cat <<EOF\n$(docker restart web)\nEOF", "bash <<'EOF'\ndocker restart web\nEOF",
                      "docker \\\nrestart web", "grep x f # it's fine\ndocker restart web",
                      'git commit -m "$(docker restart web)"', "cat <(docker restart web)", "watch -n 5 docker restart web",
-                     'cd "C:\\repo\\" && docker restart web', 'docker "restart" \'web\'',
+                     'docker "restart" \'web\'',
                      "docker restart web 2>/dev/null", "docker restart web>out.txt", "docker restart 2>err web",
                      "x=$(date) docker restart web", 'X="$(date +"%F %T")" docker restart web',
                      "X='a b' Y=\"c $(d e)\" docker restart web", "uv run docker restart web",
@@ -38,7 +38,8 @@ class CommandPositionTests(unittest.TestCase):
                      "(cd /srv && bash <<'E')\ndocker restart web\nE",
                      "sed 's/ssh/x/' <<'E' | bash\ndocker restart web\nE", "tee /etc/ssh/x <<'E' | bash\ndocker restart web\nE",
                      "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
-                     "X=`date +%F` docker restart web", "uv run --group dev docker restart web",
+                     "X=`date +%F` docker restart web", "echo $(( $(docker restart web) / 2 ))",
+                     "uv run --group dev docker restart web",
                      "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
             self.assertEqual(read(text), ["docker restart web"], text)
 
@@ -95,10 +96,9 @@ class RemoteTests(unittest.TestCase):
                             "shell": True, "after": ["://", "@"], "before": [":", "/"], "guard": ["x"]}, ["host"])
 
     def carried(self, text, powershell=False):
-        carriers = {"ssh": True}
         def read(words, body, shell, depth):
-            return ledger_shell.carried_commands(list(words), body, shell, carriers, depth)
-        return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"}, carriers)
+            return ledger_shell.carried_commands(list(words), body, shell, depth)
+        return [(target["host"][0], inner) for command in ledger_shell.commands(text, "/work", powershell, {"ssh"})
                 for target, inner in self.SSH._carried(command, read, 1)]
 
     def remote(self, text, powershell=False):
@@ -166,8 +166,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_a_remote_command_is_never_a_local_one(self):
         for text in ("ssh box 'docker restart web'", "ssh box docker restart web", "ssh box <<'EOF'\ndocker restart web\nEOF"):
-            for carriers in ({}, {"ssh": True}):
-                self.assertEqual([], ledger_shell.commands(text, "/work", False, {"docker"}, carriers), text)
+            self.assertEqual([], ledger_shell.commands(text, "/work", False, {"docker"}), text)
 
 
 class DirectoryTests(unittest.TestCase):

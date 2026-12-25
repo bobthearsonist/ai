@@ -26,7 +26,7 @@ TOOL, SHELL = (("PowerShell", ["powershell", "-NoProfile", "-NonInteractive", "-
 # The base interpreter, because a virtual environment's launcher would add an ancestor of its own.
 PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 STRIPPED = ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID", "RESOURCE_LEDGER_CLIENT_PID",
-            "RESOURCE_GUARD_SHADOW", "CLAUDE_PLUGIN_ROOT")
+            "CLAUDE_PLUGIN_ROOT")
 
 
 class Result:

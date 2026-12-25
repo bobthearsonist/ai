@@ -12,10 +12,7 @@ Subcommands:
   check        Show what a command or tool call needs from the ledger.
   validate     Check the host file and the registered types; exit non-zero on errors.
   status       Show sessions, claims, instances and types (read-only).
-  report       Summarise the guard log, including shadow-mode agreement with a reference guard.
-
-Shadow mode ("shadow" in the host file, or RESOURCE_GUARD_SHADOW=1) evaluates every call and
-logs the decision, optionally next to a reference guard's decision, but enforces nothing.
+  report       Count the decisions in the guard log.
 
 Design rules:
   - No ledger means no effect. The guard never creates one and reads it without the lock.
@@ -49,7 +46,6 @@ SHELL_TOOLS = ("bash", "powershell", "monitor")
 SCHEMA = 3
 READ_RETRY = 0.2            # seconds to wait out a writer replacing the snapshot
 LEDGER_TIMEOUT = 6
-REFERENCE_BUDGET = 5        # seconds; the hook's own timeout is 15
 MARKER_MAX_AGE = 86400      # markers older than this are deleted
 LOG_MAX_BYTES = 5 * 1024 * 1024
 HELD_STATES = ("held", "attention")  # an orphaned claim is not access
@@ -75,37 +71,9 @@ def plugin_name() -> str:
     return OWN_PLUGIN
 
 
-def installed_guards() -> set[str]:
-    """Names of this plugin and of every installed plugin that ships a copy of the guard."""
-    names = {plugin_name().casefold()}
-    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    for base in (claude / "plugins", Path.home() / ".copilot" / "installed-plugins"):
-        for depth in range(1, 6):
-            for manifest in base.glob("*/" * depth + ".claude-plugin/plugin.json"):
-                root = manifest.parent.parent
-                if not ((root / "scripts" / "guard.py").is_file() or any(root.glob("skills/*/scripts/guard.py"))):
-                    continue
-                try:
-                    names.add(str(json.loads(manifest.read_text(encoding="utf-8"))["name"]).casefold())
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass
-    return names
-
-
 def another_guard_enforces(host: dict) -> bool:
     named = host["guard"]
     return bool(named) and named.casefold() != plugin_name().casefold()
-
-
-def shadow_settings(host: dict) -> dict | None:
-    """The host file decides; the environment can only turn shadow on when the file does
-    not mention it at all, so `"shadow": false` always enforces."""
-    setting = host.get("shadow")
-    if "shadow" not in host and os.environ.get("RESOURCE_GUARD_SHADOW") == "1":
-        setting = True
-    if not setting:
-        return None
-    return setting if isinstance(setting, dict) else {}
 
 
 # Ledger --------------------------------------------------------------------
@@ -475,59 +443,7 @@ def evaluate(host: dict, event: dict) -> tuple[dict | None, dict | None, list[st
     return shape(reason), {**record, "decision": "deny"}, warnings
 
 
-def start_reference(command: list[str], raw: str):
-    """Start another guard on the same payload. It gets its own temp directory, so its
-    once-per-session markers do not affect the copy that enforces."""
-    import subprocess
-    import tempfile
-    folder = Path(tempfile.gettempdir()) / "resource-guard-reference"
-    folder.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "TMPDIR": str(folder), "TEMP": str(folder), "TMP": str(folder)}
-    try:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, encoding="utf-8", errors="replace", env=env,
-                                   **({"start_new_session": True} if os.name == "posix" else {}))
-    except OSError as error:
-        return error
-    return process, raw, time.time()
-
-
-def finish_reference(started) -> tuple[str, str]:
-    """Return (decision, reason). A crash, a non-zero exit or output on stderr is an error,
-    never an allow, so a broken reference cannot look like agreement."""
-    import signal
-    import subprocess
-    if isinstance(started, OSError):
-        return f"error:{type(started).__name__}", ""
-    process, raw, began = started
-    try:
-        out, err = process.communicate(raw, timeout=max(0.1, REFERENCE_BUDGET - (time.time() - began)))
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
-        except OSError:
-            process.kill()
-        process.communicate()
-        return "error:timeout", ""
-    if process.returncode == 2:  # the standard hook way to block
-        return "deny", redact(err.strip(), 200)
-    if process.returncode:
-        return f"error:exit {process.returncode}", redact(err.strip(), 200)
-    try:
-        data = json.loads(out) if out.strip() else {}
-    except json.JSONDecodeError:
-        data = None
-    if not isinstance(data, dict):
-        return "error:output", redact(out.strip(), 200)
-    specific = data.get("hookSpecificOutput") if isinstance(data.get("hookSpecificOutput"), dict) else {}
-    decision = specific.get("permissionDecision") or data.get("permissionDecision")
-    if not decision and data.get("decision") == "block":
-        decision = "deny"
-    reason = specific.get("permissionDecisionReason") or data.get("permissionDecisionReason") or data.get("reason")
-    return (str(decision) if decision else "allow"), redact(str(reason or ""), 200)
-
-
-def pre_tool(payload: dict, raw: str = "") -> dict | None:
+def pre_tool(payload: dict) -> dict | None:
     event = normalize(payload)
     if not event["tool_name"] or (is_shell(event["tool_name"])
                                   and not isinstance(event["tool_input"].get("command"), str)):
@@ -539,32 +455,16 @@ def pre_tool(payload: dict, raw: str = "") -> dict | None:
         return {"systemMessage": message} if first_notice(event["session_id"], message) else None
     if another_guard_enforces(host):
         return None
-    shadow = shadow_settings(host)
-    started = start_reference(shadow["compare"], raw or json.dumps(payload)) if shadow and shadow.get("compare") \
-        else None
     output, record, warnings = evaluate(host, event)
     unseen = [text for text in host["warnings"] + warnings if first_notice(event["session_id"], text)]
     for text in unseen:
         log_event(host, {"session": event["session_id"], "event": "warning", "problem": text})
-    if shadow is None:
-        if record:
-            log_event(host, record)
-        if unseen:
-            output = dict(output or {})
-            output["systemMessage"] = " ".join(filter(None, [output.get("systemMessage"), *unseen]))
-        return output
-    ours = (output or {}).get("permissionDecision", "allow")
-    reference, reference_reason = finish_reference(started) if started is not None else (None, "")
-    if record or reference in ("deny", "ask"):
-        record = record or {"session": event["session_id"], "types": [], "cwd": event["cwd"],
-                            "tool": event["tool_name"], "client": event["client"], "text": log_text(event)}
-        # A reason names keys, which can come from a tool's arguments: see `log_text`.
-        shell = is_shell(event["tool_name"])
-        reasons = {"our_reason": redact((output or {}).get("permissionDecisionReason", ""), 200),
-                   **({"reference_reason": reference_reason} if reference else {})} if shell else {}
-        log_event(host, {**record, "shadow": True, "ours": ours, **({"reference": reference} if reference else {}),
-                         **reasons})
-    return None
+    if record:
+        log_event(host, record)
+    if unseen:
+        output = dict(output or {})
+        output["systemMessage"] = " ".join(filter(None, [output.get("systemMessage"), *unseen]))
+    return output
 
 
 def leave(root: Path, session: str) -> str:
@@ -597,10 +497,7 @@ def session_end(payload: dict) -> list[str]:
     else:
         if state is None:
             return []
-        # In shadow mode, record what would happen without touching the ledger.
-        shadow = shadow_settings(host) is not None
-        done = [f"leave {sid}: " + ("shadow" if shadow else leave(root, sid))
-                for sid in my_sessions(state, session_id)]
+        done = [f"leave {sid}: {leave(root, sid)}" for sid in my_sessions(state, session_id)]
     log_event(host, {"session": session_id, "event": "session-end", "actions": done})
     return done
 
@@ -610,9 +507,8 @@ def session_end(payload: dict) -> list[str]:
 def validate(host: dict) -> int:
     for warning in host["warnings"]:
         print(f"warning: {warning}")
-    if host["guard"] and host["guard"].casefold() not in installed_guards():
-        print(f"warning: no installed copy of the guard belongs to a plugin named {host['guard']!r}, so no copy "
-              "may be enforcing")
+    if host["guard"]:
+        print(f"only the copy in the plugin {host['guard']!r} enforces")
     root = root_path(host)
     try:
         problems = ledger_types.load(read_ledger(root) or {})[1]
@@ -679,8 +575,8 @@ def status(host: dict) -> int:
     return 0
 
 
-def report(host: dict, since_hours: float, min_samples: int = 20) -> int:
-    """Summarise the guard log: decisions per type and shadow agreement with a reference guard."""
+def report(host: dict, since_hours: float) -> int:
+    """Count the decisions in the guard log per type."""
     path = log_path(host)
     cutoff = time.time() - since_hours * 3600
     entries = []
@@ -703,23 +599,6 @@ def report(host: dict, since_hours: float, min_samples: int = 20) -> int:
             counts[key] = counts.get(key, 0) + 1
     for (name, decision), count in sorted(counts.items()):
         print(f"  {count:5d}  {decision:<18} {name}")
-    shadow = [e for e in entries if e.get("shadow") and "reference" in e]
-    if not shadow:
-        return 0
-    compared = [e for e in shadow if not str(e["reference"]).startswith("error")]
-    differ = [e for e in compared if e.get("ours") != e["reference"]]
-    print(f"shadow comparison: {len(compared) - len(differ)}/{len(compared)} agree, "
-          f"{len(shadow) - len(compared)} reference errors")
-    per_type: dict[str, list[int]] = {}
-    for entry in compared:
-        for name in entry.get("types") or ["(none)"]:
-            per_type.setdefault(name, [0, 0])[entry.get("ours") == entry["reference"]] += 1
-    print(f"per type (disagree/agree; fewer than {min_samples} samples is not yet proven):")
-    for name, (bad, good) in sorted(per_type.items()):
-        print(f"  {bad:4d}/{good:<4d} {name}" + ("" if bad + good >= min_samples else "  not yet proven"))
-    for entry in differ[:20]:
-        print(f"  ours={entry.get('ours')} reference={entry['reference']} "
-              f"{','.join(entry.get('types') or ['-'])} cwd={entry.get('cwd', '')}  {entry.get('text', '')[:120]}")
     return 0
 
 
@@ -731,7 +610,6 @@ def people(argv: list[str]) -> int:
     sub.add_parser("status")
     reporter = sub.add_parser("report")
     reporter.add_argument("--since", type=float, default=24, help="hours of log to read")
-    reporter.add_argument("--min-samples", type=int, default=20, help="samples a type needs to count as proven")
     checker = sub.add_parser("check")
     checker.add_argument("--tool", default="Bash", help="Bash, PowerShell or the full name of an MCP tool")
     checker.add_argument("--cwd", default="")
@@ -746,7 +624,7 @@ def people(argv: list[str]) -> int:
         if args.command == "status":
             return status(host)
         if args.command == "report":
-            return report(host, args.since, args.min_samples)
+            return report(host, args.since)
         return check(host, args.text, args.cwd, args.tool)
     except (OSError, ValueError) as error:
         print(error)
@@ -764,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = payload if isinstance(payload, dict) else {}
         if hook == "session-end":
             session_end(payload)
-        elif decision := pre_tool(payload, raw):
+        elif decision := pre_tool(payload):
             print(json.dumps(decision))
     except Exception as error:  # Fail open: a broken guard must never block work.
         print(json.dumps({"systemMessage": f"Resource guard skipped: {type(error).__name__}: {error}"}))

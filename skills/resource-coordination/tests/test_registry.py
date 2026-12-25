@@ -17,7 +17,6 @@ HOST = {
     "log": "~/guard-under-test.log",
     "guard": "acme-resources",
     "clients": [{"exe": "Claude.EXE"}, {"exe": "node.exe", "cmdline": "copilot"}],
-    "shadow": {"compare": ["python3", "other.py"]},
     "pools": [{"name": "Local-Stack", "size": 1, "max": 4, "locked": True},
               {"name": "heavy-build", "kind": "slot"}],
 }
@@ -47,12 +46,7 @@ class HostFileTest(unittest.TestCase):
         self.assertEqual(host["pools"], {
             "local-stack": {"kind": None, "size": 1, "max": 4, "locked": True},
             "heavy-build": {"kind": "slot", "size": None, "max": None, "locked": False}})
-        self.assertEqual(host["shadow"], {"compare": ["python3", "other.py"]})
         self.assertEqual(host["warnings"], [])
-
-    def test_shadow_is_present_only_when_the_file_sets_it(self):
-        self.assertNotIn("shadow", self.load({}))
-        self.assertIs(self.load({"shadow": False})["shadow"], False)
 
     def test_a_byte_order_mark_is_accepted(self):
         self.path.write_bytes(b"\xef\xbb\xbf{\"guard\": \"x\"}")
@@ -76,8 +70,7 @@ class HostFileTest(unittest.TestCase):
                      {"pools": [{"size": 1}]}, {"pools": [{"name": "a", "kind": "x"}]},
                      {"pools": [{"name": "a", "size": 0}]}, {"pools": [{"name": "a", "size": True}]},
                      {"pools": [{"name": "a", "size": 2, "max": 1}]}, {"pools": [{"name": "a", "locked": 1}]},
-                     {"pools": [{"name": "a"}, {"name": "A"}]}, {"shadow": "yes"},
-                     {"shadow": {"compare": "cmd"}}):
+                     {"pools": [{"name": "a"}, {"name": "A"}]}):
             with self.subTest(data=data), self.assertRaises(ledger_registry.RegistryError):
                 self.load(data)
 

@@ -63,7 +63,7 @@ class GuardTestCase(unittest.TestCase):
         self.env = {**os.environ, "RESOURCE_COORDINATION_REGISTRY": str(self.host_file),
                     "RESOURCE_LEDGER_ROOT": str(self.ledger), "TMPDIR": str(self.tmp), "TEMP": str(self.tmp),
                     "TMP": str(self.tmp), "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}
-        for name in ("CLAUDE_PLUGIN_ROOT", "RESOURCE_GUARD_SHADOW", "CLAUDE_CONFIG_DIR"):
+        for name in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR"):
             self.env.pop(name, None)
         for patcher in (mock.patch.dict(os.environ, self.env, clear=True),
                         mock.patch.object(tempfile, "tempdir", str(self.tmp)),
@@ -349,19 +349,9 @@ class ToolCallTest(GuardTestCase):
         self.snapshot(HOME_ASSISTANT)
         arguments = {"domain": "homeassistant", "service": "restart", "data": {"note": "hunter2"}}
         self.call(self.SERVICE, **arguments)
-        self.host(shadow=True)
-        self.assertIsNone(self.call(self.SERVICE, **arguments))
         entries = self.entries()
         self.assertEqual([(e.get("decision"), e["text"], e["patterns"]) for e in entries],
-                         [("deny", self.SERVICE, [HOME_ASSISTANT["tools"][1]])] * 2)
-        self.assertNotIn("hunter2", json.dumps(entries))
-
-    def test_a_shadow_log_leaves_out_a_key_taken_from_an_argument(self):
-        self.snapshot({"type": "box", "about": "Boxes", "tools": ["box-mcp__stop name=<name>"]})
-        self.host(shadow=True)
-        self.assertIsNone(self.call("mcp__box-mcp__stop", name="hunter2"))
-        entries = self.entries()
-        self.assertEqual([(entry["ours"], entry["types"]) for entry in entries], [("deny", ["box"])])
+                         [("deny", self.SERVICE, [HOME_ASSISTANT["tools"][1]])])
         self.assertNotIn("hunter2", json.dumps(entries))
 
     def test_copilot_names_and_payload(self):
@@ -510,41 +500,7 @@ class FailOpenTest(GuardTestCase):
         self.denied("k3d cluster delete dev")
 
 
-class ShadowTest(GuardTestCase):
-    def reference(self, body):
-        script = self.tmp / "reference.py"
-        script.write_text(body, encoding="utf-8")
-        return [sys.executable, str(script)]
-
-    def test_shadow_logs_and_never_enforces(self):
-        self.snapshot(CLUSTER)
-        self.host(shadow=True)
-        self.assertIsNone(self.hook("k3d cluster delete dev"))
-        entry = self.entries()[-1]
-        self.assertEqual((entry["shadow"], entry["ours"], entry["types"]), (True, "deny", ["k3s"]))
-
-    def test_environment_turns_shadow_on_only_when_the_file_is_silent(self):
-        self.snapshot(CLUSTER)
-        os.environ["RESOURCE_GUARD_SHADOW"] = "1"
-        self.assertIsNone(self.hook("k3d cluster delete dev"))
-        self.host(shadow=False)
-        self.denied("k3d cluster delete dev")
-
-    def test_compare_records_the_reference_and_report_counts_it(self):
-        self.snapshot(CLUSTER)
-        self.host(shadow={"compare": self.reference("import sys\nsys.exit(2)\n")})
-        self.hook("k3d cluster delete dev")
-        self.hook("ls")
-        self.host(shadow={"compare": self.reference("raise SystemExit(1)\n")})
-        self.hook("k3d cluster delete dev")
-        self.assertEqual([(e["ours"], e["reference"]) for e in self.entries()],
-                         [("deny", "deny"), ("allow", "deny"), ("deny", "error:exit 1")])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            guard.main(["report"])
-        self.assertIn("1/2 agree, 1 reference errors", out.getvalue())
-        self.assertIn("k3s", out.getvalue())
-
+class LogTest(GuardTestCase):
     def test_a_long_run_of_digits_does_not_stall_the_hook(self):
         for ledger in (False, True):
             if ledger:
@@ -590,6 +546,11 @@ class CommandTest(GuardTestCase):
         self.host_file.write_text("{")
         self.assertEqual(self.run_main("validate")[0], 1)
 
+    def test_report_counts_the_decisions(self):
+        self.snapshot(CLUSTER)
+        self.denied("k3d cluster delete dev")
+        self.assertRegex(self.run_main("report")[1], r"1  deny +k3s")
+
     def test_check_reads_a_tool_call(self):
         self.snapshot(HOME_ASSISTANT)
         self.assertIn("home-assistant: home-assistant:", self.run_main("check", "--tool", "mcp__x__hass-mcp__restart_ha", "{}")[1])
@@ -614,13 +575,10 @@ class CommandTest(GuardTestCase):
         self.assertEqual(command[1:5], [str(COORDINATOR), "--root", str(self.ledger), "--action"])
         self.assertEqual(json.loads(command[-1]), {"sessionId": "S2"})
 
-    def test_session_end_without_a_ledger_or_in_shadow_runs_nothing(self):
+    def test_session_end_without_a_ledger_runs_nothing(self):
         with mock.patch.object(subprocess, "run") as run:
             self.assertEqual(guard.session_end({"session_id": "c-1"}), [])
             self.assertFalse(self.log.exists())
-            self.snapshot(CLUSTER)
-            self.host(shadow=True)
-            self.assertEqual(guard.session_end({"session_id": "c-1"}), ["leave S1: shadow"])
         run.assert_not_called()
 
 

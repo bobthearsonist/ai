@@ -85,24 +85,13 @@ Copilot CLI. The guard reads both Claude Code and Copilot payloads.
 | `guard.py check --tool <full MCP tool name> '<arguments as JSON>'` | The same for an MCP call; `'{}'` when it takes no arguments |
 | `guard.py validate` | Checks the host file and the stored definitions |
 | `guard.py status` | Prints sessions, claims, instances and types, without writing |
-| `guard.py report [--since H]` | Summarises the log, including shadow-mode agreement |
+| `guard.py report [--since H]` | Counts the logged decisions per type |
 
 Decisions are logged as JSON lines to the host file's `log` path (default
 `~/.local/state/resource-coordination/guard.log`), readable by the owner only,
 with credentials and long tokens redacted. For an MCP call the log holds the tool's
 name and the patterns it matched, never its arguments: they can be form values or
 messages.
-
-## Shadow mode
-
-With `shadow` set in the host file, the guard logs what it would decide and
-enforces nothing, and its session end leaves no session. `RESOURCE_GUARD_SHADOW=1`
-does the same when the file does not mention `shadow`.
-
-`"shadow": {"compare": ["<command>", "<arg>"]}` also runs another guard on each
-call and logs both decisions. To replace that guard, run shadow mode until
-`guard.py report` shows enough samples of every type and no unexplained
-disagreement, then turn shadow off and remove the other hook in one change.
 
 ## Limits
 
