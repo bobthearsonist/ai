@@ -148,6 +148,8 @@ def _is_windows() -> bool:
 
 def local_path(raw: str) -> pathlib.Path:
     """An absolute path with links followed, so that every spelling of it is one resource."""
+    if _is_windows():
+        raw = re.sub(r"^\\\\[?.]\\(?=[A-Za-z]:)", "", raw)  # `\\?\C:\x` is `C:\x`
     if re.search(r"[\x00-\x1f]", raw) or not pathlib.Path(raw).is_absolute():
         fail("Path", "Use an absolute path.")
     try:

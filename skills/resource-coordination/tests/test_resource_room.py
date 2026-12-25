@@ -284,7 +284,8 @@ class ConflictTests(LedgerCase):
             link.symlink_to(real)
         self.addCleanup(link.rmdir if os.name == "nt" else link.unlink)
         first.claim({"kind": "path", "identity": str(link / "src"), "mode": "exclusive"})
-        self.fails("Conflict", second.claim, {"kind": "path", "identity": str(real), "mode": "exclusive"})
+        for prefix in ("", "\\\\?\\") if os.name == "nt" else ("",):
+            self.fails("Conflict", second.claim, {"kind": "path", "identity": prefix + str(real), "mode": "exclusive"})
 
     def test_paths_cannot_overlap_the_ledger_root(self):
         first = self.agent("first")
