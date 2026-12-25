@@ -313,7 +313,7 @@ Optional, and edited only by a person: never create or change it. It is
 |---|---|
 | `root` | The ledger's folder |
 | `log` | The guard's log file |
-| `guard` | The plugin whose copy of the guard enforces |
+| `guard` | The plugin whose copy of the guard enforces. `"none"` switches the guard off |
 | `clients` | How client processes are recognised for liveness |
 | `pools` | `name`, `kind`, `size`, `max`, `locked`: `set-policy` cannot change a locked pool or exceed `max` |
 

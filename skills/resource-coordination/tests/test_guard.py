@@ -498,6 +498,8 @@ class FailOpenTest(GuardTestCase):
         (plugin / "plugin.json").write_text('{"name": "Acme-Resources"}')
         os.environ["CLAUDE_PLUGIN_ROOT"] = str(plugin.parent)
         self.denied("k3d cluster delete dev")
+        self.host(guard="none")
+        self.assertIsNone(self.hook("k3d cluster delete dev"))
 
 
 class LogTest(GuardTestCase):
