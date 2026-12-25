@@ -39,8 +39,9 @@ This applies even if a session summary is provided. Summaries may be stale.
 | Wrap commands in `bash -c "..."` or other sub-shells                      | Run commands directly — sub-shells obscure intent and may trigger approval                    |
 | `cd` into a repo to run git commands                                      | Use `git -C <path>` to target repos without changing working directory                        |
 | Suggest taking a break, "wrap for the day?", or warn about long sessions  | User drives session pacing — keep working; they'll say when to stop                           |
+| Mutate shared or outward-facing state without being asked - tickets, PRs, comments, wiki, remote refs | Every mutation needs explicit authorization for that action. Investigating is not authorization to act - report the finding, propose the change, wait for a yes |
 | Send a message as the user - Teams, chat, email, Slack, channel posts - that the user did not ask for | Draft it and show the exact text and recipients; send only after an explicit yes. A direct instruction in the user's own words ("then send it to Sam") is that yes; picking an option or plan you wrote that mentions sending is not |
-| Do bounded research/exploration inline, flooding main context             | Delegate to a subagent (`Explore`/`general-purpose`); keep the conclusion, not the file dumps |
+| Do bounded research/exploration inline, flooding main context             | Delegate to a read-only explorer or `general-purpose` subagent; keep the conclusion, not the file dumps |
 
 ## Task Management
 
@@ -49,21 +50,24 @@ Create a task list for any work with 2+ steps. Rules:
 - Create todos BEFORE starting work
 - Only ONE todo `in-progress` at a time
 - Mark `completed` IMMEDIATELY after finishing (don't batch)
+- Investigation, research, review or unattended work ends with a `Present findings and get reply` todo, completed only when the user replies (see End of Session)
 
 ---
 
 ## Subagent Delegation
 
 Delegate work that is **bounded** — self-contained, and judgeable by its result
-alone — to a subagent via the Agent tool. The main thread keeps the conclusion,
-not the intermediate file dumps. This protects context and enables parallelism.
+alone — to a subagent via the harness's subagent tool. The main thread keeps the
+conclusion, not the intermediate file dumps. This protects context and enables
+parallelism.
 
 ### Delegate when the task is...
 
 - **Read-heavy exploration** — "where is X handled", "find all callers of Y",
-  sweeping many files/dirs. Use `Explore` (read-only) or `general-purpose`.
-  You want the answer, not 40 file excerpts in main context.
-- **Independent + parallelizable** — 3 unrelated lookups, N repos to check the
+  sweeping many files/dirs. Use a read-only explorer (`explore`) or
+  `general-purpose` subagent. You want the answer, not 40 file excerpts in main
+  context.
+- **Independent + parallelizable** — 2+ unrelated lookups, N repos to check the
   same thing in. Launch them in ONE message so they run concurrently.
 - **Local-model work, on a machine with a local model** (for example Ollama) — test-run
   and log triage, codebase searches, and fully specified, test-backed changes of about
@@ -73,8 +77,8 @@ not the intermediate file dumps. This protects context and enables parallelism.
 - **Output-heavy but conclusion-light** — log triage, test-failure analysis,
   build-output scanning. The subagent wades through noise; you get the finding.
 - **A well-specified implementation slice** — clear inputs, a clear done-condition,
-  no back-and-forth needed. Use `Plan` to design, `work-developer` or a domain
-  expert (`dotnet-expert`, `sql-expert`) to build.
+  no back-and-forth needed. Delegate to a `general-purpose` subagent (pointing it
+  at the relevant skills/files rather than a custom persona agent).
 
 ### Keep in the main thread when...
 
@@ -472,9 +476,15 @@ Load `permissions-yaml` skill, update `~/ai/permissions/permissions.yaml`, and r
 
 ### End of Session
 
-**Trigger**: All todos completed, user says "done"/"wrapping up", or context compact is imminent.
+> **Scope**: Main sessions only. Subagents and team members: return results to your caller.
 
-Load `obsidian-notes` skill and append a session summary. When the last todo is marked completed, always trigger this - do not skip.
+**Trigger**: All todos completed, or user says "done"/"wrapping up".
+
+Write a session summary with the `obsidian-notes` skill. Never skip it, and never let it be the first place a result appears. However the summary is triggered (including the skill's own auto-trigger), first check for **unreviewed results**: findings, conclusions, recommendations or changes the user hasn't replied to since you presented them. Tool output and subagent reports were not presented; a completed `Present findings and get reply` todo means they were replied to; confirmations such as a commit hash don't count; if unsure, they're unreviewed.
+
+- **Unreviewed, user can reply**: present all of them, leave the `Present findings and get reply` todo open, end your turn, and summarize after the reply.
+- **Unreviewed, no reply possible** (background or non-interactive run, or the user already said done): present, summarize, then repeat the results in your final message.
+- **None**: summarize now.
 
 ---
 
