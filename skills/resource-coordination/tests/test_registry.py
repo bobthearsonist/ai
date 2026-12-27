@@ -63,6 +63,7 @@ class HostFileTest(unittest.TestCase):
         self.assertNotIn("version", host["warnings"][0])
         self.assertEqual(host["pools"]["local-stack"]["max"], 4)
         self.assertEqual(self.load({"version": 2})["warnings"], [])
+        self.assertIn("the guard enforces", *self.load({"shadow": True})["warnings"])
 
     def test_bad_values_and_bad_json_are_refused(self):
         for data in ("{", "[]", {"root": 1}, {"log": ""}, {"guard": []}, {"clients": {}}, {"clients": [{}]},

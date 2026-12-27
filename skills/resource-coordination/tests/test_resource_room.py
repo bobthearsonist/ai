@@ -284,8 +284,18 @@ class ConflictTests(LedgerCase):
             link.symlink_to(real)
         self.addCleanup(link.rmdir if os.name == "nt" else link.unlink)
         first.claim({"kind": "path", "identity": str(link / "src"), "mode": "exclusive"})
-        for prefix in ("", "\\\\?\\") if os.name == "nt" else ("",):
-            self.fails("Conflict", second.claim, {"kind": "path", "identity": prefix + str(real), "mode": "exclusive"})
+        spellings = ["{}", "\\\\?\\{}", "//?/{}", "\\\\.\\{}"] if os.name == "nt" else ["{}", "/{}", "//{}"]
+        for spelling in spellings:
+            self.fails("Conflict", second.claim, {"kind": "path", "identity": spelling.format(real), "mode": "exclusive"})
+
+    @unittest.skipUnless(os.name == "nt", "Windows spellings")
+    def test_ambiguous_windows_paths_are_refused(self):
+        drive, rest = str(self.tmp)[0], str(self.tmp)[3:]
+        first = self.agent("first")
+        for path in (rf"{self.tmp}\new.", rf"{self.tmp}\new \src", rf"{self.tmp}\*", rf"{self.tmp}\new::$DATA",
+                     rf"\\localhost\{drive}$\{rest}", rf"\\?\UNC\localhost\{drive}$\{rest}",
+                     rf"\\?\GLOBALROOT\Device\HarddiskVolume1\{rest}", r"\\?\Volume{0}\x"):
+            self.fails("Path", first.claim, {"kind": "path", "identity": path, "mode": "exclusive"})
 
     def test_paths_cannot_overlap_the_ledger_root(self):
         first = self.agent("first")
@@ -303,6 +313,40 @@ class ConflictTests(LedgerCase):
         envelope["data"]["revision"] += 1
         path.write_text(json.dumps(envelope, separators=(",", ":")), encoding="utf-8")
         self.fails("State", first.call, "inspect")
+
+    def rewrite(self, change):
+        path = self.root / "state.json"
+        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        change(data)
+        path.write_text(json.dumps({"schema": 3, "sha256": rr.digest(rr.compact_json(data)),
+                                    "data": data}), encoding="utf-8")
+
+    def test_a_ledger_that_cannot_work_is_refused_before_it_is_used(self):
+        first = self.agent("first")
+        first.claim("repo:a")
+        good = (self.root / "state.json").read_text(encoding="utf-8")
+        for code, change in (
+                ("State", lambda data: data["claims"].append({"id": "x"})),
+                ("State", lambda data: data["rooms"].append({"id": "x"})),
+                ("State", lambda data: data["requests"].append({"id": "x"})),
+                ("State", lambda data: data["sessions"].append("x")),
+                ("State", lambda data: data["claims"][0]["resources"].append({"kind": "key"})),
+                ("State", lambda data: data["rooms"][0].update(barrier={"resources": []})),
+                ("State", lambda data: data.update(pools=[])),
+                ("State", lambda data: data.update(root="ELSEWHERE")),
+                ("Host", lambda data: data.update(host="another"))):
+            (self.root / "state.json").write_text(good, encoding="utf-8")
+            self.rewrite(change)
+            for action in ("inspect", "leave"):
+                self.fails(code, first.call, action)
+            with self.assertRaises(rr.RoomError):  # the guard asks this before it denies
+                rr.Ledger(self.root).verify()
+
+    def test_only_whole_folder_names_overlap(self):
+        first, second = self.agent("first"), self.agent("second")
+        first.claim({"kind": "path", "identity": str(self.tmp / "repo"), "mode": "exclusive"})
+        second.claim({"kind": "path", "identity": str(self.tmp / "repo2"), "mode": "exclusive"})
+        self.fails("Path", second.claim, {"kind": "path", "identity": "repo", "mode": "exclusive"})
 
     def test_schema_two_root_is_refused_naming_the_new_root(self):
         self.root.mkdir()

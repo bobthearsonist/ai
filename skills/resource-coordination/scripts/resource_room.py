@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import copy
 import datetime as _datetime
 import functools
 import hashlib
@@ -146,14 +145,23 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+DEVICE_PREFIX = re.compile(r"^\\\\[?.]\\(?=[A-Za-z]:)")  # `\\?\C:\x` is `C:\x`
+
+
 def local_path(raw: str) -> pathlib.Path:
     """An absolute path with links followed, so that every spelling of it is one resource."""
     if _is_windows():
-        raw = re.sub(r"^\\\\[?.]\\(?=[A-Za-z]:)", "", raw)  # `\\?\C:\x` is `C:\x`
+        raw = DEVICE_PREFIX.sub("", raw.replace("/", "\\"))
+        if not re.fullmatch(r'[A-Za-z]:\\[^*?"<>|:]*', raw):
+            fail("Path", "Use a path on a drive, such as C:\\repo, without wildcards.")
+        if any(part.rstrip(". ") != part and part not in (".", "..") for part in raw.split("\\")):
+            fail("Path", "Windows drops a dot or space at the end of a name; leave it out.")
+    else:
+        raw = re.sub(r"^//+", "/", raw)
     if re.search(r"[\x00-\x1f]", raw) or not pathlib.Path(raw).is_absolute():
         fail("Path", "Use an absolute path.")
     try:
-        return pathlib.Path(raw).resolve()
+        return pathlib.Path(DEVICE_PREFIX.sub("", str(pathlib.Path(raw).resolve())))
     except (OSError, RuntimeError) as error:
         fail("Path", f"Cannot resolve {raw}: {error}")
 
@@ -226,6 +234,31 @@ def _host_identity() -> str:
 
 def path_identity(root: pathlib.Path) -> str:
     return str(root).upper() if _is_windows() else str(root)
+
+
+# What every record has. Without this check a damaged ledger would fail half way through a
+# request, while the guard, which asks for that request, still trusted it.
+RECORDS = {name: frozenset(fields.split()) for name, fields in {
+    "sessions": "id purpose client joined seen left",
+    "rooms": "id key name owner members generation barrier created",
+    "claims": "id owner roomId kind resources created state busy runner note suspendedBy",
+    "requests": "id owner roomId sequence resources pool waiter created deadline",
+    "instances": "key type pool state source startedBy startedAt absentSince",
+    "records": "id roomId owner key canonicalKey value created",
+    "messages": "id roomId owner text data created",
+}.items()}
+BARRIER = frozenset("generation candidate cohort resources ready dirty frozen owner claimId participantClaimIds".split())
+RESOURCE = frozenset(("kind", "identity", "mode"))
+
+
+def _check_records(state: dict[str, Any]) -> None:
+    for name, fields in RECORDS.items():
+        for item in state[name]:
+            barrier = item.get("barrier") if name == "rooms" else None
+            resources = [*item.get("resources", ()), *(barrier["resources"] if barrier else ())]
+            if not (fields <= item.keys() and (barrier is None or BARRIER <= barrier.keys())
+                    and all(RESOURCE <= resource.keys() for resource in resources)):
+                fail("State", f"Malformed state: a record in {name}.")
 
 
 def _new_state(root: pathlib.Path, host: str, boot: str) -> dict[str, Any]:
@@ -389,6 +422,7 @@ class Ledger:
             for field, value in fresh.items():
                 if field != "listings" and type(state.get(field)) is not type(value):
                     fail("State", f"Malformed state: {field}.")
+            _check_records(state)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             fail("State", f"Malformed state: {type(error).__name__}: {error}")
         if state["root"] != fresh["root"]:
@@ -444,8 +478,9 @@ class Ledger:
             if write:
                 before = compact_json(state)
                 self._sweep(state)
-                if compact_json(state) != before:
-                    swept = copy.deepcopy(state)
+                after = compact_json(state)
+                if after != before:
+                    swept = json.loads(after)
             try:
                 yield state
             except RoomError as error:
@@ -1251,6 +1286,9 @@ def main(argv: list[str] | None = None) -> int:
     except (json.JSONDecodeError, OSError, UnicodeError) as error:
         print(compact_json({"ok": False, "code": "Invalid", "message": str(error)}))
         return 2
+    except Exception as error:  # callers read JSON, whatever a damaged ledger holds
+        print(compact_json({"ok": False, "code": "State", "message": f"{type(error).__name__}: {error}"}))
+        return 5
 
 
 if __name__ == "__main__":

@@ -507,8 +507,11 @@ def session_end(payload: dict) -> list[str]:
 def validate(host: dict) -> int:
     for warning in host["warnings"]:
         print(f"warning: {warning}")
-    if host["guard"]:
-        print(f"only the copy in the plugin {host['guard']!r} enforces")
+    if (host["guard"] or "").casefold() == "none":
+        print("the guard is off")
+    elif host["guard"]:
+        print(f"only the copy in the plugin {host['guard']!r} enforces"
+              + ("; this copy does not" if another_guard_enforces(host) else ""))
     root = root_path(host)
     try:
         problems = ledger_types.load(read_ledger(root) or {})[1]
