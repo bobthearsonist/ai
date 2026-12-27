@@ -334,7 +334,7 @@ commands:
     - "chmod*"  # not-claude
     - "chown*"
     - "chgrp*"
-    - "kill*"
+    - "kill*"  # not-claude
     - "pkill*"
     - "killall*"
     - "taskkill*"
