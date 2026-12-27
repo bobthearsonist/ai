@@ -139,7 +139,7 @@ python scripts/resource_room.py --action leave --request-json '{"sessionId": "<s
 ```
 
 The CLI works without the guard. To get the guard hook, see
-[how it is installed](../../docs/plugins.md#resource-coordination-guard-hooks).
+[how it is installed](https://github.com/bobthearsonist/ai/blob/main/docs/plugins.md#resource-coordination-guard-hooks).
 
 ## What it does not do
 

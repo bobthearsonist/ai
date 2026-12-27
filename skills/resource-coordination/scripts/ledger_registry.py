@@ -47,7 +47,10 @@ def load(path: Any = None) -> dict[str, Any]:
             host["pools"][name] = pool
     except (OSError, ValueError, re.error) as error:
         raise RegistryError(f"{path}: {error}") from error
-    ignored = sorted(set(data) - KNOWN - {"version"})
+    if data.get("shadow"):
+        host["warnings"].append(f"{path}: `shadow` no longer exists, so the guard enforces. "
+                                '`"guard": "none"` switches it off.')
+    ignored = sorted(set(data) - KNOWN - {"version", "shadow"})
     if ignored:
         host["warnings"].append(f"{path}: ignored {', '.join(ignored)}. Resource types and guard words are "
                                 "registered in the ledger.")

@@ -73,7 +73,7 @@ session: held claims are released, the waiting request is cancelled, and
 
 ## Which copy runs
 
-[Plugins](../../../docs/plugins.md#resource-coordination-guard-hooks) says how the
+[Plugins](https://github.com/bobthearsonist/ai/blob/main/docs/plugins.md#resource-coordination-guard-hooks) says how the
 hooks are delivered, which copy of the guard enforces and how to register them in
 Copilot CLI. The guard reads both Claude Code and Copilot payloads.
 
@@ -101,7 +101,6 @@ instead of an entity), from a client whose hooks it does not see, or by handing 
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
 `find -exec`, a carrier no type declares in `via`, a less common wrapper (`doas`, `ionice`), or text
 piped into a shell. It misreads a carrier whose options are in a variable
-(`ssh $OPTS host ...`), and misses a remote `su -c`. It does not read the arms
-of a `case`, a command written after its redirection (`2>log cmd`), nor the folder
-given to `env -C`. It backs up the claim
+(`ssh $OPTS host ...`), and misses a remote `su -c`. It does not read a `case`
+inside `$(...)`, nor the folder given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

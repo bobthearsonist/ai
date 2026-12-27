@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from typing import Collection, Iterator, Mapping, NamedTuple
+from typing import Collection, Iterator, NamedTuple
 
 MAX_COMMAND = 100_000  # characters read of one tool call
 MAX_TOTAL = 1_000_000  # characters read of it in all, with the scripts inside it
@@ -20,10 +20,10 @@ MAX_BRACKETS = 40      # substitutions inside one another
 COORDINATOR_SCRIPTS = {"resource_room.py", "guard.py"}
 
 PLAIN = re.compile(r"""[^\s'"\\`$;&|(){}<>#@]+""")
-PLAIN_UP_TO = {'"': re.compile(r'[^"\\`$]+'), "}": re.compile(r'[^"}\\`$]+'), "": re.compile(r"[^\\`$]+")}
+PLAIN_UP_TO = {'"': re.compile(r'[^"\\`$]+'), "}": re.compile(r"""[^"'}\\`$]+"""), "": re.compile(r"[^\\`$]+")}
 ANSI = re.compile(r"((?:[^'\\]|\\.)*)'?", re.S)
 HEREDOC = re.compile(r"""<<-?[ \t]*(?:(?P<q>['"])|(?P<escaped>\\))?(?P<tag>[A-Za-z_][\w.-]*)(?(q)(?P=q))""")
-ARITHMETIC = re.compile(r"\$?\(\([^()]*(?:\([^()]*\)[^()]*)*\)\)")
+IN_BRACES = re.compile(r"""(?:(?!\}")[^'\n])*'""")  # after a quote in `${...}`; `"${x:-it's}"` has a lone one
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
             "&", "!", "{", "(", ".", "return", "-not"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -82,6 +82,7 @@ class Reader:
     def __init__(self, text: str, powershell: bool) -> None:
         self.text, self.powershell, self.at, self.depth = text, powershell, 0, 0
         self.escape = "`" if powershell else "\\"
+        self.pairs: dict[int, int] | None = None  # where each "(" is closed
         self.heredocs: list[tuple[Simple, str, bool]] = []  # those whose body starts at the next line
 
     def read(self, inside: bool = False) -> list[Simple | str]:
@@ -147,8 +148,12 @@ class Reader:
             elif char == ")" and inside and not opened:
                 end()
                 return items
-            elif char == "(" and not self.powershell and (found := ARITHMETIC.match(text, start)):
-                self._arithmetic(found, command)
+            elif char == "(" and self._arithmetic(start, command):
+                end()
+            elif char == "(" and not self.powershell and word and ASSIGNMENT.fullmatch("".join(word)):
+                array = Simple()  # its words are values, but the substitutions among them run
+                word += self._substitution(array)
+                command.inner += [inner for item in sum(array.inner, []) if item not in ("(", ")") for inner in item.inner]
             elif char in "()" and not self.powershell:
                 end()
                 opened += 1 if char == "(" else -1
@@ -208,8 +213,7 @@ class Reader:
                 command.inner.append(inner.read())
             return ["$_"]
         if text.startswith("$(", start):
-            if found := ARITHMETIC.match(text, start):
-                self._arithmetic(found, command)
+            if self._arithmetic(start + 1, command):
                 return ["$_"]
             self.at = start + 2
             return self._substitution(command)
@@ -224,17 +228,31 @@ class Reader:
             return ["${" + inside + "}"]
         return []
 
-    def _arithmetic(self, found: re.Match, command: Simple) -> None:
-        """`((...))` runs only the substitutions inside it, and its `<<` opens no heredoc."""
-        self.at = found.end()
-        self._expanded(found.group(), command, 3 if found.group()[0] == "$" else 2)
+    def _arithmetic(self, start: int, command: Simple) -> bool:
+        """Reads Bash's `((...))` at ``start``, if one is there: only the substitutions inside it
+        run, and its `<<` opens no heredoc."""
+        if self.powershell or not self.text.startswith("((", start):
+            return False
+        if self.pairs is None:
+            self.pairs, waiting = {}, []
+            for found in re.finditer(r"[()]", self.text):
+                if found.group() == "(":
+                    waiting.append(found.start())
+                elif waiting:
+                    self.pairs[waiting.pop()] = found.start()
+        end = self.pairs.get(start)
+        if end is None or self.pairs.get(start + 1) != end - 1:
+            return False
+        self.at = end + 1
+        self._expanded(self.text[start + 2:end - 1], command)
+        return True
 
-    def _expanded(self, body: str, command: Simple, start: int = 0) -> str:
+    def _expanded(self, body: str, command: Simple) -> str:
         """A heredoc or here-string body as its reader sees it; its substitutions belong to ``command``."""
         if self.depth >= MAX_BRACKETS:
             return body
         inner = Reader(body, self.powershell)
-        inner.at, inner.depth = start, self.depth + 1
+        inner.depth = self.depth + 1
         return inner._quoted(command)
 
     def _substitution(self, command: Simple) -> list[str]:
@@ -259,6 +277,11 @@ class Reader:
                 return "".join(found)
             if char == '"' and close == "}":
                 found.append(self._quoted(command, '"'))
+            elif char == "'" and found and found[-1].endswith("$"):
+                found.append(self._ansi())
+            elif char == "'" and (literal := IN_BRACES.match(text, self.at)):
+                self.at = literal.end()
+                found.append(literal.group()[:-1])
             elif char == self.escape and self.at < len(text):
                 following = text[self.at]
                 self.at += 1
@@ -321,6 +344,8 @@ def carried_commands(words: list[str], body: str | None, shell: bool, depth: int
     ``words`` follow the target. With ``shell``, a shell there reads them again, joined by
     spaces, or reads ``body`` (a heredoc or here-string) when there are none.
     """
+    if depth > MAX_NESTING:
+        return []
     if shell:
         run = Walk().script(" ".join(words) if words else body or "", "", False, depth, body if words else None)
     else:
@@ -408,6 +433,9 @@ def strip_wrappers(words: list[str]) -> list[str]:
                 else:
                     at += 1 if variable["sign"] else 2
                 continue
+        if word == "function":
+            at += 2  # and its name
+            continue
         if word in KEYWORDS or ASSIGNMENT.match(word):
             at += 1
             continue

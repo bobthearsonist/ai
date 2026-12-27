@@ -39,7 +39,13 @@ class CommandPositionTests(unittest.TestCase):
                      "sed 's/ssh/x/' <<'E' | bash\ndocker restart web\nE", "tee /etc/ssh/x <<'E' | bash\ndocker restart web\nE",
                      "bash <<'EOF' 2>&1 | tail -5\ndocker restart web\nEOF",
                      "X=`date +%F` docker restart web", "echo $(( $(docker restart web) / 2 ))",
-                     "(( mask = 1 << bits ))\ndocker restart web", ': "${ID:=$(docker restart web)}"',
+                     "(( mask = 1 << bits ))\ndocker restart web", "echo $(( (1+(2<<x)) ))\ndocker restart web",
+                     "y=$(( ((a+b)*(c+1)) << s ))\ndocker restart web", "for ((i=0;i<3;i++)) { docker restart web; }",
+                     "(($(docker restart web)))",
+                     "function f { docker restart web; }; f", "arr=(a $(docker restart web))",
+                     *(f"echo {x}; docker restart web" for x in (
+                         "${x//'\"'/}", "${x//'`'/}", "${x%%'${'*}", "${x:-'$('}", "${x:-'}'}", "${x#$'\\''}",
+                         '"${x//\'"\'/}"', '"${x:-\'"\'}"', '"${x:-it\'s}"')), ': "${ID:=$(docker restart web)}"',
                      'echo "${a:-"}"}"; docker restart web',
                      "uv run --group dev docker restart web",
                      "sudo -nu root docker restart web", 'cmd /c "docker restart web"'):
@@ -57,7 +63,7 @@ class CommandPositionTests(unittest.TestCase):
                      "if ($x) {docker restart web}", 'if (Test-Path "C:\\data\\") { docker restart web }',
                      "return docker restart web", "$r += docker restart web", "[string]$o = docker restart web",
                      "$h.out = docker restart web", "docker restart web *> $null", "docker restart web *>&1",
-                     "$out = docker restart web", "[string] $x = docker restart web",
+                     "$((docker restart web))", "$out = docker restart web", "[string] $x = docker restart web",
                      "$x = @'\n'@\ndocker restart web", '$x = @"\n$(docker restart web)\n"@'):
             self.assertEqual(read(text, True), ["docker restart web"], text)
         for text in ('echo "`$(docker restart web)"', "$x = @'\n$(docker restart web)\n'@", "<# docker restart web #>"):
@@ -73,7 +79,8 @@ class CommandPositionTests(unittest.TestCase):
                      "bash deploy.sh <<'A'\ndocker restart web\nA",
                      "bash <<'A'\ncat <<'B' > f\ndocker restart web\nB\nA", "cat <<'END-DOC' > n.md\ndocker restart web\nEND-DOC",
                      "ssh box <<'EOF'\ndocker restart web\nEOF", "ssh box 'docker restart web'",
-                     'echo "say \\"hi; docker restart web\\""', "x=$(echo docker restart web)", "# docker restart web"):
+                     'echo "say \\"hi; docker restart web\\""', "x=$(echo docker restart web)", "# docker restart web",
+                     "arr=(docker restart web)", "echo ${x:-'$(docker restart web)'}"):
             self.assertEqual(read(text), [], text)
 
     def test_parts_are_read_alone_and_xargs_hides_its_arguments(self):
@@ -222,6 +229,14 @@ class LinearTimeTests(unittest.TestCase):
         for n in range(200):
             text = f"echo $(cat <<t{n}\n{text}\nt{n}\n)"
         self.assertIn("docker restart web", read(text + "\ndocker restart web"))
+
+    def test_only_so_much_is_read(self):
+        self.assertEqual(["docker restart web"], read("a" * 99_000 + "; docker restart web"))
+        self.assertEqual([], read("a" * ledger_shell.MAX_COMMAND + "; docker restart web"))
+
+    def test_carriers_inside_carriers_are_capped(self):
+        words = ["kubectl", "exec", "p", "--"] * 3000
+        self.assertEqual([], ledger_shell.carried_commands(words, None, False, ledger_shell.MAX_NESTING + 1))
 
     def test_long_hostile_lines_are_read_quickly(self):
         n = 100_000

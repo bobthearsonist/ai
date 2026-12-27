@@ -545,6 +545,8 @@ class CommandTest(GuardTestCase):
         self.assertEqual(code, 1)
         for text in ("ignored types", "'nothing-installed'", "'broken' is unusable"):
             self.assertIn(text, out)
+        self.host(guard="none")
+        self.assertIn("the guard is off", self.run_main("validate")[1])
         self.host_file.write_text("{")
         self.assertEqual(self.run_main("validate")[0], 1)
 
