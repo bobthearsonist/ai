@@ -23,7 +23,6 @@ PLAIN = re.compile(r"""[^\s'"\\`$;&|(){}<>#@]+""")
 PLAIN_UP_TO = {'"': re.compile(r'[^"\\`$]+'), "}": re.compile(r"""[^"'}\\`$]+"""), "": re.compile(r"[^\\`$]+")}
 ANSI = re.compile(r"((?:[^'\\]|\\.)*)'?", re.S)
 HEREDOC = re.compile(r"""<<-?[ \t]*(?:(?P<q>['"])|(?P<escaped>\\))?(?P<tag>[A-Za-z_][\w.-]*)(?(q)(?P=q))""")
-IN_BRACES = re.compile(r"""(?:(?!\}")[^'\n])*'""")  # after a quote in `${...}`; `"${x:-it's}"` has a lone one
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "try", "finally", "exec", "builtin",
             "&", "!", "{", "(", ".", "return", "-not"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -199,8 +198,9 @@ class Reader:
             return [self._quoted(command, '"')]
         return self._dollar(char, start, command) or [char]
 
-    def _dollar(self, char: str, start: int, command: Simple) -> list[str]:
-        """The substitution at ``start`` as `$_`, or nothing when none starts there."""
+    def _dollar(self, char: str, start: int, command: Simple, quoted: bool = False) -> list[str]:
+        """The substitution at ``start`` as `$_`, or nothing when none starts there. ``quoted``
+        is whether it stands inside double quotes or a heredoc."""
         text = self.text
         if char == "`" and not self.powershell:
             end = start + 1
@@ -223,7 +223,7 @@ class Reader:
                 self._skip_to("}")
                 return ["$_"]
             self.depth += 1
-            inside = self._quoted(command, "}")
+            inside = self._quoted(command, "}", quoted)
             self.depth -= 1
             return ["${" + inside + "}"]
         return []
@@ -235,10 +235,10 @@ class Reader:
             return False
         if self.pairs is None:
             self.pairs, waiting = {}, []
-            for found in re.finditer(r"[()]", self.text):
+            for found in re.finditer(r"\\.|[()]", self.text, re.S):
                 if found.group() == "(":
                     waiting.append(found.start())
-                elif waiting:
+                elif found.group() == ")" and waiting:
                     self.pairs[waiting.pop()] = found.start()
         end = self.pairs.get(start)
         if end is None or self.pairs.get(start + 1) != end - 1:
@@ -263,7 +263,7 @@ class Reader:
             self.depth -= 1
         return ["$_"]
 
-    def _quoted(self, command: Simple, close: str = "") -> str:
+    def _quoted(self, command: Simple, close: str = "", quoted: bool = True) -> str:
         """Text up to the quote or brace that closes it, or a whole heredoc body when nothing does."""
         text, found = self.text, []
         while self.at < len(text):
@@ -279,9 +279,12 @@ class Reader:
                 found.append(self._quoted(command, '"'))
             elif char == "'" and found and found[-1].endswith("$"):
                 found.append(self._ansi())
-            elif char == "'" and (literal := IN_BRACES.match(text, self.at)):
-                self.at = literal.end()
-                found.append(literal.group()[:-1])
+            elif char == "'" and not (quoted and text[start - 1].isalnum() and text[self.at:self.at + 1].isalnum()) \
+                    and (end := text.find("'", self.at)) >= 0:
+                # In `${...}` it quotes, except for an apostrophe as in `"${x:-it's}"`. Inside double
+                # quotes it hides a `"` or `}`, but substitutions still run.
+                inside, self.at = text[self.at:end], end + 1
+                found.append(self._expanded(inside, command) if quoted else inside)
             elif char == self.escape and self.at < len(text):
                 following = text[self.at]
                 self.at += 1
@@ -289,7 +292,7 @@ class Reader:
                     kept = "" if self.powershell or following in close + "\\$`" else char
                     found.append(kept + following)
             else:
-                found += self._dollar(char, start, command) or [char]
+                found += self._dollar(char, start, command, quoted) or [char]
         return "".join(found) + close  # an open quote stays, as unreadable
 
     def _ansi(self) -> str:

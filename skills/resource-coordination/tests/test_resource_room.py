@@ -342,6 +342,12 @@ class ConflictTests(LedgerCase):
             with self.assertRaises(rr.RoomError):  # the guard asks this before it denies
                 rr.Ledger(self.root).verify()
 
+    def test_the_guard_learns_of_a_ledger_no_write_can_use(self):
+        first, _ = self.agent("first"), self.agent("second")
+        first.ledger.verify()
+        self.rewrite(lambda data: data["sessions"][1].update(client={}))
+        self.fails("State", first.ledger.verify)
+
     def test_only_whole_folder_names_overlap(self):
         first, second = self.agent("first"), self.agent("second")
         first.claim({"kind": "path", "identity": str(self.tmp / "repo"), "mode": "exclusive"})
@@ -1859,6 +1865,10 @@ class CliTests(unittest.TestCase):
 
     def register(self, session, raw, **fields):
         return self.invoke("register", {"sessionId": session["sessionId"], "definition": raw}, **fields)
+
+    def test_an_unexpected_error_is_still_json(self):
+        process, reply = self.invoke("release", {"sessionId": self.join("a")["sessionId"], "claimIds": 5}, check=False)
+        self.assertEqual((5, "Unexpected"), (process.returncode, reply["code"]))
 
     def together(self, action, requests):
         """The same action from real processes at once, as ``(exit code, envelope)`` each."""

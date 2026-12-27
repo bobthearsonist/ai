@@ -395,7 +395,11 @@ class Ledger:
 
     def verify(self) -> None:
         """Raise what any action on this root would raise, without the lock."""
-        self._read()
+        state = self._read()
+        try:
+            self._sweep(state)  # every write starts with it; this one is not saved
+        except (LookupError, TypeError, ValueError, AttributeError) as error:
+            fail("State", f"Malformed state: {type(error).__name__}: {error}")
 
     # ------------------------------------------------------------------ snapshot
 
@@ -1286,8 +1290,8 @@ def main(argv: list[str] | None = None) -> int:
     except (json.JSONDecodeError, OSError, UnicodeError) as error:
         print(compact_json({"ok": False, "code": "Invalid", "message": str(error)}))
         return 2
-    except Exception as error:  # callers read JSON, whatever a damaged ledger holds
-        print(compact_json({"ok": False, "code": "State", "message": f"{type(error).__name__}: {error}"}))
+    except Exception as error:  # callers read JSON, whatever happens
+        print(compact_json({"ok": False, "code": "Unexpected", "message": f"{type(error).__name__}: {error}"}))
         return 5
 
 
