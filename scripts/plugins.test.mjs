@@ -29,7 +29,7 @@ case "$*" in
 esac
 `;
 
-function run({ claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'published' }) {
+function run({ claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'published', settings = true }) {
   const root = mkdtempSync(join(tmpdir(), 'plugins-test-'));
   try {
     const home = join(root, 'home');
@@ -42,8 +42,8 @@ function run({ claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'pub
       chmodSync(join(root, 'bin', name), 0o755);
     }
     writeFileSync(join(root, 'claude-list.json'), JSON.stringify(claude));
-    writeFileSync(join(root, 'copilot-list.json'), JSON.stringify(copilot));
-    writeFileSync(join(home, '.copilot', 'settings.json'), JSON.stringify({ enabledPlugins }));
+    writeFileSync(join(root, 'copilot-list.json'), typeof copilot === 'string' ? copilot : JSON.stringify(copilot));
+    if (settings) writeFileSync(join(home, '.copilot', 'settings.json'), JSON.stringify({ enabledPlugins }));
     writeFileSync(join(root, 'tool', '.claude-plugin', 'plugin.json'), '{"name":"tool"}');
     writeFileSync(join(root, 'local.yaml'), [
       `dev_marketplace: { name: local, root: "${root}" }`,
@@ -78,7 +78,7 @@ test('ignores a claude.ai copy that an installed plugin shadows', { skip }, () =
 
 test('still reports a claude.ai copy that is really loaded', { skip }, () => {
   const { doctor } = run({ claude: [wanted, { ...shadowed, noteDetails: undefined }], ...inCopilot });
-  assert.match(doctor.output, /FAIL Claude Code enables more than one copy of 'tool'/);
+  assert.match(doctor.output, /FAIL Claude Code enables more than one copy of 'tool'.*turn the @synced copy off/);
 });
 
 test('still disables a second installed copy', { skip }, () => {
@@ -109,4 +109,32 @@ test('installs a missing Copilot copy, and ignores a disabled direct one', { ski
     assert.match(doctor.output, /WARN Copilot has no enabled copy of 'tool'/);
     assert.deepEqual(calls, ['copilot plugin install tool@market']);
   }
+});
+
+test('does not take a marketplace or built-in plugin for a direct install', { skip }, () => {
+  for (const other of [{ ...direct, marketplace: 'market' }, { ...direct, source: 'builtin' }]) {
+    const { doctor, plugins, calls } = run({ copilot: [other], ...inCopilot });
+    assert.match(doctor.output, /OK +Copilot loads tool@market/);
+    assert.equal(plugins.status, 0, plugins.output);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('carries on when the Copilot plugin list is unreadable', { skip }, () => {
+  const { doctor, plugins } = run({ copilot: 'unknown option --json', ...inCopilot });
+  assert.match(doctor.output, /WARN could not read 'copilot plugin list --json'/);
+  assert.match(doctor.output, /OK +Copilot loads tool@market/);
+  assert.equal(plugins.status, 0, plugins.output);
+  assert.match(plugins.output, /direct installs are not detected/);
+});
+
+test('keeps a direct install and disables an unwanted marketplace copy', { skip }, () => {
+  const { doctor, calls } = run({ copilot: [direct], enabledPlugins: { 'tool@other': true } });
+  assert.match(doctor.output, /FAIL Copilot enables tool@other .*run \.\/scripts\/plugins\.sh/);
+  assert.deepEqual(calls, ['copilot plugin disable tool@other']);
+});
+
+test('sees a direct install when Copilot has no settings file', { skip }, () => {
+  const { doctor } = run({ copilot: [direct], settings: false });
+  assert.match(doctor.output, /OK +Copilot loads tool \(direct install\)/);
 });

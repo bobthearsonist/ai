@@ -275,8 +275,11 @@ setup_copilot() {
     local settings="$HOME/.copilot/settings.json" registered direct i name want state id
     echo "=== Copilot CLI ==="
     registered=$(copilot plugin marketplace list --json | yq -p=json -oy '.[].name')
-    direct=$(copilot plugin list --json | yq -p=json -oy '.[]
-        | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name')
+    if ! direct=$(copilot plugin list --json 2>/dev/null | yq -p=json -oy '.[]
+        | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name' 2>/dev/null); then
+        echo "  ⚠️  could not read 'copilot plugin list --json', so direct installs are not detected"
+        direct=""
+    fi
 
     for i in "${!plan_names[@]}"; do
         name="${plan_names[$i]}"

@@ -93,7 +93,9 @@ check_client_link() {
 check_plugin_copies() {
     local client="$1" name="$2" wanted="$3" enabled="${4:-}" count
     count=$(printf '%s' "$enabled" | grep -c . || true)
-    if (( count > 1 )); then
+    if (( count > 1 )) && [[ "$enabled" == *@synced* ]]; then
+        fail "$client enables more than one copy of '$name' ($(echo $enabled)); turn the @synced copy off in claude.ai, or update Claude Code"
+    elif (( count > 1 )); then
         fail "$client enables more than one copy of '$name' ($(echo $enabled)); run ./scripts/plugins.sh"
     elif (( count == 0 )); then
         warn "$client has no enabled copy of '$name'; run ./scripts/plugins.sh"
@@ -197,8 +199,11 @@ if $plugins_configured; then
     # Direct installs are listed by the CLI but not recorded in settings.json.
     copilot_direct=""
     if command -v copilot >/dev/null 2>&1; then
-        copilot_direct=$(copilot plugin list --json 2>/dev/null | yq -p=json -oy '.[]
-            | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name' || true)
+        if ! copilot_direct=$(set -o pipefail; copilot plugin list --json 2>/dev/null | yq -p=json -oy '.[]
+            | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name' 2>/dev/null); then
+            warn "could not read 'copilot plugin list --json', so direct installs are not detected"
+            copilot_direct=""
+        fi
     fi
 
     while IFS= read -r name; do
@@ -225,13 +230,16 @@ if $plugins_configured; then
                 | select((.id | split("@") | .[0]) == strenv(N) and .enabled == true
                     and ([.noteDetails[]? | select(.type == "synced-plugin-shadowed")] | length) == 0) | .id] | unique | .[]' <<< "$claude_json")"
         fi
-        if command -v copilot >/dev/null 2>&1 && [[ -f "$copilot_settings" ]]; then
-            copies=$(N="$name" yq -p=json -oy '.enabledPlugins // {} | to_entries | .[]
+        if command -v copilot >/dev/null 2>&1; then
+            copies=""
+            [[ -f "$copilot_settings" ]] && copies=$(N="$name" yq -p=json -oy '.enabledPlugins // {} | to_entries | .[]
                 | select((.key | split("@") | .[0]) == strenv(N) and .value == true) | .key' "$copilot_settings")
             if ! grep -qxF "$name" <<< "$copilot_direct"; then
-                check_plugin_copies "Copilot" "$name" "$wanted" "$copies"
-            elif [[ -z "$copies" && "$mode" != "dev" ]]; then
+                [[ -f "$copilot_settings" ]] && check_plugin_copies "Copilot" "$name" "$wanted" "$copies"
+            elif [[ "$mode" != "dev" && -z "$copies" ]]; then
                 ok "Copilot loads $name (direct install)"
+            elif [[ "$mode" != "dev" ]] && ! grep -qxF "$wanted" <<< "$copies"; then
+                fail "Copilot enables $(echo $copies) as well as a direct install of '$name'; run ./scripts/plugins.sh"
             else
                 fail "Copilot has a direct install of '$name' that conflicts with $wanted; run 'copilot plugin uninstall $name', then ./scripts/plugins.sh"
             fi
