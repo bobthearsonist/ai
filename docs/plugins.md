@@ -70,7 +70,9 @@ It leaves two kinds of copy alone:
 - **Installed directly in Copilot CLI** (`copilot plugin install owner/repo:path`).
   This counts as the published copy, for when Copilot rejects the marketplace.
   Copilot has deprecated direct installs, so once the marketplace works, run
-  `copilot plugin uninstall <name>` and then `plugins.sh`.
+  `copilot plugin uninstall <name>` and then `plugins.sh`. In `dev` mode, or when
+  the marketplace copy is enabled too, `plugins.sh` reports the direct install as a
+  conflict for you to uninstall.
 
 It only acts on differences, so re-running it is safe. Run `./scripts/doctor.sh`
 to check the result: it fails when a client enables two copies of one plugin.
