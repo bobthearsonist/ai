@@ -100,7 +100,7 @@ an ID no pattern names, through an MCP argument no pattern names (a device or ar
 instead of an entity), from a client whose hooks it does not see, or by handing the
 command to another program: `eval`, `trap`, `Invoke-Expression`, `Start-Process`,
 `find -exec`, a carrier no type declares in `via`, a less common wrapper (`doas`, `ionice`), or text
-piped into a shell. It misreads a carrier whose options are in a variable
+piped into a shell, or a command kept in an array or variable. It misreads a carrier whose options are in a variable
 (`ssh $OPTS host ...`), and misses a remote `su -c`. It does not read a `case`
 inside `$(...)`, nor the folder given to `env -C`. It backs up the claim
 discipline and is not a security boundary.

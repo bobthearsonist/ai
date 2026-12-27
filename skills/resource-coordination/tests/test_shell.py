@@ -43,8 +43,12 @@ class CommandPositionTests(unittest.TestCase):
                      "y=$(( ((a+b)*(c+1)) << s ))\ndocker restart web", "for ((i=0;i<3;i++)) { docker restart web; }",
                      "(($(docker restart web)))",
                      "function f { docker restart web; }; f", "arr=(a $(docker restart web))",
+                     "((ls; echo \\)); docker restart web)", "cat <<A\n${x:-'$(docker restart web)'}\nA",
+                     *(f'echo "{x}"' for x in ("${x:-'$(docker restart web)'}", "${x:='`docker restart web`'}",
+                                               "${x:-user's $(docker restart web) it's}")),
                      *(f"echo {x}; docker restart web" for x in (
                          "${x//'\"'/}", "${x//'`'/}", "${x%%'${'*}", "${x:-'$('}", "${x:-'}'}", "${x#$'\\''}",
+                         "${x//'}\"'/}", "${x//'\n\"'/}", '"${x//\'}"\'/}"', '"${x:-it\'s} and it\'s"',
                          '"${x//\'"\'/}"', '"${x:-\'"\'}"', '"${x:-it\'s}"')), ': "${ID:=$(docker restart web)}"',
                      'echo "${a:-"}"}"; docker restart web',
                      "uv run --group dev docker restart web",

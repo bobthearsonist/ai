@@ -23,7 +23,7 @@ python scripts/resource_room.py --action claim --request-json '{"sessionId": "..
 | 2 | `Invalid`, `Path`, `Schema`, `Unregistered`, `UnknownPool` | Malformed request or definition, unusable path, a root with another schema, a key of an unregistered type (`data.types`), or an unknown pool (`data.pools`) |
 | 3 | `Conflict`, `Generation`, `Barrier`, `Timeout`, `Cancelled` | A live session holds an overlapping claim (and you did not wait), or the request contradicts current state; a generation or candidate is stale; a barrier is in the wrong state; a wait timed out; the request was cancelled. `Registered`: the type or alias name is taken. `Overlap`: another type owns the same command words. `Registered`, `Overlap` and a type's `Conflict` carry it in `data.type` |
 | 4 | `Owner`, `Locked`, `Orphaned` | Not yours, a locked pool or a size above `max`, or an orphaned claim is in the way (`data.claimId`, `data.busy`) |
-| 5 | `Host`, `State` | The root belongs to another host, the ledger is damaged or belongs to another root, or `join` came from an elevated process |
+| 5 | `Host`, `State`, `Unexpected` | The root belongs to another host, the ledger is damaged or belongs to another root, or `join` came from an elevated process. `Unexpected`: check the types of the values you sent |
 | 6 | `Busy`, `Capacity` | An earlier request is queued for it, a pool has no free place, the state lock is busy, or the claim is suspended by a freeze; `Capacity`: the pool is full while a running instance has no claims (`data.pool`, and `data.idle` lists their keys) |
 | 7 | `Command` | The `run` script failed to start |
 
