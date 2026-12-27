@@ -6,6 +6,7 @@
 
 # Build output
 dist/
+__pycache__/
 
 # Memory
 memory/memory.jsonl
