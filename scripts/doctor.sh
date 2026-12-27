@@ -194,6 +194,12 @@ if $plugins_configured; then
         claude_json=$(claude plugin list --json 2>/dev/null || true)
     fi
     copilot_settings="$HOME/.copilot/settings.json"
+    # Direct installs are listed by the CLI but not recorded in settings.json.
+    copilot_direct=""
+    if command -v copilot >/dev/null 2>&1; then
+        copilot_direct=$(copilot plugin list --json 2>/dev/null | yq -p=json -oy '.[]
+            | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name' || true)
+    fi
 
     while IFS= read -r name; do
         [[ -z "$name" ]] && continue
@@ -214,12 +220,21 @@ if $plugins_configured; then
             fi
         fi
         if [[ -n "$claude_json" ]]; then
+            # A claude.ai copy shadowed by a local one is listed as enabled but not loaded.
             check_plugin_copies "Claude Code" "$name" "$wanted" "$(N="$name" yq -p=json -oy '[.[]
-                | select((.id | split("@") | .[0]) == strenv(N) and .enabled == true) | .id] | unique | .[]' <<< "$claude_json")"
+                | select((.id | split("@") | .[0]) == strenv(N) and .enabled == true
+                    and ([.noteDetails[]? | select(.type == "synced-plugin-shadowed")] | length) == 0) | .id] | unique | .[]' <<< "$claude_json")"
         fi
         if command -v copilot >/dev/null 2>&1 && [[ -f "$copilot_settings" ]]; then
-            check_plugin_copies "Copilot" "$name" "$wanted" "$(N="$name" yq -p=json -oy '.enabledPlugins // {} | to_entries | .[]
-                | select((.key | split("@") | .[0]) == strenv(N) and .value == true) | .key' "$copilot_settings")"
+            copies=$(N="$name" yq -p=json -oy '.enabledPlugins // {} | to_entries | .[]
+                | select((.key | split("@") | .[0]) == strenv(N) and .value == true) | .key' "$copilot_settings")
+            if ! grep -qxF "$name" <<< "$copilot_direct"; then
+                check_plugin_copies "Copilot" "$name" "$wanted" "$copies"
+            elif [[ -z "$copies" && "$mode" != "dev" ]]; then
+                ok "Copilot loads $name (direct install)"
+            else
+                fail "Copilot has a direct install of '$name' that conflicts with $wanted; run 'copilot plugin uninstall $name', then ./scripts/plugins.sh"
+            fi
         fi
     done <<< "$(yq e '.plugins | keys | .[]' local.yaml)"
 fi

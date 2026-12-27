@@ -238,6 +238,8 @@ setup_claude() {
         # Disable other copies one at a time, re-reading the list after each: two
         # scopes can share a settings file (a project scope rooted at $HOME uses
         # ~/.claude/settings.json), so one disable may already cover the next.
+        # Copies synced from claude.ai are left alone: the CLI cannot disable them,
+        # and an installed plugin of the same name takes precedence over them.
         local attempted=$'\n' line candidate id scope project
         while :; do
             line=""
@@ -246,7 +248,8 @@ setup_claude() {
                 line="$candidate"
                 break
             done < <(N="$name" W="$want" yq -p=json -o=tsv '.[]
-                | select((.id | split("@") | .[0]) == strenv(N) and .id != strenv(W) and .enabled == true)
+                | select((.id | split("@") | .[0]) == strenv(N) and .id != strenv(W) and .enabled == true
+                    and .scope != "synced")
                 | [.id, .scope, (.projectPath // "")]' <<< "$installed")
             [[ -z "$line" ]] && break
             attempted+="$line"$'\n'
@@ -265,25 +268,38 @@ setup_claude() {
 }
 
 # === Copilot CLI ===
-# Copilot records enabled state per plugin id in ~/.copilot/settings.json.
+# Copilot records enabled state per plugin id in ~/.copilot/settings.json, except
+# for direct installs (owner/repo:path), which only `plugin list` reports. One
+# stands in for the published copy when Copilot cannot use its marketplace.
 setup_copilot() {
-    local settings="$HOME/.copilot/settings.json" registered i name want state id
+    local settings="$HOME/.copilot/settings.json" registered direct i name want state id
     echo "=== Copilot CLI ==="
     registered=$(copilot plugin marketplace list --json | yq -p=json -oy '.[].name')
+    direct=$(copilot plugin list --json | yq -p=json -oy '.[]
+        | select(.source == "installed" and (.marketplace // "") == "" and .enabled == true) | .name')
 
     for i in "${!plan_names[@]}"; do
         name="${plan_names[$i]}"
         want="${plan_ids[$i]}"
-        ensure_marketplace copilot "$registered" "$want" "$name" || continue
 
         # tostring keeps false distinct from missing; yq's // treats both alike.
         state=null
         [[ -f "$settings" ]] && state=$(W="$want" yq -p=json -oy '(.enabledPlugins // {})[strenv(W)] | tostring' "$settings")
-        case "$state" in
-            true) echo "  = $want enabled" ;;
-            false) attempt copilot plugin enable "$want" ;;
-            *) attempt copilot plugin install "$want" ;;
-        esac
+        if grep -qxF "$name" <<< "$direct"; then
+            if [[ "$state" == true || "${want#*@}" == "$dev_name" ]]; then
+                echo "  ⚠️  $name is also a direct install; run 'copilot plugin uninstall $name', then this script again"
+                failures+=("copilot: direct install of $name")
+            else
+                echo "  = $name enabled (direct install; uninstall it and re-run to use $want)"
+            fi
+        else
+            ensure_marketplace copilot "$registered" "$want" "$name" || continue
+            case "$state" in
+                true) echo "  = $want enabled" ;;
+                false) attempt copilot plugin enable "$want" ;;
+                *) attempt copilot plugin install "$want" ;;
+            esac
+        fi
 
         [[ -f "$settings" ]] || continue
         while IFS= read -r id; do

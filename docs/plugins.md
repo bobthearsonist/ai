@@ -62,6 +62,16 @@ Then apply it:
    options set on the other copy, because options are stored per plugin id
    (`name@marketplace`). Sensitive options are not copied.
 
+It leaves two kinds of copy alone:
+
+- **Synced from claude.ai** (`name@synced`). Claude Code's CLI cannot disable
+  these, and does not load one while an installed plugin has the same name. Turn
+  it off in claude.ai if you don't want it at all.
+- **Installed directly in Copilot CLI** (`copilot plugin install owner/repo:path`).
+  This counts as the published copy, for when Copilot rejects the marketplace.
+  Copilot has deprecated direct installs, so once the marketplace works, run
+  `copilot plugin uninstall <name>` and then `plugins.sh`.
+
 It only acts on differences, so re-running it is safe. Run `./scripts/doctor.sh`
 to check the result: it fails when a client enables two copies of one plugin.
 
