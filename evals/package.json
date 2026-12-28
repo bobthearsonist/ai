@@ -14,6 +14,6 @@
     "eval:delegation": "node local/agents-md.mjs --suite delegation"
   },
   "devDependencies": {
-    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#65da3ed5840e2a5e7246b0cdbee2b96837691ac4"
+    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#e0848b01f11b4e9a918f2cfb408bdb9ecc0eec6c"
   }
 }
