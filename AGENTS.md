@@ -67,14 +67,14 @@ parallelism.
 using subagents, which overrides a client default such as "when in doubt, don't spawn". Split when:
 
 - 2+ open tasks are independent and each needs more than a few tool calls: launch them together.
-- A plan or request has 2+ parts that can be built separately: one agent per part, each briefed with
-  the interfaces they share.
+- A plan or request has 2+ parts that can be built separately, each needing more than a few tool
+  calls: one agent per part, each briefed with the interfaces they share.
 - You're about to wait on the user, CI or an agent: first hand off other approved work, if your
   client runs agents in the background.
 - You're about to list remaining work: first do what the user already asked for. If they only
   asked for status, just report.
-- A review covers 2+ PRs, large areas or kinds of check (such as security, correctness and
-  operation): one reviewer each.
+- A review covers 2+ PRs or large areas, or a large change needs several kinds of check (such as
+  security, correctness and operation): one reviewer each.
 
 This grants no other approval: anything that needs the user's OK, or changes a shared service, stays
 with you. Run at most 4 at once, with a separate worktree for each agent editing the same repo.
