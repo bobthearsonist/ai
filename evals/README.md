@@ -71,6 +71,28 @@ lift against the current file, then edit `AGENTS.md` and confirm the lift.
 Claude only for now; scenario tags keep the shared grammar but add no
 skill-trigger check.
 
+### Delegation suite
+
+`local/cases/delegation` checks whether the "Split work without being asked"
+rules in `AGENTS.md` make a session launch subagents. It counts real launches,
+because a session can say it will split a job and then do it alone. Each session
+ends shortly after it launches subagents, or after 200 seconds without any.
+
+```sh
+npm run eval:delegation -- run --baseline HEAD --dry-run
+npm run eval:delegation -- run --baseline HEAD --model opus --approve-sessions 30 --concurrency 5
+```
+
+The sessions have only read-only tools and no shell, which makes them delegate
+more readily than normal ones. A `same` verdict on the large cases therefore
+doesn't show that a rule has no effect in real sessions.
+
+Run it by hand when the delegation rules change; CI doesn't, because the
+sessions are long and need a large model to be representative. Splitting varies
+from run to run, so use `--runs 6` or more before trusting a small difference.
+The first run, or `npm test`, builds the fixtures from the local Python's
+standard library; delete `local/cases/delegation/fixtures` to rebuild them.
+
 **In GitHub Actions** (`.github/workflows/agents-md-evals.yml`), the suite runs
 on pull requests to `main` and after pushes to `main`, whenever `AGENTS.md`,
 `evals/` or the workflow changes; otherwise the job passes without running
