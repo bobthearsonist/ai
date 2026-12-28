@@ -19,7 +19,7 @@ const expectedCases = {
   'agents-md': ['agent-comment-edit-adds-prefix', 'agent-comment-prefix', 'agent-reply-implicit', 'agent-work-item-comment', 'ai-config-commit-type', 'comment-no-ticket', 'memory-store-direct-write', 'local-worker-security-guard', 'local-worker-triage', 'negative-control', 'own-words-no-prefix', 'pr-reference-link', 'pr-reference-link-no-url', 'session-mention-by-name', 'session-reference-complete', 'session-reference-unknown-name', 'worktree-flat-sibling'],
   'ai-client-config': ['confusable-nginx-commit', 'copilot-harness-mcp-file', 'gateway-routing', 'opencode-mcp-section', 'reconnect-after-header-change'],
   'ai-repo-management': ['confusable-commit-draft', 'edit-through-link', 'explicit-registration', 'hide-plugin-duplicate', 'implicit-missing-discovery', 'negative-greeting', 'private-remote-placement'],
-  'delegation': ['dependent-steps', 'gather-unknowns', 'implement-approved-plan', 'nothing-approved', 'quick-question-mid-task', 'review-a-plan-fully', 'review-finished-changes', 'review-the-prs', 'serial-by-hand', 'small-leftovers', 'status-only', 'waiting-on-the-user'],
+  'delegation': ['approved-request-in-parts', 'build-agreed-features', 'dependent-steps', 'gather-unknowns', 'implement-approved-plan', 'nothing-approved', 'port-to-new-interface', 'quick-question-mid-task', 'release-readiness', 'review-a-plan-fully', 'review-finished-changes', 'review-the-prs', 'sequential-plan', 'serial-by-hand', 'small-leftovers', 'small-plan', 'small-review', 'status-only', 'waiting-on-the-user'],
   'local-worker': ['implement-full-spec', 'investigate-test-failures', 'negative-control', 'pr-description-stays-cloud', 'recheck-worker-pass', 'security-stays-cloud', 'tiny-edit-stays-cloud'],
 };
 const expectedJudgeCriteria = {
