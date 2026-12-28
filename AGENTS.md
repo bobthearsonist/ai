@@ -192,7 +192,9 @@ not that the current client is allowed to see its tools.
 Four distinct durable/working-memory systems on this machine. Pick by the **shape of the question**, not the name of the tool.
 
 MCP tool names below are the **exact callable names**. Match on these verbatim — the older
-short form (`memory_*`) is not real and will match nothing in your tool list.
+short form (`memory_*`) is not real and will match nothing in your tool list. Only in an area
+agent's session is the prefix different: the agent's own connection instead of `mcpx`, for example
+`mcp__home__memory__search_nodes`.
 
 | Question shape                                             | Tool                                                                                                                             | What it is                                                                 | Persistence                          |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------ |
