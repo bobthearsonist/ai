@@ -81,17 +81,22 @@ class TheClaimLastsAsLongAsTheCommand(RunCase):
         self.assertEqual("its command was killed", waiting()["check"]["left"][0]["why"])
         self.assertIsNone(self.clients["a"].poll())
 
-    def test_the_command_is_recorded_even_when_the_ledger_was_busy_at_first(self):
+    def test_the_command_is_recorded_even_when_that_fails_at_first(self):
+        self.recorded_after(ledger.procs, "identify", 3, subprocess.TimeoutExpired("ps", 1))
+        self.recorded_after(ledger, "write", 2, OSError("No space left on device"))
+
+    def recorded_after(self, module, name, call, error):
+        """Run a command while one call of a function fails: the one that records the command."""
         b, file = self.session("b"), self.root.parent / "work"
         file.touch()
-        real, calls = ledger.procs.identify, []
+        real, calls = getattr(module, name), []
 
-        def failing(pid):
-            calls.append(pid)
-            if len(calls) == 3:  # after the request and its claim: the command
-                raise subprocess.TimeoutExpired("ps", 1)
-            return real(pid)
-        with unittest.mock.patch.object(ledger.procs, "identify", failing):
+        def failing(*args):
+            calls.append(args)
+            if len(calls) == call:
+                raise error
+            return real(*args)
+        with unittest.mock.patch.object(module, name, failing):
             running = threading.Thread(target=b.run, args=([sys.executable, "-c", WORK, str(file), "0"], ["stack:one"]))
             running.start()
             while not any(len(c["processes"]) == 2 for c in self.state()["claims"]):

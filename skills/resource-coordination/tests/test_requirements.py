@@ -133,6 +133,34 @@ class QueuesUnderPressure(Case):
         a.release()
         self.refused("Cancelled", waiting)
 
+    def test_new_commands_of_a_session_do_not_overtake_a_waiter(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        for shared in (True, False):
+            with self.subTest(shared=shared):
+                a.claim(["gateway:"], shared=shared, run="first")
+                waiting = self.later(b.claim, ["gateway:"], wait=60)
+                self.refused("Held", a.claim, ["gateway:"], shared=shared, run="second")
+                self.refused("Held", a.claim, ["gateway:"], shared=shared)
+                with a.change() as state:
+                    state["claims"].clear()  # the command ends
+                waiting()
+                b.release()
+
+    def test_a_full_pool_is_no_circle_while_another_session_can_free_a_place(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.resize("boxes", 2, "room")
+        for session, name in ((a, "box:one"), (b, "box:two")):
+            session.claim([name])
+            session.start(name)
+        a.claim(["box:three"])
+        waiting = self.later(a.start, "box:three", wait=60)
+        b.stopped("box:two")
+        waiting()
+        a.claim(["box:four"])
+        self.refused("Deadlock", a.start, "box:four", wait=60)
+
     def test_two_waits_of_one_session_are_no_circle(self):
         a, b = self.session("a"), self.session("b")
         a.register("box", **BOX)

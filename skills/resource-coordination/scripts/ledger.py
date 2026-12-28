@@ -220,7 +220,7 @@ class Ledger:
         ahead = list(ahead_of(state["queue"], want))
         # Who waits for a key of mine cannot be ahead of me on it.
         behind = [key for key in want["keys"] if not any(
-            c["session"] == want["session"] and words.covers(c["key"], key) and c["mode"] in ("exclusive", want["mode"])
+            c["session"] == want["session"] and "run" not in c and words.covers(c["key"], key) and c["mode"] in ("exclusive", want["mode"])
             for c in state["claims"])]
         others += [w for w in ahead if (w["session"] != want["session"] or want["run"] and w["run"])
                    and any(clash(key, want["mode"], other, w["mode"]) for key in behind for other in w["keys"])]
@@ -235,14 +235,16 @@ class Ledger:
     def deadlock(self, state: dict, want: dict) -> bool:
         """Whether something this request waits for waits, in turn, for this session."""
         def waited_for(request):  # nobody waits for a running command: it ends by itself
-            found = set()
+            found, places = set(), []
             for blocker in self.blockers(state, request):
                 if "instance" in blocker:
-                    found |= {c["session"] for c in state["claims"] if "run" not in c
-                              and words.overlap(c["key"], blocker["instance"])}
+                    places.append({c["session"] for c in state["claims"] if "run" not in c
+                                   and words.overlap(c["key"], blocker["instance"])})
+                elif "processes" in blocker and blocker["slot"] and blocker["slot"] == request["pool"]:
+                    places.append(set())
                 elif "processes" not in blocker and (blocker["session"], request["id"]) != (self.me(), want["id"]):
                     found.add(blocker["session"])
-            return found
+            return found | (set.intersection(*places) if places else set())  # any one place is enough
         seen, pending = set(), waited_for(want)
         while pending:
             session = pending.pop()
@@ -294,16 +296,15 @@ class Ledger:
                     raise
                 refusal = None
             if refusal or late:
-                raise refusal or Refused("Held", "Wait for them with --wait SECONDS, or ask their sessions.", blockers=[
-                    {k: b[k] for k in ("instance", "key", "keys", "mode", "session", "purpose", "since") if k in b}
-                    for b in blockers])
+                raise refusal or Refused("Held", "Wait for them with --wait SECONDS, or ask their sessions.",
+                                         blockers=brief(blockers))
             time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
 
     def refusal(self, state: dict, want: dict, blockers: list[dict]) -> Refused | None:
         """Why waiting would not help, if it would not."""
         if self.deadlock(state, want):
-            return Refused("Deadlock", "Those sessions wait for what you hold. Release it, then claim everything "
-                           "together.", sessions=sorted({b["session"] for b in blockers}))
+            return Refused("Deadlock", "This waits for something you hold yourself, or for a session that waits for "
+                           "you. Release what you hold, then claim everything together.", blockers=brief(blockers))
         unheld = {b["instance"]: state["instances"][b["instance"]] for b in blockers if "instance" in b
                   and not any(words.overlap(c["key"], b["instance"]) for c in state["claims"])}
         if unheld:
@@ -365,11 +366,12 @@ class Ledger:
         while code is None:
             with contextlib.suppress(KeyboardInterrupt):  # the command got it too, and decides
                 if not recorded:  # until then, only this process stands for the command
-                    with contextlib.suppress(*FAULTS), self.change() as state:
-                        for claim in state["claims"]:
-                            if claim.get("run") == run:
-                                claim["processes"].append(procs.identify(process.pid))
-                        recorded = True
+                    with contextlib.suppress(*FAULTS):
+                        with self.change() as state:
+                            for claim in state["claims"]:
+                                if claim.get("run") == run:
+                                    claim["processes"].append(procs.identify(process.pid))
+                        recorded = True  # only once it is saved
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     code = process.wait(None if recorded else POLL_SECONDS)
         with contextlib.suppress(*FAULTS):  # when this process ends, the claims do too, with a mark
@@ -516,6 +518,11 @@ class Ledger:
     def inspect(self) -> dict:
         with self.change() as state:
             return state
+
+
+def brief(blockers: list[dict]) -> list[dict]:
+    shown = ("instance", "key", "keys", "mode", "session", "purpose", "since")
+    return [{name: blocker[name] for name in shown if name in blocker} for blocker in blockers]
 
 
 def ahead_of(queue: list[dict], want: dict):

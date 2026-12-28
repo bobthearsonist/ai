@@ -109,6 +109,9 @@ python -m unittest discover -s tests -p "test_*.py"
 ```
 
 1. [ ] **Tests.** They have never run on Windows. Keep the output of any failure.
+   Run them on `feat/ledger-slim-engine` too, in `skills/resource-coordination`.
+   There, also check that `C:\repo`, `C:\repo.`, `/c/repo` and `\\localhost\c$\repo`
+   give one key, or decide which of them to refuse as the old version did.
 2. [ ] **Use.** `usage.py` prints counts and session IDs only. Its refusals and
    outcomes can include output of the skill's own tests.
 3. [ ] **Reasons.** For each session it lists under a part to be cut, read what
