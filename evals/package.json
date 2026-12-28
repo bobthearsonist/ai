@@ -7,11 +7,13 @@
     "node": ">=22"
   },
   "scripts": {
+    "pretest": "python3 local/delegation-fixtures.py --if-missing",
     "test": "node --test tests/*.test.mjs",
     "eval": "node local/cli.mjs",
-    "eval:agents-md": "node local/agents-md.mjs"
+    "eval:agents-md": "node local/agents-md.mjs",
+    "eval:delegation": "node local/agents-md.mjs --suite delegation"
   },
   "devDependencies": {
-    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#9d88353dd28779f9067c11bc9e6e11d69776b3b3"
+    "@bobthearsonist/ai-evals": "git+https://github.com/bobthearsonist/ai-evals.git#65da3ed5840e2a5e7246b0cdbee2b96837691ac4"
   }
 }
