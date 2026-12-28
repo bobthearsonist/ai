@@ -14,11 +14,13 @@ import re
 import shlex
 
 LIMIT = 100_000  # characters of a command that are read
+VALUES = 1_000   # values of one tool argument that are read
 END = ";"        # stands for a separator inside quotes, where names stop but matching goes on
 READ = re.compile(r"""
     (?P<quote>"(?:\\.|[^"\\])*"|'[^']*')
-  | (?P<redirect>&?\d*>{1,2}\s*(?:&[\d-]|[^\s;&|<>()'"`]+)|<\s*[^\s;&|<>()'"`]+)
-  | (?P<end>[;&|\n]+|\$\(|[()`])
+  | (?P<comment>(?<!\S)\#[^\n]*)
+  | (?P<redirect>[&*]?\d*>{1,2}\s*(?:&[\d-]|[^\s;&|<>()'"`]+)|<\s*[^\s;&|<>()'"`]+)
+  | (?P<end>[;&|\n]+|\$\(|[()`]|(?<!\S)[{}](?!\S))
   | (?P<word>(?:\\.|(?<=/)\$\([^()\n]*\)|[^\s;&|<>()'"`\\])+)
 """, re.X | re.S)
 HEREDOC = re.compile(r"""<<-?[ ]*(['"]?)([\w-]+)\1([^\n]*)\n(.*?)(?:\n[ \t]*\2(?=\s|$)|$)""", re.S)
@@ -59,17 +61,22 @@ def commands(text: str, depth: int = 0) -> list[list[str]]:
     if not depth:
         text = HEREDOC.sub(heredoc, text)
     found: list[list[str]] = [[]]
+    inside: list[list[str]] = []  # a "$(...)" runs, whatever the command around it does with its output
     for match in READ.finditer(text):
         word = match[0]
         if match.lastgroup == "quote":
             inner = re.sub(r'\\(["\\$`])', r"\1", word[1:-1]) if word[0] == '"' else word[1:-1]
+            for script in re.findall(r"\$\(([^()]*)\)", inner) if word[0] == '"' else ():
+                inside += commands(script, 4)
             for index, words in enumerate(commands(inner, depth + 1) if depth < 4 else [inner.split()]):
                 found[-1] += [END, *words] if index else words
         elif match.lastgroup == "end":
             found.append([])
         elif match.lastgroup == "word":
             found[-1] += word.split("=", 1) if word.startswith("-") else [word]
-    return [words for words in found if words and (depth or not is_word(words[0], TEXT))]
+            if re.fullmatch("-[A-Za-z]{2,4}", word):
+                found[-1] += [f"-{letter}" for letter in word[1:]]  # `-af` is also `-a -f`
+    return [words for words in found if words and (depth or not is_word(words[0], TEXT))] + inside
 
 
 def heredoc(match) -> str:
@@ -77,7 +84,7 @@ def heredoc(match) -> str:
     _, _, after, body = match.groups()
     before = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()]
     runs = any(is_word(word, SHELLS) for word in re.split(r"[\s;&|()]+", before + " " + after))
-    return f"{shlex.quote(body) if runs else ''} {after}\n"
+    return f" {after} {shlex.quote(body) if runs else ''}\n"
 
 
 @functools.lru_cache(10_000)
@@ -92,6 +99,18 @@ def forms(word: str) -> frozenset[str]:
 def is_word(word: str, choices: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(form, choice) if "*" in choice else form == choice
                for form in forms(word) for choice in choices)
+
+
+def split_remote(line: list[str]) -> tuple[list[str], list[str]]:
+    """``(here, there)``: what a line runs on this machine, and its `ssh` call with the target's bare name."""
+    start = next((i for i, word in enumerate(line) if is_word(word, ["ssh"])), len(line))
+    there = line[start:]
+    for i, word in enumerate(there):
+        if target := re.fullmatch(r"(?:ssh://)?(?:[\w.$-]+@)?([\w.$-]+)(?::\d+)?/?", word):
+            if "@" in word or "://" in word:
+                there[i] = target[1]
+                break
+    return line[:start], there
 
 
 # Patterns ------------------------------------------------------------------
@@ -185,7 +204,8 @@ def tool_matches(pattern: str, tool: str, arguments: dict) -> list[dict]:
         value = arguments
         for step in path.split("."):
             value = value.get(step) if isinstance(value, dict) else None
-        values = [str(v).strip() for v in (value if isinstance(value, list) else str(value).split(","))]
+        values = value[:VALUES] if isinstance(value, list) else str(value)[:LIMIT].split(",")[:VALUES]
+        values = [str(v).strip() for v in values]
         slot = SLOT.fullmatch(wanted)
         if slot:
             parts[slot[2]] = [slot[3]] if value is None else values
@@ -210,24 +230,45 @@ def keys(kind: str, definition: dict, found: dict, cwd: str, moved: bool) -> lis
     return result
 
 
-def needs(types: dict, tool: str, arguments: dict, cwd: str) -> list[tuple[str, str, bool]]:
-    """``(key, pattern, starts)`` for everything a shell command or tool call acts on."""
+def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | None = None
+          ) -> list[tuple[str, str, bool]]:
+    """``(key, pattern, starts)`` for everything a shell command or tool call acts on.
+
+    A definition that cannot be read is skipped and named in ``problems``, so it never disables the rest."""
     text = arguments.get("command")
     shell = tool.casefold() in ("bash", "powershell", "monitor")
     lines = commands(text) if shell and isinstance(text, str) else []
-    lines = [line for line in lines if not any(is_word(w, ["ledger.py"]) for w in line)]
-    moved = any(is_word(line[0], ["cd", "pushd", "set-location"]) for line in lines)
+    own = {}  # the keys a line claims for the command it runs, by the line's index
+    for index, line in enumerate(lines):
+        if any(is_word(word, ["ledger.py"]) for word in line):
+            split = line.index("--") if "--" in line and "claim" in line else len(line)
+            own[index] = [] if "--shared" in line[:split] else [
+                key(kind, name, types[kind]["path"], cwd, types[kind]["aliases"]) for kind, colon, name in
+                (word.partition(":") for word in line[:split]) if colon and kind in types]
+            lines[index] = line[split + 1:]
+    moved = any(is_word(line[0], ["cd", "pushd", "set-location"]) for line in lines if line)
+    split = [split_remote(line) for line in lines]
     result = {}
-    for kind, definition in types.items():
+
+    def look(kind, definition):
         for field in ("guard", "start"):
             for pattern in definition[field]:
                 if is_tool(pattern):
-                    found = [] if shell else tool_matches(pattern, tool, arguments)
+                    found = [] if shell else [(match, []) for match in tool_matches(pattern, tool, arguments)]
                 else:
-                    found = [match for line in lines for match in matches(pattern, line)]
-                for match in found:
+                    remote = is_word("ssh", parse(pattern)[0][0][0])
+                    found = [(match, own.get(i, [])) for i, sides in enumerate(split)
+                             for match in matches(pattern, sides[remote])]
+                for match, claimed in found:
                     for name in keys(kind, definition, match, cwd, moved):
-                        result[name, field == "start"] = pattern
+                        if field == "start" or not any(covers(held, name) for held in claimed):
+                            result[name, field == "start"] = pattern
+    for kind, definition in types.items():
+        try:
+            look(kind, definition)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+            if problems is not None:
+                problems.append(f"type {kind} cannot be read and guards nothing ({error})")
     return [(name, pattern, starts) for (name, starts), pattern in result.items()]
 
 

@@ -10,10 +10,12 @@ says so. It never claims for a session, because nothing could guarantee the rele
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -65,17 +67,31 @@ def deny(state: dict, session: str, missing: list[str], unstarted: list[str], po
             owner = "You hold" if claim["session"] == session else f"Session {claim['session']} holds"
             lines.append(f"{owner} {claim['key']} ({claim['mode']}) since {claim['since']}: {claim['purpose']}")
     if shared := [kind for kind in kinds if state["types"][kind]["shared"]]:
-        lines.append(f"Other sessions rely on {', '.join(shared)} without a claim: warn them through your client first.")
-    lines.append("If it only mentions these words, reword it. If a pattern is wrong, change it with `register --replace`. "
+        lines.append(f"Other sessions rely on {', '.join(shared)} without a claim. Warn them first, and again when done:")
+        lines.append(call(session, powershell, "message", "<what you will change and when>"))
+    lines.append("If it only mentions these words, reword it. If a pattern is wrong, change it with `register`. "
                  "Never get the same effect another way.")
     return "\n".join(lines)
 
 
+def warn(session: str, text: str) -> dict | None:
+    """A message for the user, once per session: a fault must not repeat on every call."""
+    seen = Path(tempfile.gettempdir()) / f"resource-guard-{hashlib.sha256((session + text).encode()).hexdigest()[:20]}"
+    try:
+        seen.touch(exist_ok=False)
+    except FileExistsError:
+        return None
+    except OSError:
+        pass
+    return {"systemMessage": f"Resource guard: {text}"}
+
+
 def judge(session: str, tool: str, arguments: dict, cwd: str) -> dict | None:
     state = ledger.read(ledger.folder())
-    needed = words.needs(state["types"], tool, arguments, cwd) if state else []
+    problems: list[str] = []
+    needed = words.needs(state["types"], tool, arguments, cwd, problems) if state else []
     if not needed:
-        return None
+        return warn(session, "; ".join(problems)) if problems else None
     if not session:
         return {"systemMessage": "Resource guard allowed a call unchecked: the hook got no session ID."}
     held = [c["key"] for c in state["claims"] if c["session"] == session and c["mode"] == "exclusive"]
@@ -84,6 +100,8 @@ def judge(session: str, tool: str, arguments: dict, cwd: str) -> dict | None:
                  if starts and not key.endswith(":") and key not in state["instances"]]
     if not missing and not unstarted:
         return None
+    if problem := ledger.Ledger().usable():  # never ask for a claim that cannot be made
+        return warn(session, f"off, because no session could claim. {problem}")
     decision = {"permissionDecision": "deny", "permissionDecisionReason": deny(
         state, session, missing, unstarted, tool.casefold() == "powershell")}
     return {**decision, "hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}  # Copilot, Claude Code
@@ -98,6 +116,7 @@ def main(argv: list[str]) -> int:
     if argv not in (["pre-tool"], ["session-end"]):
         print(__doc__)
         return 2
+    session = ""
     try:
         session, tool, arguments, cwd = event(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")))
         if argv == ["pre-tool"]:
@@ -106,7 +125,8 @@ def main(argv: list[str]) -> int:
         elif session and ledger.read(ledger.folder()):
             ledger.Ledger(session=session).release()
     except Exception as error:  # a broken guard must never block work
-        print(json.dumps({"systemMessage": f"Resource guard is off: {type(error).__name__}: {error}"}))
+        if message := warn(session, f"off. {type(error).__name__}: {error}"):
+            print(json.dumps(message))
     return 0
 
 

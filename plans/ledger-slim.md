@@ -5,7 +5,7 @@ features rather than compressing code. Resources stay data that sessions
 register; no resource ever needs a code or file change.
 
 Today `scripts/` has 4,672 lines, and the first version had 2,516. The prototype
-in `skills/resource-coordination/prototype/` has under 1,000, against a target of
+in `skills/resource-coordination/prototype/` has under 1,150, against a target of
 1,300. Nothing is broken today, so the current version stays in use until step 4.
 
 ## Requirements
@@ -29,17 +29,18 @@ shares, and several instances limited by a pool.
 
 ## Proposed design
 
-Six actions instead of 21:
+Seven actions instead of 21:
 
 | Action | Covers |
 |---|---|
 | `register` | Add, change or remove a type; set a pool's size |
-| `claim` | Shared or exclusive, with an optional wait in the queue |
+| `claim` | Shared or exclusive, with an optional wait in the queue; with `-- command`, for as long as that command runs |
+| `message` | Tell every session, in any client, before and after a disruptive change |
 | `release` | Give up claims or a place in the queue |
 | `inspect` | Types, pools, holders, waiters |
 | `start`, `stopped` | Take and free an instance's place in its pool |
 
-- **No `join`, rooms or messages.** A session is its client's session ID plus
+- **No `join` or rooms.** A session is its client's session ID plus
   its client process, recorded with its first claim.
 - **Dead sessions.** Their claims are dropped, and the next claimant is told that
   the last holder died, so it checks the resource first. This replaces `adopt`
@@ -54,51 +55,49 @@ Six actions instead of 21:
 - **Liveness.** A process whose state cannot be read counts as running, because
   nothing keeps a claim that was dropped by mistake.
 
-## Cuts
+- **A command's own claim.** It belongs to the wrapper and the command, not to
+  the session, so it ends exactly when they do. An earlier wrapper whose claim
+  outlived it blocked other sessions for 41 and 50 minutes. A command that fails
+  or is killed leaves a mark that the next holder is shown.
+- **The guard never denies what nobody could claim**, such as on a damaged or
+  read-only ledger, and one unreadable type does not switch off the others.
 
-| Cut | Instead |
-|---|---|
-| Barriers: `cohort`, `ready`, `unready`, `freeze`, `thaw` | Exclusive claim on the checkout path |
-| `run` and its process tracking | Claim, run your own command, release |
-| Rooms, `message`, `record`, `note` | The client's own session messaging |
-| `via` | An ordinary pattern: `ssh <host> ... docker stop\|rm` |
-| `tools` | An MCP call as a `guard` pattern: `hub__call domain=core service=stop` |
-| Substitutions, heredocs, nested shells in the guard | Accept the misses |
+## Cuts, checked against why each part was added
 
-Registered types do use `via`, `aliases` and `tools`, to guard a NAS and Home
-Assistant, so their replacements must work before those types move. Aliases stay: without
-them two sessions can each hold one host under two names.
+The commits, pull requests, old plans and past sessions were searched for the
+failure behind each part. A part that answers a real failure stays, or something
+smaller answers that failure and has a test.
+
+| Part | Why it was there | Decision |
+|---|---|---|
+| `run` | A failed or interrupted run may affect only its own claims | Smaller: `claim ... -- command` |
+| Its script hash, time limit, clean-up of leftover processes and outcome texts | In the design; no failure found | Cut |
+| Barriers | In the first version; no failure found, and no use on the home machine | Cut, once the work machine's use is checked |
+| `message` | Carried every warning before a NAS or gateway restart, also between clients | Kept |
+| `record`, `note`, rooms | In the design; never used on the home machine | Cut |
+| `aliases` | Two sessions could each hold one host under two names | Kept |
+| `via` | Quoted `ssh` commands were missed, and remote ones taken for local ones | Smaller: `ssh <host> ...` patterns; other carriers can still be mistaken for local commands |
+| `tools` | A restart through MCP was not guarded | Smaller: MCP calls are `guard` patterns |
+| Reading substitutions, heredocs, comments and joined flags | Each form was missed once | Kept for the forms that failed, not in general |
+| A type's `generation` | Two sessions changing one type | Kept |
+| `report` and unmanaged instances | Instances started outside the ledger | Smaller: `start --running` |
+| Refusing a ledger from another host | In the first version. It locked every session out when macOS changed its host name | Cut |
+| Merging types with `into` | In the design; no failure found | Cut |
+| `adopt`, `orphaned`, `attention` | Work left half done | Smaller: the mark for the next holder |
+| A dead client's child processes keep its claim, on Windows only | In the design | Smaller: only for a command run by `claim`, on every system |
+| Separate claims for subagents | Settled earlier as no special handling | Two commands of one session still exclude each other |
 
 What this costs: the guard misses commands inside scripts or unusual quoting,
-and can stop a harmless command that only mentions the words. A script killed
-halfway no longer leaves a marker of its own.
-
-## What still differs from the current version
-
-None of these breaks a requirement on its own reading, but each is a loss to
-accept or undo in step 2:
-
-| Behaviour today | Prototype |
-|---|---|
-| A dead client's child processes keep its claim, on Windows. macOS gives them another parent, so they are not found there | The claim is dropped, and the next holder is told to check first |
-| A `run` script that stops halfway leaves a mark even while its session lives | Only a session that dies leaves one |
-| Subagents can hold claims against each other by joining separately | One client session is one holder |
-| A ledger made on another machine is refused | Not checked |
-| A type can be merged into another, and its old name keeps working | Remove one type; its name is then unknown |
-| Notes on a key, and messages to every session | A claim's purpose, and the client's messaging |
-
-## To confirm with the owner before step 2
-
-- **Dropping `run`.** The owner chose to keep it earlier. Recommended: drop it.
-- **Dropping barriers.** A bug workflow skill in a private marketplace uses them,
-  along with `run`, `message` and `record`, and needs a small rewrite.
-  Recommended: drop them.
+and can stop a harmless command that only mentions the words. A process that a
+wrapped command leaves in the background is not followed.
 
 ## Steps
 
-1. [x] **Prototype** the six actions and the guard, with tests that follow the
+1. [x] **Prototype** the seven actions and the guard, with tests that follow the
    nine requirements.
-2. [ ] **Decide** the two points above with the prototype in hand.
+2. [x] **Decide** what to cut: the table above. Before step 5, look on the work
+   machine for real uses of barriers and `run`, and for failures that the home
+   machine's history does not show.
 3. [ ] **Replace** the engine, its tests and the skill text here. Choose how
    ledgers move: existing definitions must still load, or be registered again in
    a new root. An old and a new version must never write the same root, because
@@ -108,6 +107,7 @@ accept or undo in step 2:
      `<_>` becomes `*` or `...`.
    - Compare the current tests, one by one, with the requirements; the prototype's
      first tests passed while four requirements were broken.
+   - Whether running as administrator on Windows must be refused, as `sudo` is.
    - Which host file settings stay: `root`, `log`, `guard`, `clients`, and locked
      or capped pools. The prototype reads none and writes no log.
    - Run the tests on Windows. Its process code is new and has never run there.
@@ -122,8 +122,8 @@ accept or undo in step 2:
    - Keep the plugin's name in marketplaces that already ship it, since other
      plugins depend on it.
 5. [ ] **Release**: replace the vendored copy in the private marketplace with a
-   `git-subdir` source pinned to a commit `sha`, update its bug workflow skill,
-   update every client on a host together, and check the guard in a fresh
+   `git-subdir` source pinned to a commit `sha`, update its bug workflow
+   skill, which uses barriers, `run` and `record`, update every client on a host together, and check the guard in a fresh
    session of each client.
 6. [ ] **Finish**: update the docs and delete this plan.
 
@@ -140,5 +140,6 @@ accept or undo in step 2:
 - The best check of the guard is to replay the commands in past session
   transcripts through the old and the new one, and read the differences. On one
   machine, of 25,000 distinct candidates the current guard matches 399 and the
-  prototype 466. It misses none, and the extra ones are almost all sessions that
-  tested the guard.
+  prototype 459. It misses none, and the extra ones are almost all sessions that
+  tested the guard. Replaying 147 real claims in order gave no refusal that was
+  wrong.

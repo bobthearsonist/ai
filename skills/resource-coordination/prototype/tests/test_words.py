@@ -56,6 +56,21 @@ class CommandTests(unittest.TestCase):
                     ("docker stop <name>", "out=$(docker stop web)", ["t:web"]),
                     ("docker stop ... gateway", "docker stop web gateway", ["t:"])])
 
+    def test_forms_that_were_missed_or_misread_before(self):
+        self.check([("docker stop <name>", command, ["t:a"]) for command in (
+            "(cd /x; docker stop a)", "{ docker stop a; }", "docker \\\n stop a", "docker stop a # b, don't",
+            "echo \"$(docker stop a)\"", "2>&1 docker stop a", "docker stop a *> $null", "if ($x) { docker stop a }",
+            "echo ledger.py; docker stop a", "echo $((1<<2)); docker stop a")])
+        self.check([("docker stop <name>", "ls # docker stop a", []),
+                    ("docker image prune -a -f", "docker image prune -af", ["t:"])])
+
+    def test_a_remote_command_is_not_one_of_this_machine(self):
+        for command in ("ssh h 'docker stop a'", "ssh me@h docker stop a", "ssh ssh://me@h:22 docker stop a",
+                        "ssh h <<< 'docker stop a'", "cat <<E | ssh h\ndocker stop a\nE"):
+            with self.subTest(command):
+                self.assertEqual([], named("docker stop <name>", command))
+                self.assertEqual(["t:h"], named("ssh <name> ... docker stop", command))
+
     def test_folders(self):
         self.check([("docker compose -f *mcps/web/* up|down", command, ["t:"]) for command in (
             "docker compose -f mcps/web/compose.yml up -d", 'docker compose -f "$HOME/x/mcps/web/c.yml" down')])

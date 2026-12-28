@@ -84,3 +84,9 @@ class Case(unittest.TestCase):
         done = self.run_script("guard.py", "pre-tool", stdin=json.dumps(payload))
         self.assertEqual((0, ""), (done.returncode, done.stderr))
         return json.loads(done.stdout)["permissionDecisionReason"] if done.stdout else None
+
+    def reason(self, name, command):
+        """The same, when the hook may answer with a warning instead."""
+        payload = json.dumps({"session_id": name, "tool_name": "Bash", "tool_input": {"command": command}})
+        done = self.run_script("guard.py", "pre-tool", stdin=payload)
+        return json.loads(done.stdout or "{}").get("permissionDecisionReason")

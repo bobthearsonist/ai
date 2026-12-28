@@ -75,10 +75,12 @@ class AnyResourceCanBeRegistered(Case):
         a.register("box", **BOX)
         a.claim(["box:one"])
         self.refused("Registered", a.register, "box", **{**BOX, "guard": []})
-        self.refused("InUse", a.register, "box", replace=True, **{**BOX, "parts": "host,name"})
+        self.refused("InUse", a.register, "box", replace=1, why="x", **{**BOX, "parts": "host,name"})
         self.refused("InUse", a.remove, "box")
-        a.register("box", replace=True, **{**BOX, "guard": ["labctl purge <name>"]})
+        a.register("box", replace=1, why="purge too", **{**BOX, "guard": ["labctl purge <name>"]})
         self.assertIn("box:two", self.guard("a", "labctl purge two"))
+        self.refused("Registered", self.session("b").register, "box", replace=1, why="stale", **BOX)
+        self.assertIn("purge too", self.state()["messages"][-1]["text"])
         a.release()
         a.remove("box")
 
@@ -176,7 +178,7 @@ class PoolsLimitInstances(Case):
         a.register("box", **BOX)
         a.claim(["box:one"])
         a.start("box:one")
-        self.assertEqual(["box:one"], self.unheld(b))
+        self.assertEqual(["box:one"], list(self.unheld(b)))
         b.stopped("box:one")
         b.start("box:two")
 
@@ -220,13 +222,22 @@ class CompatibleWorkSharesAndTheRestQueues(Case):
         waiting()
 
 
+class SessionsWarnEachOther(Case):
+    def test_a_message_reaches_every_session_with_its_next_claim(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.message("The gateway restarts at noon")
+        self.assertEqual(["The gateway restarts at noon"], [m["text"] for m in b.claim(["gateway:"])["messages"]])
+        self.assertIn(" message ", self.guard("a", "docker stop gateway"))
+
+
 class DeadSessionsNeverBlock(Case):
     def test_a_dead_sessions_claim_is_dropped_and_the_next_holder_is_told(self):
         a, b, c = map(self.session, "abc")
         a.register("gateway", **GATEWAY)
         a.claim(["gateway:"], purpose="half an upgrade")
         self.kill("a")
-        self.assertEqual("half an upgrade", b.claim(["gateway:"])["check"]["died"][0]["purpose"])
+        self.assertEqual("half an upgrade", b.claim(["gateway:"])["check"]["left"][0]["purpose"])
         b.release()
         self.assertNotIn("check", c.claim(["gateway:"]))
 
@@ -290,7 +301,34 @@ class TheGuardLocksNobodyOut(Case):
         self.root.mkdir()
         (self.root / "state.json").write_text('{"version": 3}')
         payload = json.dumps({"session_id": "a", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertIn("guard is off", self.run_script("guard.py", "pre-tool", stdin=payload).stdout)
+        self.assertIn("guard: off", self.run_script("guard.py", "pre-tool", stdin=payload).stdout)
+
+    def test_it_never_denies_what_nobody_could_claim(self):
+        self.session("a").register("gateway", **GATEWAY)
+        file = self.root / "state.json"
+        good = file.read_text()
+        for field, record in (("queue", {"session": "x"}), ("claims", {"key": "gateway:"}), ("claims", 5)):
+            with self.subTest(field, record=record):
+                file.write_text(json.dumps({**json.loads(good), field: [record]}))
+                self.assertIsNone(self.reason("b", "docker stop gateway"))
+        file.write_text(good)
+        if os.name != "nt" and os.geteuid():
+            self.root.chmod(0o500)
+            self.addCleanup(self.root.chmod, 0o700)
+            self.assertIsNone(self.reason("b", "docker stop gateway"))
+            self.root.chmod(0o700)
+        self.assertIsNotNone(self.reason("b", "docker stop gateway"))
+
+    def test_one_bad_definition_does_not_switch_off_the_others(self):
+        self.session("a").register("gateway", **GATEWAY)
+        file = self.root / "state.json"
+        state = json.loads(file.read_text())
+        state["types"].update(bad={"about": "x"}, worse={**state["types"]["gateway"], "guard": ["docker <"]})
+        file.write_text(json.dumps(state))
+        self.assertIsNotNone(self.reason("b", "docker stop gateway"))
+        payload = json.dumps({"session_id": str(self.root), "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertIn("type bad cannot be read", self.run_script("guard.py", "pre-tool", stdin=payload).stdout)
+        self.assertEqual("", self.run_script("guard.py", "pre-tool", stdin=payload).stdout)
 
     def test_only_an_exclusive_claim_of_the_same_session_allows(self):
         a, b = self.session("a"), self.session("b")
