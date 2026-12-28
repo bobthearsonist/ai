@@ -121,7 +121,7 @@ def identify(pid):
 
 
 def client():
-    """The agent client this script runs under, or None."""
+    """The agent client this script runs under."""
     for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
         value = os.environ.get(name, "")
         if value.isdigit() and int(value) in starts([int(value)]):
@@ -133,4 +133,5 @@ def client():
         pid = table[pid][0]
     known = [pid for pid, name in chain if name in CLIENTS]
     others = [pid for pid, name in chain if name not in WRAPPERS and not name.startswith("python")]
-    return identify((known or others)[0]) if known or others else None
+    outermost = [chain[-1][0] if chain else os.getppid()]  # a guess, but without one nobody could claim
+    return identify((known or others or outermost)[0])

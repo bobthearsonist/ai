@@ -34,10 +34,13 @@ class BadPattern(ValueError):
 
 # Keys ----------------------------------------------------------------------
 
-def key(kind: str, name: str, is_path: bool = False, cwd: str = "") -> str:
+def key(kind: str, name: str, is_path: bool = False, cwd: str = "", aliases: dict | None = None) -> str:
+    """The one key for a name, however it is spelled. ``aliases`` maps other names to the one keys use."""
     if is_path and name:
         name = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(name))).replace("\\", "/")
-    return f"{kind}:{'/'.join(filter(None, name.split('/')))}".casefold()
+    parts = [next((aliases[form] for form in forms(part) if form in aliases), part) if aliases else part
+             for part in name.split("/") if part]
+    return f"{kind}:{'/'.join(parts)}".casefold()
 
 
 def covers(wide: str, narrow: str) -> bool:
@@ -203,7 +206,7 @@ def keys(kind: str, definition: dict, found: dict, cwd: str, moved: bool) -> lis
         name = "/".join(readable)
         if definition["path"] and moved and not os.path.isabs(os.path.expanduser(name)):
             name = ""  # a `cd` earlier in the line decides which folder this is
-        result.append(key(kind, name, definition["path"], cwd))
+        result.append(key(kind, name, definition["path"], cwd, definition["aliases"]))
     return result
 
 

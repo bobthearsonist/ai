@@ -10,7 +10,7 @@ SSH = "ssh files|192.0.2.10|files.example ... docker restart|stop|rm"
 
 
 def named(pattern, command, parts=("name",), path=False, tool="Bash", cwd="/work"):
-    types = {"t": {"parts": list(parts), "path": path, "guard": [pattern], "start": []}}
+    types = {"t": {"parts": list(parts), "path": path, "aliases": {}, "guard": [pattern], "start": []}}
     arguments = command if isinstance(command, dict) else {"command": command}
     return sorted(key for key, _, _ in words.needs(types, tool, arguments, cwd))
 

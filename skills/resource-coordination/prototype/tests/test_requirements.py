@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from support import BOX, GATEWAY, Case, ledger, procs  # noqa: E402
@@ -46,6 +47,21 @@ class LiveWorkIsNeverTrampled(Case):
         self.assertEqual([0] + [1] * 7, sorted(run.wait() for run in runs))
 
 
+class ASharedCheckoutCanBeBuilt(Case):
+    def test_the_builder_waits_for_editors_and_holds_off_new_ones(self):
+        a, b, c = map(self.session, "abc")
+        a.register("checkout", about="git checkouts", path=True)
+        repo = f"checkout:{self.root.parent}/repo"
+        b.claim([repo + "/src"], purpose="edit")
+        building = self.later(a.claim, [repo], purpose="build", wait=60)
+        self.refused("Held", c.claim, [repo + "/docs"])
+        b.release()
+        building()
+        self.assertEqual("build", self.refused("Held", b.claim, [repo + "/src"]).data["blockers"][0]["purpose"])
+        a.release()
+        b.claim([repo + "/src"])
+
+
 class AnyResourceCanBeRegistered(Case):
     def test_registering_is_enough_to_guard_a_new_tool(self):
         a = self.session("a")
@@ -80,6 +96,18 @@ class OneResourceHasOneName(Case):
         self.assertIn("gateway", self.refused("Overlap", a.register, "container", **twin).data["types"])
         a.register("container", distinct="any other container", **twin)
 
+    def test_other_names_of_an_instance_are_the_same_key_in_claims_and_commands(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("server", about="servers", aliases={"192.0.2.10": "files", "files.example": "files"},
+                   guard=["ssh <host> ... docker stop|rm"], parts="host,area")
+        a.claim(["server:files"])
+        self.refused("Held", b.claim, ["server:192.0.2.10/docker"])
+        for command in ("ssh -p 22 me@192.0.2.10 'cd /srv && sudo docker stop web'", "ssh files.example docker rm web"):
+            self.assertIsNone(self.guard("a", command))
+            self.assertIn("server:files", self.guard("b", command))
+        self.assertIn("claim server: ", self.guard("b", 'ssh $HOST "docker stop web"'))
+        self.assertIn("server:other", self.guard("a", "ssh other docker stop web"))
+
     def test_spellings_of_a_key_are_one_key(self):
         a, b = self.session("a"), self.session("b")
         a.register("checkout", about="git checkouts", path=True)
@@ -103,7 +131,7 @@ class PoolsLimitInstances(Case):
         a.start("box:one")
         b.claim(["box:two"])
         self.assertEqual("box:one", self.refused("Held", b.start, "box:two").data["blockers"][0]["instance"])
-        b.resize("boxes", 2)
+        b.resize("boxes", 2, "agreed with a")
         b.start("box:two")
         self.refused("NotHeld", b.stopped, "box:one")
         a.stopped("box:one")
@@ -119,14 +147,36 @@ class PoolsLimitInstances(Case):
         a.stopped("box:one")
         self.assertEqual("box:two", waiting()["started"])
 
+    def test_an_instance_found_running_takes_a_place_even_in_a_full_pool(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.claim(["box:one"])
+        a.start("box:one")
+        b.claim(["box:two"])
+        b.start("box:two", running=True)
+        self.assertEqual({"box:one", "box:two"}, set(self.state()["instances"]))
+
+    def test_a_new_size_says_who_agreed_what(self):
+        a = self.session("a")
+        a.register("box", **BOX)
+        self.refused("Invalid", a.resize, "boxes", 2, "")
+        a.resize("boxes", 2, "RAM allows two")
+        self.assertEqual((2, "RAM allows two", "a"), tuple(self.state()["pools"]["boxes"][k] for k in ("size", "why", "by")))
+
+    def unheld(self, session):
+        """A wait nobody could end is refused at once, naming what to check."""
+        self.kill("a")
+        session.claim(["box:two"])
+        error = self.refused("Unheld", session.start, "box:two", wait=3600)
+        session.claim(["box:one"])
+        return error.data["instances"]
+
     def test_an_instance_outlives_its_session_and_the_next_one_can_clear_it(self):
         a, b = self.session("a"), self.session("b")
         a.register("box", **BOX)
         a.claim(["box:one"])
         a.start("box:one")
-        self.kill("a")
-        b.claim(["box:one", "box:two"])
-        self.refused("Held", b.start, "box:two")
+        self.assertEqual(["box:one"], self.unheld(b))
         b.stopped("box:one")
         b.start("box:two")
 
@@ -250,6 +300,14 @@ class TheGuardLocksNobodyOut(Case):
         a.claim(["gateway:"], purpose="update")
         self.assertIsNone(self.guard("a", "docker stop gateway"))
         self.assertIn("update", self.guard("b", "docker stop gateway"))
+
+    def test_a_session_without_a_known_client_can_still_claim(self):
+        original, procs._table = procs._table, lambda: {}
+        self.addCleanup(setattr, procs, "_table", original)
+        with unittest.mock.patch.dict(os.environ):
+            for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
+                os.environ.pop(name, None)
+            self.assertEqual(procs.identify(os.getppid()), procs.client())
 
     def test_the_ledgers_own_calls_are_never_denied(self):
         self.session("a").register("gateway", **GATEWAY)

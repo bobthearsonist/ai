@@ -164,7 +164,8 @@ class Ledger:
         if kind not in state["types"]:
             raise Refused("Unregistered", f"No type {kind!r}. Use one that fits, or register it.",
                           types={name: item["about"] for name, item in state["types"].items()})
-        return words.key(kind, rest, state["types"][kind]["path"])
+        definition = state["types"][kind]
+        return words.key(kind, rest, definition["path"], aliases=definition["aliases"])
 
     def holds(self, state: dict, key: str, mode: str = "exclusive") -> bool:
         return any(c["session"] == self.me() and words.covers(c["key"], key) and c["mode"] in ("exclusive", mode)
@@ -186,7 +187,7 @@ class Ledger:
         if pool := want["pool"]:
             members = [{"instance": key, **item} for key, item in state["instances"].items() if item["pool"] == pool]
             rivals = [w for w in ahead if w["pool"] == pool]
-            if len(members) + len(rivals) >= state["pools"][pool]:
+            if len(members) + len(rivals) >= state["pools"][pool]["size"]:
                 others += members + rivals
         return others
 
@@ -207,8 +208,6 @@ class Ledger:
         """Queue a request, and ``grant`` it once nothing is in its way."""
         want = {"id": uuid.uuid4().hex, "session": self.me(), "mode": mode, "purpose": purpose, "since": now(),
                 **procs.identify(os.getpid())}
-        if self.client is None:
-            raise Refused("NoClient", "Cannot tell which agent client process this session runs in.")
         deadline = time.monotonic() + wait
         while True:
             with self.change() as state:
@@ -221,13 +220,19 @@ class Ledger:
                 blockers = self.blockers(state, want)
                 deadlock = bool(blockers) and self.deadlock(state, blockers)
                 state["queue"] = [w for w in state["queue"] if w["id"] != want["id"] or
-                                  (blockers and not deadlock and time.monotonic() < deadline)]
+                                  (blockers and not deadlock and not unheld and time.monotonic() < deadline)]
                 if not blockers:
                     return grant(state, keys)
-                waiting = not deadlock and time.monotonic() < deadline
+                unheld = [b["instance"] for b in blockers if "instance" in b
+                          and not any(words.overlap(c["key"], b["instance"]) for c in state["claims"])]
+                waiting = not deadlock and not unheld and time.monotonic() < deadline
                 if waiting and all(w["id"] != want["id"] for w in state["queue"]):
                     state["queue"].append(dict(want))
                 self.forget(state)
+            if not waiting and unheld and not deadlock:
+                raise Refused("Unheld", "The pool is full, but nobody holds these instances, so no wait would end. "
+                              "Claim one, check it, and call `stopped` once it is gone. Ask the user before you stop "
+                              "one that no session started.", instances=unheld)
             if not waiting:
                 advice = "Those sessions wait for what you hold. Release it, then claim everything together." \
                     if deadlock else "Wait for them with --wait SECONDS, or ask their sessions."
@@ -271,7 +276,8 @@ class Ledger:
 
     # Instances
 
-    def start(self, name: str, wait: float = 0) -> dict:
+    def start(self, name: str, wait: float = 0, running: bool = False) -> dict:
+        """Take a place in the pool. An instance found ``running`` takes one even when the pool is full."""
         def check(state):
             key = self.resolve(state, name)
             if not state["types"][key.partition(":")[0]]["pool"]:
@@ -289,7 +295,7 @@ class Ledger:
             return {"started": key, "pool": pool}
 
         with self.change() as state:
-            if check(state) in state["instances"]:
+            if check(state) in state["instances"] or running:
                 return grant(state, None)
         return self.acquire([name], "exclusive", f"start {name}", wait, grant, pool=True)
 
@@ -307,10 +313,11 @@ class Ledger:
 
     def register(self, name: str, *, about: str = "", shared: bool = False, path: bool = False, parts: str = "name",
                  pool: str | None = None, guard: list[str] = (), start: list[str] = (), distinct: str = "",
-                 replace: bool = False) -> dict:
+                 aliases: dict | None = None, replace: bool = False) -> dict:
         name = name.casefold()
         new = {"about": about, "shared": shared, "path": path, "parts": parts.split(","), "pool": pool,
-               "guard": list(guard), "start": list(start), "distinct": distinct}
+               "guard": list(guard), "start": list(start), "distinct": distinct,
+               "aliases": {other.casefold(): one.casefold() for other, one in (aliases or {}).items()}}
         if not name.replace("-", "").replace("_", "").replace(".", "").isalnum() or not about:
             raise Refused("Invalid", "A type needs a name of letters, digits, `.`, `_` and `-`, and --about.")
         if (shared or start) and bool(pool) == shared:
@@ -330,7 +337,7 @@ class Ledger:
                 return {"registered": name, "changed": False}
             if old and not replace:
                 raise Refused("Registered", f"{name} exists. Use it, or change it with --replace.", definition=old)
-            if old and self.in_use(state, name) and any(old[f] != new[f] for f in ("path", "parts", "pool")):
+            if old and self.in_use(state, name) and any(old[f] != new[f] for f in ("path", "parts", "pool", "aliases")):
                 raise Refused("InUse", f"{name} is in use: only its text and patterns can change now.")
             twins = [] if distinct else [other for other, item in state["types"].items()
                                          if other != name and self.same_commands(new, item)]
@@ -339,7 +346,7 @@ class Ledger:
                               "--distinct how yours differs.", types={t: state["types"][t]["about"] for t in twins})
             state["types"][name] = new
             if pool:
-                state["pools"].setdefault(pool, 1)
+                state["pools"].setdefault(pool, {"size": 1, "why": "new", "by": self.session, "since": now()})
             return {"registered": name, "changed": True}
 
     @staticmethod
@@ -362,12 +369,12 @@ class Ledger:
                 raise Refused("InUse", f"{name} is in use.")
             return {"removed": name, "definition": state["types"].pop(name.casefold(), None)}
 
-    def resize(self, pool: str, size: int) -> dict:
+    def resize(self, pool: str, size: int, why: str) -> dict:
         with self.change() as state:
-            if pool not in state["pools"] or size < 1:
-                raise Refused("Invalid", "Name a pool that a type uses, and a size of 1 or more.",
+            if pool not in state["pools"] or size < 1 or not why:
+                raise Refused("Invalid", "Name a pool that a type uses, a size of 1 or more, and --why.",
                               pools=state["pools"])
-            state["pools"][pool] = size
+            state["pools"][pool] = {"size": size, "why": why, "by": self.session, "since": now()}
             return {"pool": pool, "size": size}
 
     def inspect(self) -> dict:
@@ -400,6 +407,7 @@ def parser() -> argparse.ArgumentParser:
     action = sub.add_parser("start", help="take an instance's place in its pool, before you start it")
     action.add_argument("key", metavar="type:name")
     action.add_argument("--wait", type=float, default=0, metavar="SECONDS")
+    action.add_argument("--running", action="store_true", help="it already runs: record it, even in a full pool")
     sub.add_parser("stopped", help="free the place, once the instance is gone").add_argument("key", metavar="type:name")
     sub.add_parser("inspect", help="show types, pools, holders, waiters and instances")
     action = sub.add_parser("register", help="add or change a type, or a pool's size")
@@ -410,6 +418,9 @@ def parser() -> argparse.ArgumentParser:
     action.add_argument("--parts", default="name", help="the names in a key, wide to narrow: ns,pod")
     action.add_argument("--pool", help="the pool that limits how many run")
     action.add_argument("--size", type=int, help="with --pool and no type: the pool's new size")
+    action.add_argument("--why", default="", help="with --size: what the sessions agreed")
+    action.add_argument("--alias", action="append", default=[], metavar="NAME=OTHER,OTHER",
+                        help="other names of one instance; keys use NAME")
     action.add_argument("--guard", action="append", default=[], metavar="PATTERN", help="a command that changes one")
     action.add_argument("--start", action="append", default=[], metavar="PATTERN", help="a command that starts one")
     action.add_argument("--distinct", default="", metavar="WHY", help="how it differs from a type it overlaps")
@@ -426,18 +437,20 @@ def perform(args) -> dict:
     if args.action == "release":
         return ledger.release(args.keys)
     if args.action == "start":
-        return ledger.start(args.key, args.wait)
+        return ledger.start(args.key, args.wait, args.running)
     if args.action == "stopped":
         return ledger.stopped(args.key)
     if args.action == "inspect":
         return ledger.inspect()
     if args.size is not None and not args.type:
-        return ledger.resize(args.pool, args.size)
+        return ledger.resize(args.pool, args.size, args.why)
     if not args.type:
         raise Refused("Invalid", "Name the type, or give --pool and --size.")
     if args.remove:
         return ledger.remove(args.type)
-    return ledger.register(args.type, about=args.about, shared=args.shared, path=args.path, parts=args.parts,
+    aliases = {other: name for name, _, others in (item.partition("=") for item in args.alias)
+               for other in others.split(",")}
+    return ledger.register(args.type, aliases=aliases, about=args.about, shared=args.shared, path=args.path, parts=args.parts,
                            pool=args.pool, guard=args.guard, start=args.start, distinct=args.distinct,
                            replace=args.replace)
 
