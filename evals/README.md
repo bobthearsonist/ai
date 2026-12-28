@@ -75,16 +75,18 @@ skill-trigger check.
 
 `local/cases/delegation` checks whether the "Split work without being asked"
 rules in `AGENTS.md` make a session launch subagents. It counts real launches,
-because a session can say it will split a job and then do it alone. Each session
+because a session can say it will split a job and then do it alone. Cases open
+part-way through a long session, at moments modelled on ones where a user had to
+ask for subagents, plus moments where working alone was right. Each session
 ends shortly after it launches subagents, or after 200 seconds without any.
 
 ```sh
 npm run eval:delegation -- run --baseline HEAD --dry-run
-npm run eval:delegation -- run --baseline HEAD --model opus --approve-sessions 30 --concurrency 5
+npm run eval:delegation -- run --baseline HEAD --model opus --approve-sessions 72 --concurrency 6
 ```
 
 The sessions have only read-only tools and no shell, which makes them delegate
-more readily than normal ones. A `same` verdict on the large cases therefore
+more readily than normal ones. A `same` verdict where both arms score 1.00 therefore
 doesn't show that a rule has no effect in real sessions.
 
 Run it by hand when the delegation rules change; CI doesn't, because the

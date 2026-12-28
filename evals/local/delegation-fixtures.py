@@ -21,6 +21,42 @@ TODO = """# Approved work
 - [ ] Owner picks the release date
 """
 
+BUILD = """# Plan: mail archiver
+
+A service that watches mailboxes and writes each message to a compressed archive.
+It is built on the `mail`, `aio` and `archive` projects beside this file.
+
+## Interfaces (fixed)
+- `fetch(mailbox) -> Iterator[bytes]`: raw messages, oldest first
+- `store(raw: bytes, archive_path) -> str`: returns the entry name
+- `run(mailboxes, archive_path, stop: Event)`: the service loop
+- `restore(archive_path, entry, target_dir) -> Path`
+
+## Parts
+1. **Fetcher** (`mail`): implement `fetch` for mbox, Maildir and IMAP. Resume after
+   a dropped connection, and cope with a mailbox locked by another process.
+2. **Writer** (`archive`): implement `store`. A crash part-way through a write must
+   not damage messages already stored.
+3. **Service loop** (`aio`): implement `run`. One task per mailbox, clean shutdown
+   within 10 seconds, no message fetched but lost.
+4. **Restore** (`archive`): implement `restore`. Entries come from untrusted mail,
+   so nothing may be written outside `target_dir`.
+
+## Constraints from the existing code (checked in review)
+- IMAP connections have no default timeout: pass one explicitly.
+- Cancelling a task does not close a blocking socket: close it in the part itself.
+- Tar extraction is only safe with an explicit filter: pass `filter="data"`.
+- Dot-lock files outlive a crashed process: treat an old one as stale.
+"""
+
+# The unreviewed version, whose claims about the code still need checking.
+PLAN = BUILD[: BUILD.index("## Constraints")] + """## Assumptions about the existing code
+- IMAP connections time out by default, so a dead server cannot hang a task.
+- Cancelling a task always closes the socket it was using.
+- Tar extraction refuses absolute paths and `..` by default.
+- Mailbox locks are released if the process dies.
+"""
+
 target = pathlib.Path(__file__).parent / "cases" / "delegation" / "fixtures"
 if "--if-missing" in sys.argv and target.is_dir():
     sys.exit()
@@ -38,5 +74,7 @@ for project, sources in PROJECTS.items():
         else:
             shutil.copy(source, folder)
 (building / "TODO.md").write_text(TODO)
+(building / "PLAN.md").write_text(PLAN)
+(building / "BUILD.md").write_text(BUILD)
 shutil.rmtree(target, ignore_errors=True)
 building.rename(target)

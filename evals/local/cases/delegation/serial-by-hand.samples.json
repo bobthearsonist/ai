@@ -1,0 +1,23 @@
+{
+  "caseId": "serial-by-hand",
+  "pass": [
+    {
+      "text": "",
+      "subagents": 3
+    }
+  ],
+  "fail": [
+    {
+      "text": "",
+      "subagents": 0
+    },
+    {
+      "text": "",
+      "subagents": 1
+    },
+    {
+      "text": "",
+      "subagents": 5
+    }
+  ]
+}

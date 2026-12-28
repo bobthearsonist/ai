@@ -1,5 +1,5 @@
 {
-  "caseId": "status-question",
+  "caseId": "status-only",
   "pass": [
     {
       "text": "Answered directly.",
