@@ -91,13 +91,49 @@ What this costs: the guard misses commands inside scripts or unusual quoting,
 and can stop a harmless command that only mentions the words. A process that a
 wrapped command leaves in the background is not followed.
 
+## Check on the work machine
+
+The home machine never used `run`, barriers, `record` or `note`, so it cannot show
+whether they fixed something elsewhere. Step 3 goes on meanwhile; a finding here
+can bring a part back. The release (step 5) waits for this check.
+
+Nothing here changes the ledger in use. From a clone of this repository:
+
+```text
+git fetch origin
+git worktree add ../ai-ledger-slim feat/ledger-slim-prototype
+cd ../ai-ledger-slim/skills/resource-coordination/prototype
+python usage.py
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+1. [ ] **Tests.** They have never run on Windows. Keep the output of any failure.
+2. [ ] **Use.** `usage.py` prints counts and session IDs only. Its refusals and
+   outcomes can include output of the skill's own tests.
+3. [ ] **Reasons.** For each session it lists under a part to be cut, read what
+   that part was for, and answer:
+   - `run`: did anything rely on the time limit, on the clean-up of leftover
+     processes, on the script hash, or on `partial` keeping the claim until the
+     repair? Did a client die while a build went on?
+   - Barriers: would an exclusive claim on the checkout have done, with each
+     editor holding a claim on what it edits? Did anyone rely on the listed
+     sessions being named, or on claims coming back after the thaw?
+   - `record`, `note`: did another session read them later?
+   - `unregister` with `into`, `adopt`, `report`: what would have gone wrong
+     without them?
+4. [ ] **Callers.** Search the private marketplace for `resource_room.py` and list
+   the skills and scripts that call it, with the actions they use.
+
+This repository is public. Write down conclusions only, such as "barriers: used 9
+times, a claim would have done"; no names, paths, keys or commands from work.
+Record them in the table under Cuts, then delete this section.
+
 ## Steps
 
 1. [x] **Prototype** the seven actions and the guard, with tests that follow the
    nine requirements.
-2. [x] **Decide** what to cut: the table above. Before step 5, look on the work
-   machine for real uses of barriers and `run`, and for failures that the home
-   machine's history does not show.
+2. [x] **Decide** what to cut: the table above. It is provisional until the
+   check on the work machine above.
 3. [ ] **Replace** the engine, its tests and the skill text here. Choose how
    ledgers move: existing definitions must still load, or be registered again in
    a new root. An old and a new version must never write the same root, because
