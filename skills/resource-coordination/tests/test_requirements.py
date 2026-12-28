@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -346,6 +347,33 @@ class TheGuardLocksNobodyOut(Case):
             for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
                 os.environ.pop(name, None)
             self.assertEqual(procs.identify(os.getppid()), procs.client())
+
+    def test_a_person_can_choose_the_enforcing_copy_or_none(self):
+        self.session("a").register("gateway", **GATEWAY)
+        host = self.root.parent / "host.json"
+        for named, denies in (("none", False), ("another-plugin", False), ("Resource-Coordination", True)):
+            with self.subTest(named):
+                host.write_text(json.dumps({"guard": named, "types": ["left over"]}))
+                self.assertEqual(denies, self.reason("b", "docker stop gateway") is not None)
+
+    def test_the_log_names_keys_but_never_the_command(self):
+        self.session("a").register("gateway", **GATEWAY)
+        self.guard("b", "TOKEN=hunter2 docker stop gateway")
+        text = (self.root.parent / "guard.log").read_text()
+        self.assertIn('"gateway:"', text)
+        self.assertNotIn("hunter2", text)
+
+    def test_the_hook_launcher_finds_the_guard(self):
+        if not shutil.which("sh"):
+            self.skipTest("no sh")
+        self.session("a").register("gateway", **GATEWAY)
+        launcher = pathlib.Path(ledger.__file__).resolve().parent.parent / "hooks" / "run-guard.sh"
+        payload = {"session_id": "b", "tool_name": "Bash", "tool_input": {"command": "docker stop gateway"}}
+        done = subprocess.run(["sh", str(launcher), "pre-tool"], input=json.dumps(payload), capture_output=True, text=True,
+                              env={**os.environ, "RESOURCE_LEDGER_ROOT": str(self.root), "RESOURCE_GUARD_CACHE": str(self.root),
+                                   "RESOURCE_COORDINATION_REGISTRY": str(self.root / "none"),
+                                   "RESOURCE_GUARD_LOG": str(self.root / "log")})
+        self.assertIn('"deny"', done.stdout, done.stderr)
 
     def test_the_ledgers_own_calls_are_never_denied(self):
         self.session("a").register("gateway", **GATEWAY)

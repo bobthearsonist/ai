@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 
-CODE = pathlib.Path(__file__).resolve().parent.parent
+CODE = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(CODE))
 
 import ledger  # noqa: E402
@@ -75,7 +75,9 @@ class Case(unittest.TestCase):
     def run_script(self, script, *args, stdin="", **env):
         clean = {k: v for k, v in os.environ.items() if k not in ledger.SESSION_VARIABLES + ("CLAUDE_PID",)}
         return subprocess.run([sys.executable, str(CODE / script), *args], input=stdin, capture_output=True, text=True,
-                              env={**clean, "RESOURCE_LEDGER_ROOT": str(self.root), **env})
+                              env={**clean, "RESOURCE_LEDGER_ROOT": str(self.root),
+                                   "RESOURCE_COORDINATION_REGISTRY": str(self.root.parent / "host.json"),
+                                   "RESOURCE_GUARD_LOG": str(self.root.parent / "guard.log"), **env})
 
     def guard(self, name, command, tool="Bash", cwd=""):
         """The reason of a deny, or None."""
