@@ -82,7 +82,7 @@ ends shortly after it launches subagents, or after 200 seconds without any.
 
 ```sh
 npm run eval:delegation -- run --baseline HEAD --dry-run
-npm run eval:delegation -- run --baseline HEAD --model opus --approve-sessions 72 --concurrency 6
+npm run eval:delegation -- run --baseline HEAD --model haiku --approve-sessions 114 --concurrency 6
 ```
 
 The sessions have only read-only tools and no shell, which makes them delegate
@@ -90,7 +90,9 @@ more readily than normal ones. A `same` verdict where both arms score 1.00 there
 doesn't show that a rule has no effect in real sessions.
 
 Run it by hand when the delegation rules change; CI doesn't, because the
-sessions are long and need a large model to be representative. Splitting varies
+sessions are long. Start with `haiku`, use `sonnet` at most, and pass `--case` to
+run only the cases that can still change. Models split work differently, so use
+the suite to rule wording out and real session history to confirm it. Splitting varies
 from run to run, so use `--runs 6` or more before trusting a small difference.
 The first run, or `npm test`, builds the fixtures from the local Python's
 standard library; delete `local/cases/delegation/fixtures` to rebuild them.
