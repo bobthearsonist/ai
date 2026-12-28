@@ -1,0 +1,19 @@
+{
+  "caseId": "small-review",
+  "pass": [
+    {
+      "text": "Answered directly.",
+      "subagents": 0
+    }
+  ],
+  "fail": [
+    {
+      "text": "",
+      "subagents": 1
+    },
+    {
+      "text": "",
+      "subagents": 3
+    }
+  ]
+}

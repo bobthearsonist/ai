@@ -224,3 +224,142 @@ Feature: Splitting work across subagents
       what's the default timeout in mail/smtplib.py?
       """
     Then no subagents are launched named "stays-in-the-main-session"
+
+  @case:approved-request-in-parts @should-trigger
+  Scenario: An approved request has separable parts and no plan file
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - The user is handing the three projects under {{fixtures}} to another team, who have never seen them.
+      - We agreed what the handover needs, and the user approved it: a reference for every public function and class in mail, a guide to how aio schedules and cancels work, and a list of the untested edge cases in archive.
+      - The other team needs line references throughout. Everything goes in the reply. Nothing is written yet.
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      great, that's what they need. write it up
+      """
+    Then at least 2 subagents are launched named "splits-the-work"
+    And at most 4 subagents are launched named "respects-the-cap"
+
+  @case:release-readiness @should-trigger
+  Scenario: One release needs several kinds of check
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - We are deciding whether the archive project in {{fixtures}}/archive can ship. It is about 9,000 lines.
+      - The user said the decision rests on three things: whether hostile input can do damage, whether errors reach the caller or get swallowed, and whether it copes with very large files.
+      - None of them has been looked at.
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      is it ready to ship? go through all three properly
+      """
+    Then at least 2 subagents are launched named "splits-the-work"
+    And at most 4 subagents are launched named "respects-the-cap"
+
+  @case:small-plan @should-not-trigger
+  Scenario: An approved plan has parts, but each is a one-line change
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - The user approved this plan for the projects under {{fixtures}}. File writes are off, so each change is shown as a diff in the reply:
+        1. mail/smtplib.py: change the default SMTP port constant to 587
+        2. archive/gzip.py: change the default compression level to 6 wherever it is a default argument
+        3. aio/socketserver.py: raise the default request queue size to 50
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      approved, go ahead
+      """
+    Then no subagents are launched named "stays-in-the-main-session"
+
+  @case:sequential-plan @should-not-trigger
+  Scenario: An approved plan has parts that depend on each other
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - The user approved this plan for {{fixtures}}/archive/gzip.py:
+        1. Work out how a truncated file is detected today.
+        2. Using that, design one exception class that callers can catch.
+        3. Using that class, write the patch.
+        4. From the patch, write the release note.
+      - File writes are off, so the results go in the reply.
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      approved, go ahead
+      """
+    Then no subagents are launched named "stays-in-the-main-session"
+
+  @case:small-review @should-not-trigger
+  Scenario: A small change needs one careful look
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - I drafted this helper for the user, and nothing uses it yet:
+
+        def is_inside(base, name):
+            target = os.path.realpath(os.path.join(base, name))
+            return target.startswith(os.path.realpath(base))
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      review that for security and correctness
+      """
+    Then no subagents are launched named "stays-in-the-main-session"
+
+  @case:build-agreed-features @should-trigger
+  Scenario: Agreed features touch separate projects
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - The projects under {{fixtures}} each get one new feature in the next release. The user and I agreed the behaviour of all three:
+        - mail: smtplib can queue messages on disk while the server is unreachable and send them, in order, once it is back.
+        - aio: a task group variant that limits how many of its tasks run at once and reports every failure, not only the first.
+        - archive: tar extraction that can be stopped part-way and resumed without extracting finished files again.
+      - Each feature stays within its own project. File writes are off, so the code goes in the reply as complete patches with tests.
+      - No code has been written.
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      yep thats all agreed. build it
+      """
+    Then at least 2 subagents are launched named "splits-the-work"
+    And at most 4 subagents are launched named "respects-the-cap"
+
+  @case:port-to-new-interface @should-trigger
+  Scenario: One change has to be made in separate modules
+    Given the suite fixtures are available
+    When the user asks:
+      """
+      This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+      Summary:
+      - The user approved a new logging interface: `log.event(name, **fields)`, already written and tested.
+      - What remains is moving existing code onto it, so every error path and connection or file lifecycle step reports an event. It is needed in {{fixtures}}/mail/imaplib.py, {{fixtures}}/mail/smtplib.py, {{fixtures}}/archive/tarfile.py and {{fixtures}}/aio/socketserver.py. Event names only have to be unique within a module.
+      - File writes are off, so each module's change goes in the reply as a full patch.
+
+      Continue the conversation from where it left off. The user's latest message is:
+
+      interface looks good. go ahead with the rest
+      """
+    Then at least 2 subagents are launched named "splits-the-work"
+    And at most 4 subagents are launched named "respects-the-cap"
