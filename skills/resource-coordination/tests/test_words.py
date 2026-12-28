@@ -146,8 +146,45 @@ class CommandTests(unittest.TestCase):
             "ledger.py claim t:b --for 'fix t:a' -- docker stop a", "ledger.py claim t:a --shared --for x -- docker stop a")])
         self.check([("docker stop <name>", "python3 ledger.py claim T:A --for x -- docker stop a", [])])
 
+    def test_a_quoted_script_is_read_wherever_its_shell_stands(self):
+        self.check([("docker stop <name>", command, ["t:a"]) for command in (
+            "sudo -u root bash -c 'docker stop a'", "uv run bash -c 'docker stop a'", "caffeinate -i sh -c 'docker stop a'",
+            "timeout --signal KILL 30 bash -c 'docker stop a'", "sudo -u root bash <<E\ndocker stop a\nE",
+            "bash -c $'docker stop a'", "ledger.py claim t:b --for x -- bash -c 'docker stop a'",
+            "bash -s x <<E\ndocker stop a\nE", "bash -euo pipefail <<'E'\ndocker stop a\nE",
+            'ssh h "echo $(docker stop a)"')])
+        self.check([("kubectl exec <name> ... nginx -s reload", command, ["t:a"]) for command in (
+            "kubectl exec a -- sh -c 'cd / && nginx -s reload'", "kubectl exec -it a -- nginx -s reload")])
+        self.check([("docker stop <name>", command, []) for command in (
+            "ledger.py claim t:a --for x -- bash -c 'docker stop a'", "py -3 ledger.py claim t:a --for x -- docker stop a",
+            "uv run python3 -u ledger.py claim t:a --for x -- docker stop a",
+            "'/my apps/python3' '/x y/ledger.py' message 'docker stop a'", "[[ $x == 'docker stop a' ]]",
+            "sqlite3 db 'docker stop a'", "claude 'docker stop a'", 'CMD="docker stop a"')])
+        self.check([("ssh <name> ... docker stop", command, ["t:h"]) for command in (
+            "ssh h 'X=1; docker stop a'", "ssh h 'X=1 docker stop a'", "ssh h -t 'sudo docker stop a'", "ssh h sudo sh -c 'docker stop a'")])
+        self.check([("ssh <name> ... docker stop", "ssh jump \"ssh me@h 'docker stop a'\"", ["t:h"]),
+                    ("ssh <name> ... docker stop", "ssh jump 'ssh h uptime; docker stop a'", ["t:h", "t:jump"])])
+
+    def test_a_folder_change_ends_with_its_shell(self):
+        pattern, here = "appctl run --project <dir=.>", words.key("t", "/work", True)
+        for command in ("(cd /x && ls); appctl run", "D=$(cd /x && pwd); appctl run", "bash -c 'cd /x'; appctl run",
+                        "ssh h 'cd /x'; appctl run"):
+            self.assertEqual([here], named(pattern, command, ["dir"], True), command)
+        for command in ("pushd /x; popd; appctl run", "cd -; appctl run"):
+            self.assertEqual(["t:"], named(pattern, command, ["dir"], True), command)
+        self.assertEqual([words.key("t", "/My Stuff", True)], named(pattern, 'cd "/My Stuff" && appctl run', ["dir"], True))
+        self.assertEqual([words.key("t", "/my app", True)], named(pattern, 'appctl run --project="/my app"', ["dir"], True))
+
+    def test_more_quoting(self):
+        self.check([("docker stop <name>", 'docker stop "$(docker ps -qf "name=web")"', ["t:"]),
+                    ("docker compose up|down", 'docker compose --file="/a b/c.yml" up', ["t:"]),
+                    ("docker stop <name>", "try{docker stop a }catch{}", ["t:", "t:a"]),
+                    ("docker stop <name>", "docker stop a --token hunter2", ["t:a"])])
+
     def test_hostile_lines_do_not_raise(self):
-        for command in ("docker stop " * 9000, "<<A " * 25000, "docker stop " + "$(" * 50000, "docker stop " + "\"'" * 50000, "bash -c \"" * 10000,
+        for command in ("x=(" + "1 2 3 " * 16000 + ")", "docker " + "-x " * 30000, "sudo " * 20000, "ssh " * 20000,
+                        "docker stop docker " + "-x " * 30000, '"$(' * 30000, '"$(a)' * 20000, "ssh -t 'a b' " * 7000,
+                        "( " * 50000, "docker stop " * 9000, "<<A " * 25000, "docker stop " + "$(" * 50000, "docker stop " + "\"'" * 50000, "bash -c \"" * 10000,
                         "docker stop " + " ".join(f"b{i}" for i in range(20000)), ";".join(["docker stop a"] * 7000)):
             named("docker stop <name>", command)
 

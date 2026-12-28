@@ -492,9 +492,13 @@ class Ledger:
     @staticmethod
     def same_commands(one: dict, other: dict) -> bool:
         def hits(left, right):  # a pattern for `ssh` and one for this machine never match one command
-            return any(words.matches(pattern, words.split_remote(sample.split())[pattern.casefold().startswith("ssh ")])
-                       for pattern in right for source in left
-                       for sample in words.samples(source))
+            for source in left:
+                for sample in words.samples(source):
+                    here, there = words.split_remote(sample.split())
+                    if any(words.matches(pattern, line) for pattern in right
+                           for line in (there if pattern.casefold().startswith("ssh ") else [here])):
+                        return True
+            return False
         if not all(isinstance(other.get(field), list) for field in ("guard", "start")):
             return False  # it cannot be read, and guards nothing
         mine, theirs = ([p for p in item["guard"] + item["start"] if not words.is_tool(p)] for item in (one, other))

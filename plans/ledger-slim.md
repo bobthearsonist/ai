@@ -5,8 +5,8 @@ features rather than compressing code. Resources stay data that sessions
 register; no resource ever needs a code or file change.
 
 The old `scripts/` had 4,672 lines, and the first version 2,516. The new one has
-about 1,330. The target was 1,300: the last 150 lines fix what two independent
-reviews found, and cutting them would break requirements again. The old version
+1,400. The target was 1,300: more than 200 lines fix what two independent
+reviews proved, and cutting them would break requirements again. The old version
 stays in use everywhere until step 5.
 
 ## Requirements
@@ -176,6 +176,6 @@ Record them in the table under Cuts, then delete this section.
 - The best check of the guard is to replay the commands in past session
   transcripts through the old and the new one, and read the differences. On one
   machine, of 25,000 distinct candidates the current guard matches 399 and the
-  new one 437. It misses none, and the extra ones are almost all sessions that
+  new one 427. It misses none, and the extra ones are almost all sessions that
   tested the guard. Replaying 147 real claims in order gave no refusal that was
   wrong.

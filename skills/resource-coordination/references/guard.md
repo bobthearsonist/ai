@@ -53,7 +53,7 @@ type and pattern, never the command or the names in it.
 ## Limits
 
 A change gets past the guard inside a script or an alias, by an ID or argument that
-no pattern names, through `eval`, `find -exec` or text piped into a shell, or from
-a client whose hooks it does not see. A command run in a container through
+no pattern names, through `eval`, `find -exec`, text piped into a shell or a
+`$(...)` inside a heredoc, or from a client whose hooks it does not see. A command run in a container through
 `docker exec` can be mistaken for one of this machine. It backs up the claim
 discipline and is not a security boundary.

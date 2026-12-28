@@ -20,9 +20,10 @@ LIMIT = 100_000  # characters of a command that are read
 VALUES = 1_000   # values of one tool argument that are read
 PLACES = 100     # places in one command where a pattern is looked at; more need the whole type
 END = ";"        # stands for a separator inside quotes, where names stop but matching goes on
+OPEN, CLOSE = ["("], [")"]  # lines around what runs in a shell of its own, whose `cd` ends with it
 SCRIPT = "\0"    # begins a heredoc that something runs
 SUBSTITUTION = r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`"
-QUOTE = r'"(?:\\.|[^"\\])*"' + r"|'[^']*'"
+QUOTE = rf"""\$?"(?:\\.|{SUBSTITUTION}|\$(?!\((?:[^()]|\([^()]*\))*\))|[^"\\$`]|`(?![^`]*`))*"|\$?'[^']*'"""
 READ = re.compile(rf"""
     (?P<comment>(?<!\S)\#[^\n]*)
   | (?P<redirect>[&*]?\d*>{{1,2}}\s*(?:&[\d-]|(?:{QUOTE}|[^\s;&|<>()'"`])+)|<\s*[^\s;&|<>()'"`]+)
@@ -35,7 +36,10 @@ HEREDOC = re.compile(r"""<<-?[ ]*(['"]?)([\w-]+)\1([^\n]*)\n(.*?)(?:\n[ \t]*\2(?
 SHELLS = ["sh", "bash", "zsh", "dash", "pwsh", "powershell", "cmd", "su"]  # what runs a quoted text here
 PREFIXES = ["sudo", "env", "time", "timeout", "nohup", "nice", "exec", "command", "xargs", "do", "if", "then", "else",
             "elif", "while", "until", "!", "&"]  # what may stand before a program
-TEXT = ["git", "gh", "echo", "printf", "grep", "rg", "ag", "sed", "awk", "jq", "cat", "tee", "curl"]  # handles words
+TEXT = ["git", "gh", "echo", "printf", "grep", "rg", "ag", "sed", "awk", "jq", "cat", "tee", "curl",
+        "[", "[[", "test", "sqlite3", "claude"]  # handles words
+CHANGE = ["cd", "pushd", "chdir", "set-location"]
+SECRET = re.compile(r"-.*(?:token|password|passwd|secret|key)", re.I)
 SSH_VALUES = "BbcDEeFIiJLlmOopQRSWw"  # the options of ssh that take a value
 SLOT = re.compile(r"([^<>]*)<(\w+)(?:=([^<>]*))?>")
 UNREADABLE = re.compile(r"[$*?{}%`\x00-\x1f]")
@@ -75,52 +79,80 @@ def commands(text: str, depth: int = 0) -> list[list[str]]:
     """The words of each command in a line, in order. What a shell runs here is a command of its own; a
     quoted text that another program may run, such as `ssh`, belongs to that program's command."""
     text = text[:LIMIT].replace("\\\n", " ").replace("`\n", " ")
+    text = re.sub(r"(?<![$@{])\{(?=[A-Za-z]+\s)", " { ", text)
     if not depth and text.count("<<") <= PLACES:
         text = HEREDOC.sub(heredoc, text)
     found: list[list[str]] = [[]]
+    head = Head()
     for match in READ.finditer(text):
-        line = found[-1]
         if match.lastgroup in ("end", "brace"):
+            found += [OPEN] if match[0] == "(" else [CLOSE] if match[0] == ")" else []
             found.append([])
+            head = Head()
         if match.lastgroup != "word":
             continue
+        line = found[-1]
+        head.read(line)
         word, whole, scripts = "", "", []
         for piece in PIECE.finditer(match[0]):
             part = piece[0]
             if piece.lastgroup == "quote":
+                part = part.lstrip("$")
                 part = part[1:-1] if part[0] == "'" else re.sub(r'\\(["\\$`])', r"\1", part[1:-1])
             whole += part
-            if piece.lastgroup == "script" or piece.lastgroup == "quote" and piece[0][0] == '"':
+            if piece.lastgroup == "script" or piece.lastgroup == "quote" and piece[0].lstrip("$")[0] == '"':
                 scripts += re.findall(SUBSTITUTION, part)
                 part = re.sub(SUBSTITUTION, "$", part)
             word += part
-        start = program(line)
-        here = start < len(line) and is_word(line[start], SHELLS)
-        value = line and line[-1].startswith("-") and not (
-            here and re.fullmatch("-[a-z]*c|-command", line[-1], re.I))
-        if depth < 4 and re.search(r"[\s;&|]", word) and (word.startswith(SCRIPT) or not value and not (
-                start < len(line) and is_word(line[start], TEXT))):
+        if depth < 4 and re.search(r"[\s;&|]", word) and (word.startswith(SCRIPT) or head.runs(line, word, match[0])):
             inner = commands(whole.lstrip(SCRIPT), depth + 1)
-            if here:
-                found[-1:-1] = inner
-            else:
-                line += [part for words in inner for part in (END, *words)][1:]
-            continue
-        if word.startswith("--"):
+            if head.shell and not head.ssh:
+                own = line[:line.index("--") + 1] if is_ledger(line) and "--" in line else []
+                found[-1:-1] = [OPEN, *(own + words if words not in (OPEN, CLOSE) else words for words in inner), CLOSE]
+            if head.ssh or not is_word(head.program, SHELLS):  # `kubectl exec` runs it elsewhere: a pattern can say so
+                line += [part for words in inner if words not in (OPEN, CLOSE) for part in (END, *words)][1:]
+        elif word.startswith("--"):
             line += word.split("=", 1)
         elif word:
             line.append(word if "{" in word else word.rstrip("}") or word)
         for script in scripts if depth < 4 else ():
-            found[-1:-1] = commands(script.strip("$()`"), depth + 1)
+            found[-1:-1] = [OPEN, *commands(script.strip("$()`"), depth + 1), CLOSE]
     return [words for words in found if words]
+
+
+class Head:
+    """What the words of a line so far say about a quoted text that follows. Each word is looked at once."""
+
+    def __init__(self) -> None:
+        self.at, self.program, self.shell, self.ssh, self.target = 0, "", False, False, False
+
+    def read(self, line: list[str]) -> None:
+        for word in line[self.at:]:
+            if not self.program and not is_prefix(word):
+                self.program = word
+            self.shell = self.shell or is_word(word, SHELLS)
+            self.ssh = self.ssh or is_word(word, ["ssh"])
+        self.at = len(line)
+
+    def runs(self, line: list[str], word: str, typed: str) -> bool:
+        """Whether the quoted text may be a script: not a program's path, a value, or what `git` or `cd` gets."""
+        if not line or is_word(self.program, TEXT + CHANGE) or re.match(r"-*\w[\w-]*=", typed):
+            return False
+        if not self.shell and re.fullmatch(r"(?:/|~|[A-Za-z]:)[^;&|\n]*[\\/](?:ledger|guard)\.py", word):
+            return False
+        if line[-1].startswith("-"):
+            self.target = self.target or self.ssh and bool(split_remote(line)[1])
+            return self.target if self.ssh else self.shell
+        return True
+
+
+def is_prefix(word: str) -> bool:
+    return is_word(word, PREFIXES) or bool(re.match(r"-|\w+=|\d+[smh]?$", word))
 
 
 def program(line: list[str]) -> int:
     """Where a command's program stands: after assignments, `sudo` and the like, and their options."""
-    for i, word in enumerate(line):
-        if not (is_word(word, PREFIXES) or re.match(r"-|\w+=|\d+[smh]?$", word)):
-            return i
-    return len(line)
+    return next((i for i, word in enumerate(line) if not is_prefix(word)), len(line))
 
 
 def heredoc(match) -> str:
@@ -144,9 +176,13 @@ def runs_input(text: str) -> bool:
     """Whether a command runs what it reads: a shell without a script, here or through `ssh`."""
     line = (commands(text, 1) or [[]])[-1]
     there = split_remote(line)[1]
-    line = there[2:] if there else line
-    rest = line[program(line):]
-    return bool(there and not rest) or bool(rest) and is_word(rest[0], SHELLS) and "-c" not in rest
+    line = there[-1][2:] if there else line
+    shell = next((i for i, word in enumerate(line) if is_word(word, SHELLS)), None)
+    if shell is None:
+        return bool(there) and not line
+    after = line[shell + 1:]
+    return not is_word(line[program(line)], TEXT) and "-c" not in after and (
+        "-s" in after or all("-" in (word[0], before[0]) for before, word in zip(["-", *after], after)))
 
 
 @functools.lru_cache(10_000)
@@ -163,8 +199,9 @@ def is_word(word: str, choices: list[str]) -> bool:
                for form in forms(word) for choice in choices)
 
 
-def split_remote(line: list[str]) -> tuple[list[str], list[str]]:
-    """``(here, there)``: what a line runs on this machine, and `ssh`, its target's bare name and what runs there."""
+def split_remote(line: list[str], depth: int = 0) -> tuple[list[str], list[list[str]]]:
+    """``(here, there)``: what a line runs on this machine, and for each `ssh` in it: `ssh`, the target's bare
+    name, and what runs there."""
     for start, word in enumerate(line):
         if not is_word(word, ["ssh"]):
             continue
@@ -176,7 +213,10 @@ def split_remote(line: list[str]) -> tuple[list[str], list[str]]:
                     not set(option[1][:-1]) & set(SSH_VALUES))
                 continue
             target = re.sub(r"^ssh://|[^/@]*@|(?<=[\w.]):\d+/?$|/$", "", line[i])
-            return line[:start], ["ssh", target, *line[i + 1:]]
+            there, deeper = split_remote(line[i + 1:], depth + 1) if depth < 4 else (line[i + 1:], [])
+            if deeper and END in line[i + 1 + len(there):]:  # after the inner `ssh`, it may run here again
+                there = there + line[line.index(END, i + 1 + len(there)):]
+            return line[:start], [["ssh", target, *there], *deeper]
     return line, []
 
 
@@ -267,7 +307,8 @@ def matches(pattern: str, words: list[str]) -> list[dict]:
         stop = next((i for i in range(end + 1, len(words)) if words[i] == END), len(words))
         if "--help" in words[end + 1:stop]:
             continue
-        typed = [words[i] for i in range(end + 1, stop) if i not in used and not words[i].startswith("-")]
+        typed = [words[i] for i in range(end + 1, stop) if i not in used and not words[i].startswith("-")
+                 and not SECRET.match(words[i - 1])]
         parts = dict(parts)
         for index, (prefix, part, default) in enumerate(slots):
             mine = typed[index:] if index == len(slots) - 1 else typed[index:index + 1]
@@ -301,11 +342,11 @@ def tool_matches(pattern: str, tool: str, arguments: dict) -> list[dict]:
 
 def dig(value, path: list[str]) -> list[str]:
     """The texts at a dotted path, through lists and JSON kept as text."""
-    if isinstance(value, str) and path and value.lstrip()[:1] in ("{", "["):
+    if isinstance(value, str) and (path or value.lstrip()[:1] == "[") and value.lstrip()[:1] in ("{", "["):
         try:
             value = json.loads(value[:LIMIT])
         except ValueError:
-            return []
+            return [] if path else [value]
     if isinstance(value, list):
         return [text for item in value[:VALUES] for text in dig(item, path)]
     if path:
@@ -336,16 +377,24 @@ def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | No
     A definition that cannot be read is skipped and named in ``problems``, so it never disables the rest."""
     text = arguments.get("command")
     shell = tool.casefold() in ("bash", "powershell", "monitor")
-    calls = []  # (here, there, the folder it runs in, the keys its own line claims for it)
+    calls = []  # (words, whether `ssh` runs them, their program, the folder, the keys the line claims for them)
     folder: str | None = cwd
+    outer: list[str | None] = []
     for line in commands(text) if shell and isinstance(text, str) else []:
-        line, own = unwrap(types, line, cwd)
-        start = program(line)
-        if line[start:] and is_word(line[start], ["cd", "pushd", "chdir", "set-location"]):
-            to = next((word for word in line[start + 1:] if not word.startswith("-")), "~")
-            folder = None if folder is None or UNREADABLE.search(to) else os.path.join(folder, os.path.expanduser(to))
-        here, there = split_remote(line)
-        calls.append((spread(here), spread(there), folder, own))
+        if line == OPEN:
+            outer.append(folder)
+        elif line == CLOSE:
+            folder = outer.pop() if outer else folder
+        else:
+            line, own = unwrap(types, line, cwd)
+            here, there = split_remote(line)
+            head = here[program(here):]
+            if head and is_word(head[0], [*CHANGE, "popd"]):
+                to = next((word for word in head[1:] if not word.startswith("-") or word == "-"), "~")
+                lost = folder is None or UNREADABLE.search(to) or to == "-" or is_word(head[0], ["popd"])
+                folder = None if lost else os.path.join(folder, os.path.expanduser(to))
+            calls += [(spread(here), False, head[0] if head else "", folder, own)]
+            calls += [(spread(remote), True, "", None, own) for remote in there]
     result = {}
 
     def look(kind, definition):
@@ -356,8 +405,9 @@ def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | No
                 else:
                     first = parse(pattern)[0][0][0]
                     remote = is_word("ssh", first)
-                    found = [(m, at, own) for here, there, at, own in calls for m in matches(pattern, there if remote else here)
-                             if remote or not is_word(here[program(here)], TEXT) or is_word(here[program(here)], first)]
+                    found = [(match, at, own) for line, there, head, at, own in calls
+                             if there == remote and (not is_word(head, TEXT) or is_word(head, first))
+                             for match in matches(pattern, line)]
                 for match, at, own in found:
                     for name in keys(kind, definition, match, at):
                         if field == "start" or not any(covers(held, name) for held in own):
@@ -371,10 +421,17 @@ def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | No
     return [(name, pattern, starts) for (name, starts), pattern in result.items()]
 
 
+def is_ledger(line: list[str]) -> bool:
+    """Whether a line calls the ledger or the guard itself."""
+    start = program(line)
+    plain = [word for word in line[start:start + 6] if not word.startswith("-")][:4]
+    place = next((i for i, word in enumerate(plain) if is_word(word, ["ledger.py", "guard.py"])), None)
+    return place == 0 or place is not None and all(is_word(word, ["py", "python*", "uv", "run"]) for word in plain[:place])
+
+
 def unwrap(types: dict, line: list[str], cwd: str) -> tuple[list[str], list[str]]:
     """What a call of the ledger itself runs, with the keys it claims for that; any other line as it is."""
-    start = program(line)
-    if not any(is_word(word, ["ledger.py", "guard.py"]) for word in line[start:start + 2]):
+    if not is_ledger(line):
         return line, []
     if "--" not in line or "claim" not in line[:line.index("--")]:
         return [], []
