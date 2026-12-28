@@ -143,7 +143,7 @@ version.
   | A domain plugin that copies `hooks/` to its root and ships this skill under `skills/resource-coordination/` | `../skills/resource-coordination/scripts/guard.py` |
 
 - **One enforcing copy.** When several installed plugins ship the guard, the
-  [host file](../skills/resource-coordination/references/types.md#the-host-file)'s
+  [host file](../skills/resource-coordination/references/guard.md#which-copy-runs)'s
   `guard` key names the plugin whose copy enforces; every other copy exits
   silently. Without the key, every copy enforces.
 - **Copilot CLI** installs this plugin as a single skill (its `SKILL.md` is at the
@@ -157,14 +157,12 @@ version.
   `PreToolUse` entry with the same command: Copilot names them `<server>-<tool>`
   (`mcpx-hub-mcp__restart` behind a gateway called `mcpx`), not `mcp__...`, so its
   matcher is one regex per server, such as `mcpx-.*`. Check it with a call that a
-  registered type guards: a deny shows that the hook runs. Copilot sends
-  Claude-style payloads to these hooks, so the guard's log records the client as
-  `other`.
+  registered type guards: a deny shows that the hook runs.
 
-The ledger is at `~/.resource-ledger`. Update every client on a host together:
+The ledger is at `~/.resource-ledger-4`. Update every client on a host together:
 copies of the plugin on different versions may not coordinate.
 
-[guard-mode.md](../skills/resource-coordination/references/guard-mode.md) says
+[guard.md](../skills/resource-coordination/references/guard.md) says
 what the hook checks and how it reads a command;
 [types.md](../skills/resource-coordination/references/types.md) says how the
 resources it guards are registered.

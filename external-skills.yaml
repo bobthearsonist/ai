@@ -63,7 +63,7 @@ skills:
 
   - name: resource-coordination
     type: internal
-    description: Shared resource claims, FIFO runtime access, and pinned adapter execution
+    description: Shared resource claims, a fair queue, instance pools and a guard hook
 
   - name: local-worker
     type: internal
