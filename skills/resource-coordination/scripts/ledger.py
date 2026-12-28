@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -45,6 +46,9 @@ class Refused(Exception):
     def __init__(self, code: str, message: str, **data) -> None:
         super().__init__(message)
         self.code, self.data = code, data
+
+
+FAULTS = (Refused, OSError, ValueError, subprocess.SubprocessError)
 
 
 def now() -> str:
@@ -93,9 +97,10 @@ def write(root: pathlib.Path, state: dict) -> None:
 
 @contextlib.contextmanager
 def locked(root: pathlib.Path):
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name != "nt" and os.geteuid() == 0 != root.stat().st_uid:
+    if os.name != "nt" and os.geteuid() == 0 and (
+            root.exists() and root.stat().st_uid or os.environ.get("SUDO_UID")):
         raise Refused("Elevated", "Run this without sudo: files it makes would lock the other sessions out.")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     deadline = time.monotonic() + LOCK_SECONDS
     with open(root / "lock", "a+b") as stream:
         while True:
@@ -213,8 +218,12 @@ class Ledger:
         others = [c for c in state["claims"] if (c["session"] != want["session"] or want["run"] and "run" in c)
                   and any(clash(key, want["mode"], c["key"], c["mode"]) for key in want["keys"])]
         ahead = list(ahead_of(state["queue"], want))
+        # Who waits for a key of mine cannot be ahead of me on it.
+        behind = [key for key in want["keys"] if not any(
+            c["session"] == want["session"] and words.covers(c["key"], key) and c["mode"] in ("exclusive", want["mode"])
+            for c in state["claims"])]
         others += [w for w in ahead if (w["session"] != want["session"] or want["run"] and w["run"])
-                   and any(clash(key, want["mode"], other, w["mode"]) for key in want["keys"] for other in w["keys"])]
+                   and any(clash(key, want["mode"], other, w["mode"]) for key in behind for other in w["keys"])]
         if pool := want["pool"]:
             members = [{"instance": key, **item} for key, item in state["instances"].items() if item["pool"] == pool]
             members += [c for c in state["claims"] if c.get("slot") == pool]
@@ -223,11 +232,18 @@ class Ledger:
                 others += members + rivals
         return others
 
-    def deadlock(self, state: dict, blockers: list[dict]) -> bool:
+    def deadlock(self, state: dict, want: dict) -> bool:
         """Whether something this request waits for waits, in turn, for this session."""
-        def waited_for(found):  # a running command and an instance wait for nobody
-            return {b["session"] for b in found if "instance" not in b and not b.get("run")}
-        seen, pending = set(), waited_for(blockers)
+        def waited_for(request):  # nobody waits for a running command: it ends by itself
+            found = set()
+            for blocker in self.blockers(state, request):
+                if "instance" in blocker:
+                    found |= {c["session"] for c in state["claims"] if "run" not in c
+                              and words.overlap(c["key"], blocker["instance"])}
+                elif "processes" not in blocker and (blocker["session"], request["id"]) != (self.me(), want["id"]):
+                    found.add(blocker["session"])
+            return found
+        seen, pending = set(), waited_for(want)
         while pending:
             session = pending.pop()
             if session == self.me():
@@ -235,7 +251,7 @@ class Ledger:
             seen.add(session)
             for waiter in state["queue"]:
                 if waiter["session"] == session:
-                    pending |= waited_for(self.blockers(state, waiter)) - seen
+                    pending |= waited_for(waiter) - seen
         return False
 
     def acquire(self, names: list[str], mode: str, purpose: str, wait: float, grant, start: bool = False,
@@ -245,42 +261,56 @@ class Ledger:
         ``start`` asks only for a place in the pool of the key's type, ``run`` and ``slot`` for a command."""
         want = {"id": uuid.uuid4().hex, "session": self.me(), "mode": mode, "purpose": purpose, "since": now(),
                 "run": run, **procs.identify(os.getpid())}
-        deadline = time.monotonic() + wait
+        deadline, queued = time.monotonic() + wait, False
         while True:
-            with self.change() as state:
-                processes = state["sessions"].setdefault(self.me(), [])
-                if self.client not in processes:
-                    processes.append(self.client)
-                keys = [self.resolve(state, name) for name in names]
-                want["keys"] = [] if start else [
-                    key for key in keys if run or not self.holds(state, key, mode, runs=False)]
-                want["pool"] = state["types"][keys[0].partition(":")[0]]["pool"] if start else slot
-                if slot and slot not in state["pools"]:
-                    raise Refused("Invalid", f"No pool {slot!r}. Make it with `register --pool {slot} --size N`.",
-                                  pools=state["pools"])
-                blockers = self.blockers(state, want)
-                deadlock = bool(blockers) and self.deadlock(state, blockers)
-                state["queue"] = [w for w in state["queue"] if w["id"] != want["id"] or
-                                  (blockers and not deadlock and not unheld and time.monotonic() < deadline)]
-                if not blockers:
-                    return grant(state, keys)
-                unheld = [b["instance"] for b in blockers if "instance" in b
-                          and not any(words.overlap(c["key"], b["instance"]) for c in state["claims"])]
-                waiting = not deadlock and not unheld and time.monotonic() < deadline
-                if waiting and all(w["id"] != want["id"] for w in state["queue"]):
-                    state["queue"].append(dict(want))
-                self.forget(state)
-            if not waiting and unheld and not deadlock:
-                raise Refused("Unheld", "The pool is full, but nobody holds these instances, so no wait would end. "
-                              "Claim one, check it, and call `stopped` once it is gone. Ask the user before you stop "
-                              "one that was found running.", instances={k: state["instances"][k] for k in unheld})
-            if not waiting:
-                advice = "Those sessions wait for what you hold. Release it, then claim everything together." \
-                    if deadlock else "Wait for them with --wait SECONDS, or ask their sessions."
-                raise Refused("Deadlock" if deadlock else "Held", advice, blockers=[
+            late = time.monotonic() >= deadline
+            try:
+                with self.change() as state:
+                    if queued and all(w["id"] != want["id"] for w in state["queue"]):
+                        raise Refused("Cancelled", "This session released its place in the queue, or ended.")
+                    processes = state["sessions"].setdefault(self.me(), [])
+                    if self.client not in processes:
+                        processes.append(self.client)
+                    keys = [self.resolve(state, name) for name in names]
+                    want["keys"] = [] if start else [
+                        key for key in keys if run or not self.holds(state, key, mode, runs=False)]
+                    want["pool"] = state["types"][keys[0].partition(":")[0]]["pool"] if start else slot
+                    if slot and slot not in state["pools"]:
+                        raise Refused("Invalid", f"No pool {slot!r}. Make it with `register --pool {slot} --size N`.",
+                                      pools=state["pools"])
+                    blockers = self.blockers(state, want)
+                    if not blockers:
+                        state["queue"] = [w for w in state["queue"] if w["id"] != want["id"]]
+                        return grant(state, keys)
+                    refusal = self.refusal(state, want, blockers)
+                    if refusal or late:
+                        state["queue"] = [w for w in state["queue"] if w["id"] != want["id"]]
+                    elif not queued:
+                        state["queue"].append(dict(want))
+                        queued = True
+                    self.forget(state)
+            except Refused as error:
+                if error.code != "Busy" or late:
+                    raise
+                refusal = None
+            if refusal or late:
+                raise refusal or Refused("Held", "Wait for them with --wait SECONDS, or ask their sessions.", blockers=[
                     {k: b[k] for k in ("instance", "key", "keys", "mode", "session", "purpose", "since") if k in b}
                     for b in blockers])
             time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+
+    def refusal(self, state: dict, want: dict, blockers: list[dict]) -> Refused | None:
+        """Why waiting would not help, if it would not."""
+        if self.deadlock(state, want):
+            return Refused("Deadlock", "Those sessions wait for what you hold. Release it, then claim everything "
+                           "together.", sessions=sorted({b["session"] for b in blockers}))
+        unheld = {b["instance"]: state["instances"][b["instance"]] for b in blockers if "instance" in b
+                  and not any(words.overlap(c["key"], b["instance"]) for c in state["claims"])}
+        if unheld:
+            return Refused("Unheld", "The pool is full, but nobody holds these instances, so no wait would end. "
+                           "Claim one, check it, and call `stopped` once it is gone. Ask the user before you stop "
+                           "one that was found running.", instances=unheld)
+        return None
 
     def claim(self, names: list[str], shared: bool = False, purpose: str = "", wait: float = 0, run: str = "",
               slot: str | None = None) -> dict:
@@ -331,18 +361,18 @@ class Ledger:
         except OSError as error:
             settle()
             raise Refused("NotRun", f"Cannot start {command[0]}: {error}") from None
-        with contextlib.suppress(Refused, OSError):  # then only this process stands for the command
-            with self.change() as state:
-                for claim in state["claims"]:
-                    if claim.get("run") == run:
-                        claim["processes"].append(procs.identify(process.pid))
-        while True:
-            try:
-                code = process.wait()
-                break
-            except KeyboardInterrupt:  # the command got it too, and decides
-                continue
-        with contextlib.suppress(Refused, OSError):  # when this process ends, the claims do too, with a mark
+        code, recorded = None, False
+        while code is None:
+            with contextlib.suppress(KeyboardInterrupt):  # the command got it too, and decides
+                if not recorded:  # until then, only this process stands for the command
+                    with contextlib.suppress(*FAULTS), self.change() as state:
+                        for claim in state["claims"]:
+                            if claim.get("run") == run:
+                                claim["processes"].append(procs.identify(process.pid))
+                        recorded = True
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    code = process.wait(None if recorded else POLL_SECONDS)
+        with contextlib.suppress(*FAULTS):  # when this process ends, the claims do too, with a mark
             settle(f"its command failed with exit code {code}" if code else "")
         return code
 
@@ -463,6 +493,8 @@ class Ledger:
             return any(words.matches(pattern, words.split_remote(sample.split())[pattern.casefold().startswith("ssh ")])
                        for pattern in right for source in left
                        for sample in words.samples(source))
+        if not all(isinstance(other.get(field), list) for field in ("guard", "start")):
+            return False  # it cannot be read, and guards nothing
         mine, theirs = ([p for p in item["guard"] + item["start"] if not words.is_tool(p)] for item in (one, other))
         tools = {p.casefold() for p in one["guard"] if words.is_tool(p)}
         return hits(mine, theirs) or hits(theirs, mine) or any(p.casefold() in tools for p in other["guard"])
@@ -497,10 +529,11 @@ def ahead_of(queue: list[dict], want: dict):
 # Command line --------------------------------------------------------------
 
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    top = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     top.add_argument("--root", help=f"the ledger's folder (default {DEFAULT_ROOT})")
     top.add_argument("--session", help="your client's session ID, when the environment does not hold it")
-    sub = top.add_subparsers(dest="action", required=True)
+    sub = top.add_subparsers(dest="action", required=True, parser_class=functools.partial(
+        argparse.ArgumentParser, allow_abbrev=False))
     action = sub.add_parser("claim", help="take keys, all or none; with `-- command`, only while it runs")
     action.add_argument("keys", nargs="+", metavar="type:name")
     action.add_argument("--shared", action="store_true", help="rely on it, instead of changing it")
@@ -536,6 +569,9 @@ def parser() -> argparse.ArgumentParser:
 
 
 def perform(args, command: list[str]) -> dict | int:
+    for option in ("pool", "slot"):
+        if getattr(args, option, None):
+            setattr(args, option, getattr(args, option).strip().casefold())
     session = args.session or next(filter(None, map(os.environ.get, SESSION_VARIABLES)), None)
     ledger = Ledger(args.root, session, procs.client() if args.action in ("claim", "start") else None)
     if command and args.action != "claim":
@@ -583,7 +619,7 @@ def main() -> int:
         return 0
     except Refused as error:
         print(json.dumps({"ok": False, "code": error.code, "message": str(error), **error.data}, indent=1))
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         print(json.dumps({"ok": False, "code": "Failed", "message": f"{type(error).__name__}: {error}"}, indent=1))
     return NOT_RUN if command else 1
 

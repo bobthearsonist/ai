@@ -28,7 +28,7 @@ be read is skipped, and the others still count.
 
 ## When a session ends
 
-`session-end` releases everything the session holds, except the claims of commands
+`session-end` releases everything the session holds or waits for, except the claims of commands
 that still run.
 
 ## Which copy runs
@@ -40,7 +40,7 @@ says how the hook is delivered. A person can create
 `"none"` to switch the guard off. Never create or change that file yourself.
 
 Decisions are logged to `~/.local/state/resource-coordination/guard.log` with the
-key and pattern, never the command.
+type and pattern, never the command or the names in it.
 
 ## Settings for tests and unusual hosts
 

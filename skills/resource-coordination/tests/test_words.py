@@ -77,7 +77,12 @@ class CommandTests(unittest.TestCase):
         root = words.key("t", "/work", True)
         self.assertEqual([root], named("appctl run --project <dir=.>", "appctl run", ["dir"], True))
         self.assertEqual([root + "/a"], named("appctl run --project <dir=.>", "appctl run --project a", ["dir"], True))
-        self.assertEqual(["t:"], named("appctl run --project <dir=.>", "cd a && appctl run", ["dir"], True))
+        for command in ("cd a && appctl run", "bash -c 'cd a && appctl run'", "if x; then cd a; appctl run; fi"):
+            self.assertEqual([root + "/a"], named("appctl run --project <dir=.>", command, ["dir"], True), command)
+        self.assertEqual(["t:"], named("appctl run --project <dir=.>", "cd $X && appctl run", ["dir"], True))
+        for spelling in ("/work/a", "/work/a/", " /work/b/../a"):
+            self.assertEqual(root + "/a", words.key("t", spelling, True))
+        self.assertTrue(words.covers(words.key("t", "/", True), root))
 
     def test_several_parts(self):
         pattern, parts = "kubectl delete pod <name> -n <ns=default>", ("ns", "name")
@@ -93,9 +98,56 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([], named(pattern, {"domain": "light", "data": {"id": "a"}}, tool="mcp__hub__call"))
         self.assertEqual(["t:"], named(pattern, {"domain": "core"}, tool="mcp__hub__call"))
         self.assertEqual([], named(pattern, {"command": "x"}, tool="mcp__other__call"))
+        for data in ('{"id": "a"}', [{"id": "a"}]):
+            self.assertEqual(["t:a"], named(pattern, {"domain": "core", "data": data}, tool="mcp__hub__call"))
+        self.assertEqual(["t:"], named(pattern, {"domain": "core", "data": {"id": "a\nb"}}, tool="mcp__hub__call"))
+
+    def test_quoted_values_and_substitutions_stay_one_word(self):
+        self.check([("docker stop <name>", command, ["t:"]) for command in (
+            'docker stop "$(docker ps -q)"', "docker stop `docker ps -q`")])
+        self.check([("docker compose up|down", command, ["t:"]) for command in (
+            'docker compose -f "/a b/My Stuff/c.yml" up -d', "docker compose -f $(pwd)/c.yml up",
+            'docker compose -f "$(git rev-parse --show-toplevel)/c.yml" up')])
+        self.check([("docker stop <name>", "x=$((1 << b))\ndocker stop a", ["t:a"]),
+                    ("docker stop <name>", "if ($x) {docker stop a}", ["t:a"])])
+
+    def test_a_default_is_not_used_when_the_command_means_more(self):
+        self.check([("k3d cluster stop|delete <name=dev>", command, ["t:"]) for command in (
+            "k3d cluster delete --all", "k3d cluster stop -a", "k3d cluster list | xargs k3d cluster stop",
+            "k3d cluster stop $(k3d cluster list)")])
+        self.check([("box up <name=main> --name <name>", "box up --name a", ["t:a"]),
+                    ("k3d stop -c k3d-<name>", "k3d stop -c k3d-a", ["t:a"]),
+                    ("k3d stop -c k3d-<name>", "k3d stop -c prod", [])])
+
+    def test_the_target_of_ssh_is_found_among_its_options(self):
+        for options in ("", "-t ", "-tt -p 22 ", "-tp 22 ", "-p22 ", "-o BatchMode=yes ", "-oBatchMode=yes ", "-i k -J j "):
+            for remote in ("sudo docker stop a", "'cd /srv && docker stop a'"):
+                with self.subTest(options + remote):
+                    self.assertEqual(["t:h"], named("ssh <name> ... docker stop", f"ssh {options}h {remote}"))
+        self.check([("ssh <name> ... docker stop", f"ssh h <<'EOF' {rest}\ndocker stop a\nEOF", ["t:h"])
+                    for rest in ("2>&1 | tail", "| tail", "&& echo ok")])
+        self.check([("docker stop <name>", "ssh h <<EOF | tail\ndocker stop a\nEOF", []),
+                    ("docker stop <name>", 'bash -c "ssh h uptime; docker stop a"', ["t:a"]),
+                    ("systemctl restart <name>", "systemctl restart ssh", ["t:ssh"])])
+
+    def test_programs_that_handle_text(self):
+        self.check([("docker stop <name>", command, []) for command in (
+            "GIT_EDITOR=true git commit -m 'docker stop a'", "time git log --grep 'docker stop a'",
+            "for f in *; do grep 'docker stop a' $f; done", "sudo grep -r 'docker stop a' /", "jq '.x | docker stop a'",
+            "ssh h \"grep -r 'docker stop a' /srv\"", "curl -d 'docker stop a' http://x",
+            "ssh h 'cat > n.md' <<EOF\ndocker stop a\nEOF", "guard.py check 'docker stop a'")])
+        self.check([("git push origin <name>", "git push origin main", ["t:main"]),
+                    ("git worktree remove <name>", "sudo git worktree remove a", ["t:a"])])
+
+    def test_only_the_ledgers_own_call_is_exempt(self):
+        self.check([("docker stop <name>", command, ["t:a"]) for command in (
+            'bash -c "docker stop a && python3 /x/ledger.py release"', "docker stop a ledger.py".replace(" ledger.py", ""),
+            "bash <<E\ndocker stop a\nledger.py release\nE", "ledger.py release; docker stop a",
+            "ledger.py claim t:b --for 'fix t:a' -- docker stop a", "ledger.py claim t:a --shared --for x -- docker stop a")])
+        self.check([("docker stop <name>", "python3 ledger.py claim T:A --for x -- docker stop a", [])])
 
     def test_hostile_lines_do_not_raise(self):
-        for command in ("docker stop " + "$(" * 50000, "docker stop " + "\"'" * 50000, "bash -c \"" * 10000,
+        for command in ("docker stop " * 9000, "<<A " * 25000, "docker stop " + "$(" * 50000, "docker stop " + "\"'" * 50000, "bash -c \"" * 10000,
                         "docker stop " + " ".join(f"b{i}" for i in range(20000)), ";".join(["docker stop a"] * 7000)):
             named("docker stop <name>", command)
 

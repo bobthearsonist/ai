@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 import unittest.mock
 
@@ -63,6 +64,87 @@ class ASharedCheckoutCanBeBuilt(Case):
         b.claim([repo + "/src"])
 
 
+class QueuesUnderPressure(Case):
+    def test_many_waiters_all_get_their_turn_and_others_are_not_held_up(self):
+        a = self.session("a")
+        a.register("gateway", **GATEWAY)
+        a.register("box", **BOX)
+        env = {**os.environ, "RESOURCE_LEDGER_CLIENT_PID": str(os.getpid())}
+        runs = [subprocess.Popen([sys.executable, ledger.__file__, "--root", str(self.root), "--session", f"s{n}", "claim",
+                                  key, "--for", "x", "--wait", "120", "--", sys.executable, "-c", ""],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                for n, key in enumerate(["gateway:"] * 14 + ["box:free"])]
+        self.assertEqual([0] * 15, [run.wait() for run in runs])
+
+    def test_waiters_are_served_in_order(self):
+        a, b, c = map(self.session, "abc")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        second, third = (self.later(s.claim, ["gateway:"], wait=60) for s in (b, c))
+        a.release()
+        second()
+        self.assertEqual(["c"], [w["session"] for w in self.state()["queue"]])
+        b.release()
+        third()
+
+    def test_a_busy_lock_does_not_cost_a_waiter_its_place(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        with unittest.mock.patch.object(ledger, "LOCK_SECONDS", 0):
+            waiting = self.later(b.claim, ["gateway:"], wait=60)
+            with ledger.locked(self.root):
+                time.sleep(3 * ledger.POLL_SECONDS)
+            self.assertEqual(["b"], [w["session"] for w in self.state()["queue"]])
+        a.release()
+        waiting()
+
+    def test_release_and_session_end_cancel_a_wait(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        waiting = self.later(b.claim, ["gateway:"], wait=60)
+        b.release()
+        self.refused("Cancelled", waiting)
+        self.assertEqual([], self.state()["queue"])
+
+    def test_a_holder_is_not_behind_those_who_wait_for_it(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        waiting = self.later(b.claim, ["gateway:"], wait=60)
+        self.assertEqual(0, a.run([sys.executable, "-c", ""], ["gateway:"], purpose="mine"))
+        a.release()
+        waiting()
+
+    def test_circles_through_a_pool_or_a_queued_command_are_found(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.claim(["box:one"])
+        a.start("box:one")
+        b.claim(["box:two"])
+        waiting = self.later(b.start, "box:two", wait=60)
+        self.refused("Deadlock", a.claim, ["box:two"], wait=60)
+        b.release()
+        self.refused("Cancelled", waiting) if self.state()["queue"] == [] else self.fail("still queued")
+        b.claim(["box:two"])
+        waiting = self.later(a.claim, ["box:two"], run="x", wait=60)
+        self.refused("Deadlock", b.claim, ["box:one"], wait=60)
+        a.release()
+        self.refused("Cancelled", waiting)
+
+    def test_two_waits_of_one_session_are_no_circle(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.claim(["box:one"])
+        a.start("box:one")
+        b.claim(["box:two", "box:three"])
+        first, second = (self.later(b.start, name, wait=60) for name in ("box:two", "box:three"))
+        a.resize("boxes", 3, "room")
+        first()
+        second()
+
+
 class AnyResourceCanBeRegistered(Case):
     def test_registering_is_enough_to_guard_a_new_tool(self):
         a = self.session("a")
@@ -86,6 +168,10 @@ class AnyResourceCanBeRegistered(Case):
         a.remove("box")
 
     def test_a_pattern_that_cannot_work_is_refused(self):
+        self.session("a").register("gateway", **GATEWAY)
+        file = self.root / "state.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "types": {"bad": {"about": "x"}}}))
+        self.session("a").register("box", **BOX)
         for bad in ("docker", "docker stop <na", "docker stop <other>", "<name> stop"):
             with self.subTest(bad):
                 self.refused("Invalid", self.session("a").register, "box", about="x", guard=[bad])
@@ -114,6 +200,8 @@ class OneResourceHasOneName(Case):
     def test_spellings_of_a_key_are_one_key(self):
         a, b = self.session("a"), self.session("b")
         a.register("checkout", about="git checkouts", path=True)
+        for one, other in (("checkout:x", "checkout: x"), ("checkout:caf\u00e9", "checkout:cafe\u0301")):
+            self.assertEqual(a.resolve(self.state(), one), a.resolve(self.state(), other))
         real, link = self.root.parent / "repo", self.root.parent / "link"
         (real / "sub").mkdir(parents=True)
         try:
@@ -360,8 +448,10 @@ class TheGuardLocksNobodyOut(Case):
         self.session("a").register("gateway", **GATEWAY)
         self.guard("b", "TOKEN=hunter2 docker stop gateway")
         text = (self.root.parent / "guard.log").read_text()
-        self.assertIn('"gateway:"', text)
-        self.assertNotIn("hunter2", text)
+        self.assertIn("docker restart|stop|rm gateway", text)
+        self.guard("b", "docker stop gateway --token hunter3")
+        self.assertNotIn("hunter", (self.root.parent / "guard.log").read_text())
+        self.assertNotIn("hunter", text)
 
     def test_the_hook_launcher_finds_the_guard(self):
         if not shutil.which("sh"):

@@ -52,10 +52,12 @@ it. Words match ignoring case, and with a folder, `user@` or `.exe` around them.
 - `<name>` takes every further word. `<_>` names nothing: use it after an option
   that takes a value, or the value is read as a name.
 - An option followed by `<part>` may stand anywhere in the command.
-- A name that is missing or cannot be read (`$X`, a wildcard, `xargs`) needs a
+- A name that is missing or cannot be read (`$X`, a wildcard, `--all`, `xargs`) needs a
   claim on everything before it, up to the whole type.
 - What `ssh` runs is matched only by patterns that begin with `ssh`, and never
   by a pattern for this machine.
+- Programs that only handle text, such as `git`, `grep` or `cat`, match only patterns
+  that begin with that program.
 - An MCP pattern begins with the end of the tool's name, server included. Every
   argument it names must match; dots reach nested ones, and one matching list item
   is enough. Never put `<name>` on an argument that can hold a secret.

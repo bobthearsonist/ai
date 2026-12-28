@@ -100,6 +100,7 @@ reaches people, such as a household network or remote users.
 | `Deadlock` | They wait for what you hold: release it, then claim everything together |
 | `Unheld` | The pool is full of instances nobody holds: claim one, check it, and call `stopped` once it is gone |
 | `Overlap`, `Registered` | The resource already has a type: use it |
+| `Cancelled` | Your session released this wait: claim again if you still need it |
 | `Busy` | Retry. Never delete the lock |
 | `Failed` | The ledger is damaged or from another version: preserve it and ask the user |
 

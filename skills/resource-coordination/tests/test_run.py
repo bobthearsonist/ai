@@ -5,8 +5,10 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from support import Case, ledger, procs  # noqa: E402
@@ -78,6 +80,25 @@ class TheClaimLastsAsLongAsTheCommand(RunCase):
         file.unlink()
         self.assertEqual("its command was killed", waiting()["check"]["left"][0]["why"])
         self.assertIsNone(self.clients["a"].poll())
+
+    def test_the_command_is_recorded_even_when_the_ledger_was_busy_at_first(self):
+        b, file = self.session("b"), self.root.parent / "work"
+        file.touch()
+        real, calls = ledger.procs.identify, []
+
+        def failing(pid):
+            calls.append(pid)
+            if len(calls) == 3:  # after the request and its claim: the command
+                raise subprocess.TimeoutExpired("ps", 1)
+            return real(pid)
+        with unittest.mock.patch.object(ledger.procs, "identify", failing):
+            running = threading.Thread(target=b.run, args=([sys.executable, "-c", WORK, str(file), "0"], ["stack:one"]))
+            running.start()
+            while not any(len(c["processes"]) == 2 for c in self.state()["claims"]):
+                time.sleep(0.02)
+            file.unlink()
+            running.join()
+        self.assertEqual([], self.state()["claims"])
 
     @unittest.skipIf(os.name == "nt", "process groups")
     def test_a_killed_wrapper_and_command_block_nobody(self):

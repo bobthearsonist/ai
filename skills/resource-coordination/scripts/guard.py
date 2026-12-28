@@ -43,8 +43,8 @@ def enforces() -> bool:
 
 
 def log(session: str, tool: str, needed: list, denied: bool) -> None:
-    """Record a decision by key and pattern, to tune patterns with. Commands and
-    tool arguments may hold secrets, so they stay out, and with them the keys that arguments name."""
+    """Record a decision by type and pattern, to tune patterns with. Commands, tool arguments and the
+    names read from them may hold secrets, so they stay out."""
     path = Path(os.environ.get("RESOURCE_GUARD_LOG") or LOG).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,8 +52,8 @@ def log(session: str, tool: str, needed: list, denied: bool) -> None:
             path.replace(path.with_name(path.name + ".1"))
         with open(path, "a", encoding="utf-8") as stream:
             stream.write(json.dumps({"at": ledger.now(), "session": session, "tool": tool, "denied": denied,
-                                     "needs": [[None if words.is_tool(pattern) else key, pattern]
-                                               for key, pattern, _ in needed]}) + "\n")
+                                     "needs": sorted({(key.partition(":")[0], pattern) for key, pattern, _ in needed})
+                                     }) + "\n")
     except OSError:
         pass
 
@@ -127,7 +127,8 @@ def judge(session: str, tool: str, arguments: dict, cwd: str) -> dict | None:
         return warn(session, "; ".join(problems)) if problems else None
     if not session:
         return {"systemMessage": "Resource guard allowed a call unchecked: the hook got no session ID."}
-    held = [c["key"] for c in state["claims"] if c["session"] == session and c["mode"] == "exclusive"]
+    held = [c["key"] for c in state["claims"] if c["session"] == session and c["mode"] == "exclusive"
+            and "run" not in c]  # that one is for its own command
     missing = list(dict.fromkeys(key for key, _, _ in needed if not any(words.covers(own, key) for own in held)))
     unstarted = [key for key, _, starts in needed
                  if starts and not key.endswith(":") and key not in state["instances"]]

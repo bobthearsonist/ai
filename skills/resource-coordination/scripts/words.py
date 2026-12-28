@@ -9,25 +9,36 @@ from __future__ import annotations
 import fnmatch
 import functools
 import itertools
+import json
 import os
 import re
 import shlex
+import sys
+import unicodedata
 
 LIMIT = 100_000  # characters of a command that are read
 VALUES = 1_000   # values of one tool argument that are read
+PLACES = 100     # places in one command where a pattern is looked at; more need the whole type
 END = ";"        # stands for a separator inside quotes, where names stop but matching goes on
-READ = re.compile(r"""
-    (?P<quote>"(?:\\.|[^"\\])*"|'[^']*')
-  | (?P<comment>(?<!\S)\#[^\n]*)
-  | (?P<redirect>[&*]?\d*>{1,2}\s*(?:&[\d-]|[^\s;&|<>()'"`]+)|<\s*[^\s;&|<>()'"`]+)
-  | (?P<end>[;&|\n]+|\$\(|[()`]|(?<!\S)[{}](?!\S))
-  | (?P<word>(?:\\.|(?<=/)\$\([^()\n]*\)|[^\s;&|<>()'"`\\])+)
+SCRIPT = "\0"    # begins a heredoc that something runs
+SUBSTITUTION = r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`"
+QUOTE = r'"(?:\\.|[^"\\])*"' + r"|'[^']*'"
+READ = re.compile(rf"""
+    (?P<comment>(?<!\S)\#[^\n]*)
+  | (?P<redirect>[&*]?\d*>{{1,2}}\s*(?:&[\d-]|(?:{QUOTE}|[^\s;&|<>()'"`])+)|<\s*[^\s;&|<>()'"`]+)
+  | (?P<brace>(?<!\S)[{{}}](?!\S)|(?<!\S)\{{(?=[a-z]+\s))
+  | (?P<word>(?:{QUOTE}|{SUBSTITUTION}|\\.|[^\s;&|<>()'"`\\])+)
+  | (?P<end>[;&|\n]+|[()`])
 """, re.X | re.S)
+PIECE = re.compile(rf"(?P<quote>{QUOTE})|(?P<script>{SUBSTITUTION})|(?:\\.|[^'\"`$\\])+|.", re.S)
 HEREDOC = re.compile(r"""<<-?[ ]*(['"]?)([\w-]+)\1([^\n]*)\n(.*?)(?:\n[ \t]*\2(?=\s|$)|$)""", re.S)
-SHELLS = ["ssh", "sh", "bash", "zsh"]  # what runs its input
-TEXT = ["git", "gh", "echo", "printf", "grep", "rg"]  # what only handles words
+SHELLS = ["sh", "bash", "zsh", "dash", "pwsh", "powershell", "cmd", "su"]  # what runs a quoted text here
+PREFIXES = ["sudo", "env", "time", "timeout", "nohup", "nice", "exec", "command", "xargs", "do", "if", "then", "else",
+            "elif", "while", "until", "!", "&"]  # what may stand before a program
+TEXT = ["git", "gh", "echo", "printf", "grep", "rg", "ag", "sed", "awk", "jq", "cat", "tee", "curl"]  # handles words
+SSH_VALUES = "BbcDEeFIiJLlmOopQRSWw"  # the options of ssh that take a value
 SLOT = re.compile(r"([^<>]*)<(\w+)(?:=([^<>]*))?>")
-UNREADABLE = re.compile(r"[$*?{}%]")
+UNREADABLE = re.compile(r"[$*?{}%`\x00-\x1f]")
 
 
 class BadPattern(ValueError):
@@ -38,15 +49,20 @@ class BadPattern(ValueError):
 
 def key(kind: str, name: str, is_path: bool = False, cwd: str = "", aliases: dict | None = None) -> str:
     """The one key for a name, however it is spelled. ``aliases`` maps other names to the one keys use."""
+    name = unicodedata.normalize("NFC", name.strip())
     if is_path and name:
+        if os.name == "nt":  # Git Bash writes C:\\ as /c/
+            name = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", name)
         name = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(name))).replace("\\", "/")
+        return f"{kind.casefold()}:{name if sys.platform.startswith('linux') else name.casefold()}"
+    names = [part.strip() for part in name.split("/") if part.strip()]
     parts = [next((aliases[form] for form in forms(part) if form in aliases), part) if aliases else part
-             for part in name.split("/") if part]
+             for part in names]
     return f"{kind}:{'/'.join(parts)}".casefold()
 
 
 def covers(wide: str, narrow: str) -> bool:
-    return wide == narrow or narrow.startswith(wide if wide.endswith(":") else wide + "/")
+    return wide == narrow or narrow.startswith(wide if wide[-1] in ":/" else wide + "/")
 
 
 def overlap(one: str, other: str) -> bool:
@@ -56,35 +72,81 @@ def overlap(one: str, other: str) -> bool:
 # Commands ------------------------------------------------------------------
 
 def commands(text: str, depth: int = 0) -> list[list[str]]:
-    """The words of each command in a line. A quoted text belongs to the command around it."""
+    """The words of each command in a line, in order. What a shell runs here is a command of its own; a
+    quoted text that another program may run, such as `ssh`, belongs to that program's command."""
     text = text[:LIMIT].replace("\\\n", " ").replace("`\n", " ")
-    if not depth:
+    if not depth and text.count("<<") <= PLACES:
         text = HEREDOC.sub(heredoc, text)
     found: list[list[str]] = [[]]
-    inside: list[list[str]] = []  # a "$(...)" runs, whatever the command around it does with its output
     for match in READ.finditer(text):
-        word = match[0]
-        if match.lastgroup == "quote":
-            inner = re.sub(r'\\(["\\$`])', r"\1", word[1:-1]) if word[0] == '"' else word[1:-1]
-            for script in re.findall(r"\$\(([^()]*)\)", inner) if word[0] == '"' else ():
-                inside += commands(script, 4)
-            for index, words in enumerate(commands(inner, depth + 1) if depth < 4 else [inner.split()]):
-                found[-1] += [END, *words] if index else words
-        elif match.lastgroup == "end":
+        line = found[-1]
+        if match.lastgroup in ("end", "brace"):
             found.append([])
-        elif match.lastgroup == "word":
-            found[-1] += word.split("=", 1) if word.startswith("-") else [word]
-            if re.fullmatch("-[A-Za-z]{2,4}", word):
-                found[-1] += [f"-{letter}" for letter in word[1:]]  # `-af` is also `-a -f`
-    return [words for words in found if words and (depth or not is_word(words[0], TEXT))] + inside
+        if match.lastgroup != "word":
+            continue
+        word, whole, scripts = "", "", []
+        for piece in PIECE.finditer(match[0]):
+            part = piece[0]
+            if piece.lastgroup == "quote":
+                part = part[1:-1] if part[0] == "'" else re.sub(r'\\(["\\$`])', r"\1", part[1:-1])
+            whole += part
+            if piece.lastgroup == "script" or piece.lastgroup == "quote" and piece[0][0] == '"':
+                scripts += re.findall(SUBSTITUTION, part)
+                part = re.sub(SUBSTITUTION, "$", part)
+            word += part
+        start = program(line)
+        here = start < len(line) and is_word(line[start], SHELLS)
+        value = line and line[-1].startswith("-") and not (
+            here and re.fullmatch("-[a-z]*c|-command", line[-1], re.I))
+        if depth < 4 and re.search(r"[\s;&|]", word) and (word.startswith(SCRIPT) or not value and not (
+                start < len(line) and is_word(line[start], TEXT))):
+            inner = commands(whole.lstrip(SCRIPT), depth + 1)
+            if here:
+                found[-1:-1] = inner
+            else:
+                line += [part for words in inner for part in (END, *words)][1:]
+            continue
+        if word.startswith("--"):
+            line += word.split("=", 1)
+        elif word:
+            line.append(word if "{" in word else word.rstrip("}") or word)
+        for script in scripts if depth < 4 else ():
+            found[-1:-1] = commands(script.strip("$()`"), depth + 1)
+    return [words for words in found if words]
+
+
+def program(line: list[str]) -> int:
+    """Where a command's program stands: after assignments, `sudo` and the like, and their options."""
+    for i, word in enumerate(line):
+        if not (is_word(word, PREFIXES) or re.match(r"-|\w+=|\d+[smh]?$", word)):
+            return i
+    return len(line)
 
 
 def heredoc(match) -> str:
-    """A heredoc as one quoted text when a shell reads it; otherwise its text is dropped."""
+    """Move a heredoc to the command that runs it, as one quoted text, or drop it when nothing does."""
     _, _, after, body = match.groups()
     before = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()]
-    runs = any(is_word(word, SHELLS) for word in re.split(r"[\s;&|()]+", before + " " + after))
-    return f" {after} {shlex.quote(body) if runs else ''}\n"
+    if before.count("((") > before.count("))"):
+        return match[0]  # a shift, not a heredoc
+    body = f" {shlex.quote(SCRIPT + body + chr(10))} "
+    if runs_input(re.split(r"[;&|(]", before)[-1]):
+        return f"{body}{after}\n"
+    parts = re.split(r"([;&|]+)", after)
+    for i, part in enumerate(parts):
+        if runs_input(part):
+            parts[i] += body
+            break
+    return "".join(parts) + "\n"
+
+
+def runs_input(text: str) -> bool:
+    """Whether a command runs what it reads: a shell without a script, here or through `ssh`."""
+    line = (commands(text, 1) or [[]])[-1]
+    there = split_remote(line)[1]
+    line = there[2:] if there else line
+    rest = line[program(line):]
+    return bool(there and not rest) or bool(rest) and is_word(rest[0], SHELLS) and "-c" not in rest
 
 
 @functools.lru_cache(10_000)
@@ -102,15 +164,26 @@ def is_word(word: str, choices: list[str]) -> bool:
 
 
 def split_remote(line: list[str]) -> tuple[list[str], list[str]]:
-    """``(here, there)``: what a line runs on this machine, and its `ssh` call with the target's bare name."""
-    start = next((i for i, word in enumerate(line) if is_word(word, ["ssh"])), len(line))
-    there = line[start:]
-    for i, word in enumerate(there):
-        if target := re.fullmatch(r"(?:ssh://)?(?:[\w.$-]+@)?([\w.$-]+)(?::\d+)?/?", word):
-            if "@" in word or "://" in word:
-                there[i] = target[1]
-                break
-    return line[:start], there
+    """``(here, there)``: what a line runs on this machine, and `ssh`, its target's bare name and what runs there."""
+    for start, word in enumerate(line):
+        if not is_word(word, ["ssh"]):
+            continue
+        skip = False
+        for i in range(start + 1, len(line)):
+            option = re.fullmatch(r"-([A-Za-z]+)", line[i])
+            if skip or line[i].startswith("-"):
+                skip = not skip and bool(option) and option[1][-1] in SSH_VALUES and (
+                    not set(option[1][:-1]) & set(SSH_VALUES))
+                continue
+            target = re.sub(r"^ssh://|[^/@]*@|(?<=[\w.]):\d+/?$|/$", "", line[i])
+            return line[:start], ["ssh", target, *line[i + 1:]]
+    return line, []
+
+
+def spread(line: list[str]) -> list[str]:
+    """The line with joined options taken apart too: `-af` is also `-a -f`."""
+    return [part for word in line for part in (
+        word, *(f"-{letter}" for letter in word[1:] if re.fullmatch("-[A-Za-z]{2,4}", word)))]
 
 
 # Patterns ------------------------------------------------------------------
@@ -147,15 +220,28 @@ def reach(words: list[str], at: int):
             return
 
 
+def named(typed: list[str], prefix: str | None) -> list[str | None]:
+    """The names among typed words: those with the prefix, without it, and None for one that cannot be read."""
+    prefix = (prefix or "").casefold()
+    return [None if UNREADABLE.search(word) else word[len(prefix):] for word in typed
+            if UNREADABLE.search(word) or word.casefold().startswith(prefix)]
+
+
 def matches(pattern: str, words: list[str]) -> list[dict]:
     """Every place the pattern matches, as ``{part: names}``; None stands for a name that is missing."""
     steps, flags = parse(pattern)
     used: set[int] = set()
     fixed: dict = {}
-    for choices, (_, part, default) in flags:
+    # With these, a command without a name acts on more than its default.
+    many = any(word in ("--all", "-a", "xargs") for word in words)
+    for choices, (prefix, part, default) in flags:
         spots = [i for i, word in enumerate(words[:-1]) if word.startswith("-") and is_word(word, choices)]
         used.update(spots, (i + 1 for i in spots))
-        fixed[part] = [words[i + 1] for i in spots] or [default]
+        given = named([words[i + 1] for i in spots], prefix)
+        if spots and not given:
+            return []
+        fixed[part] = given or fixed.get(part) or [default]
+    flagged = {slot[1] for choices, slot in flags if any(is_word(word, choices) for word in words)}
     last = max(i for i, step in enumerate(steps) if step[0])
     ends: dict[int, dict] = {-1: fixed}  # where the steps so far can end, with the parts they named
     for choices, slot, loose in steps[:last + 1]:
@@ -175,6 +261,8 @@ def matches(pattern: str, words: list[str]) -> list[dict]:
         if not ends:
             return []
     slots, found = [step[1] for step in steps[last + 1:]], []
+    if len(ends) > PLACES:
+        return [{}]
     for end, parts in ends.items():
         stop = next((i for i in range(end + 1, len(words)) if words[i] == END), len(words))
         if "--help" in words[end + 1:stop]:
@@ -183,11 +271,11 @@ def matches(pattern: str, words: list[str]) -> list[dict]:
         parts = dict(parts)
         for index, (prefix, part, default) in enumerate(slots):
             mine = typed[index:] if index == len(slots) - 1 else typed[index:index + 1]
-            kept = [w[len(prefix):] for w in mine if w.casefold().startswith(prefix.casefold())]
-            unread = [None for w in mine if UNREADABLE.search(w)]
-            if mine and not kept and not unread:
+            given = named(mine, prefix)
+            if mine and not given:
                 break  # it names only things without the prefix
-            parts[part] = kept + unread or [default]
+            given += [name for name in parts.get(part, []) if name is not None and part in flagged]
+            parts[part] = given or [None if many else default]
         else:
             found.append(parts)
     return found
@@ -201,32 +289,43 @@ def tool_matches(pattern: str, tool: str, arguments: dict) -> list[dict]:
     parts = {}
     for condition in conditions:
         path, _, wanted = condition.partition("=")
-        value = arguments
-        for step in path.split("."):
-            value = value.get(step) if isinstance(value, dict) else None
-        values = value[:VALUES] if isinstance(value, list) else str(value)[:LIMIT].split(",")[:VALUES]
-        values = [str(v).strip() for v in values]
-        slot = SLOT.fullmatch(wanted)
-        if slot:
-            parts[slot[2]] = [slot[3]] if value is None else values
-        elif value is None or not any(is_word(v, wanted.casefold().split("|")) for v in values):
+        values = dig(arguments, path.split("."))
+        if slot := SLOT.fullmatch(wanted):
+            parts[slot[2]] = named(values, slot[1]) or [None if values else slot[3]]
+            if values and slot[1] and parts[slot[2]] == [None]:
+                return []
+        elif not any(is_word(value, wanted.casefold().split("|")) for value in values):
             return []
     return [parts]
+
+
+def dig(value, path: list[str]) -> list[str]:
+    """The texts at a dotted path, through lists and JSON kept as text."""
+    if isinstance(value, str) and path and value.lstrip()[:1] in ("{", "["):
+        try:
+            value = json.loads(value[:LIMIT])
+        except ValueError:
+            return []
+    if isinstance(value, list):
+        return [text for item in value[:VALUES] for text in dig(item, path)]
+    if path:
+        return dig(value.get(path[0]), path[1:]) if isinstance(value, dict) else []
+    return [] if value is None else [text.strip() for text in str(value)[:LIMIT].split(",")[:VALUES]]
 
 
 def is_tool(pattern: str) -> bool:
     return "__" in pattern.split()[0]
 
 
-def keys(kind: str, definition: dict, found: dict, cwd: str, moved: bool) -> list[str]:
+def keys(kind: str, definition: dict, found: dict, cwd: str | None) -> list[str]:
     """The keys a match names. A part that cannot be read widens the key to everything before it."""
     result = []
     for values in itertools.product(*(found.get(part, [None]) for part in definition["parts"])):
         readable = list(itertools.takewhile(lambda v: v is not None and not UNREADABLE.search(v), values))
         name = "/".join(readable)
-        if definition["path"] and moved and not os.path.isabs(os.path.expanduser(name)):
-            name = ""  # a `cd` earlier in the line decides which folder this is
-        result.append(key(kind, name, definition["path"], cwd, definition["aliases"]))
+        if definition["path"] and cwd is None and not os.path.isabs(os.path.expanduser(name)):
+            name = ""  # an earlier `cd` went to a folder that cannot be read
+        result.append(key(kind, name, definition["path"], cwd or "", definition["aliases"]))
     return result
 
 
@@ -237,31 +336,31 @@ def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | No
     A definition that cannot be read is skipped and named in ``problems``, so it never disables the rest."""
     text = arguments.get("command")
     shell = tool.casefold() in ("bash", "powershell", "monitor")
-    lines = commands(text) if shell and isinstance(text, str) else []
-    own = {}  # the keys a line claims for the command it runs, by the line's index
-    for index, line in enumerate(lines):
-        if any(is_word(word, ["ledger.py"]) for word in line):
-            split = line.index("--") if "--" in line and "claim" in line else len(line)
-            own[index] = [] if "--shared" in line[:split] else [
-                key(kind, name, types[kind]["path"], cwd, types[kind]["aliases"]) for kind, colon, name in
-                (word.partition(":") for word in line[:split]) if colon and kind in types]
-            lines[index] = line[split + 1:]
-    moved = any(is_word(line[0], ["cd", "pushd", "set-location"]) for line in lines if line)
-    split = [split_remote(line) for line in lines]
+    calls = []  # (here, there, the folder it runs in, the keys its own line claims for it)
+    folder: str | None = cwd
+    for line in commands(text) if shell and isinstance(text, str) else []:
+        line, own = unwrap(types, line, cwd)
+        start = program(line)
+        if line[start:] and is_word(line[start], ["cd", "pushd", "chdir", "set-location"]):
+            to = next((word for word in line[start + 1:] if not word.startswith("-")), "~")
+            folder = None if folder is None or UNREADABLE.search(to) else os.path.join(folder, os.path.expanduser(to))
+        here, there = split_remote(line)
+        calls.append((spread(here), spread(there), folder, own))
     result = {}
 
     def look(kind, definition):
         for field in ("guard", "start"):
             for pattern in definition[field]:
                 if is_tool(pattern):
-                    found = [] if shell else [(match, []) for match in tool_matches(pattern, tool, arguments)]
+                    found = [] if shell else [(m, cwd, []) for m in tool_matches(pattern, tool, arguments)]
                 else:
-                    remote = is_word("ssh", parse(pattern)[0][0][0])
-                    found = [(match, own.get(i, [])) for i, sides in enumerate(split)
-                             for match in matches(pattern, sides[remote])]
-                for match, claimed in found:
-                    for name in keys(kind, definition, match, cwd, moved):
-                        if field == "start" or not any(covers(held, name) for held in claimed):
+                    first = parse(pattern)[0][0][0]
+                    remote = is_word("ssh", first)
+                    found = [(m, at, own) for here, there, at, own in calls for m in matches(pattern, there if remote else here)
+                             if remote or not is_word(here[program(here)], TEXT) or is_word(here[program(here)], first)]
+                for match, at, own in found:
+                    for name in keys(kind, definition, match, at):
+                        if field == "start" or not any(covers(held, name) for held in own):
                             result[name, field == "start"] = pattern
     for kind, definition in types.items():
         try:
@@ -270,6 +369,21 @@ def needs(types: dict, tool: str, arguments: dict, cwd: str, problems: list | No
             if problems is not None:
                 problems.append(f"type {kind} cannot be read and guards nothing ({error})")
     return [(name, pattern, starts) for (name, starts), pattern in result.items()]
+
+
+def unwrap(types: dict, line: list[str], cwd: str) -> tuple[list[str], list[str]]:
+    """What a call of the ledger itself runs, with the keys it claims for that; any other line as it is."""
+    start = program(line)
+    if not any(is_word(word, ["ledger.py", "guard.py"]) for word in line[start:start + 2]):
+        return line, []
+    if "--" not in line or "claim" not in line[:line.index("--")]:
+        return [], []
+    split = line.index("--")
+    call = line[line.index("claim") + 1:split]
+    named_keys = itertools.takewhile(lambda word: not word.startswith("-"), call)
+    own = [key(kind, name, types[kind.casefold()]["path"], cwd, types[kind.casefold()]["aliases"])
+           for kind, colon, name in (word.partition(":") for word in named_keys) if colon and kind.casefold() in types]
+    return line[split + 1:], [] if "--shared" in call else own
 
 
 def samples(pattern: str) -> list[str]:

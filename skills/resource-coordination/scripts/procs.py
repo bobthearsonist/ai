@@ -98,11 +98,11 @@ else:
     def starts(pids):
         if not pids:
             return {}
-        result, found = _ps("-o", "pid=,stat=,lstart=", "-p", ",".join(map(str, pids))), {}
+        result, found = _ps("-o", "pid=,stat=,lstart=", *(["-p", str(pids[0])] if len(pids) == 1 else ["-ax"])), {}
         if result.stderr.strip():
             raise OSError(result.stderr.strip())
         for pid, state, *when in map(str.split, result.stdout.splitlines()):
-            if "Z" not in state:
+            if int(pid) in pids and "Z" not in state:
                 found[int(pid)] = calendar.timegm(time.strptime(" ".join(when), "%a %b %d %H:%M:%S %Y"))
         return found
 
@@ -127,7 +127,10 @@ def client():
         if value.isdigit() and int(value) in starts([int(value)]):
             return identify(int(value))
     table, chain, pid = _table(), [], os.getppid()
+    born = starts(list(table)) if os.name == "nt" else {}  # elsewhere a parent that ended is never named
     while pid > 1 and pid in table and pid not in [item[0] for item in chain]:
+        if chain and (born.get(pid) or 0) > (born.get(chain[-1][0]) or born.get(pid) or 0):
+            break  # newer than its child: the PID was used again
         name = table[pid][1].casefold()
         chain.append((pid, name[:-4] if name.endswith(".exe") else name))
         pid = table[pid][0]
