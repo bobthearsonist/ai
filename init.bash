@@ -43,7 +43,7 @@ _opencode_use() {
     
     # Get npm version
     _get_npm_version() {
-        local npm_bin="/c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode"
+        local npm_bin="/c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode.exe"
         if [[ -f "$npm_bin" ]]; then
             # Try to extract version from package.json
             local pkg_dir=$(dirname "$npm_bin")/../
@@ -191,10 +191,10 @@ opencode() {
         else
             echo "[opencode] Warning: Worktree not found at $worktree_path, falling back to npm release" >&2
             rm -f "$config"
-            run_cmd=(node /c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode)
+            run_cmd=(/c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode.exe)
         fi
     else
-        run_cmd=(node /c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode)
+        run_cmd=(/c/nvm4w/nodejs/node_modules/opencode-ai/bin/opencode.exe)
     fi
 
     # Share one session DB across all channels (release, dev, local, etc.)
@@ -224,7 +224,6 @@ opencode() {
 
         env "${env_vars[@]}" "${run_cmd[@]}" "${project_arg[@]}" "$@"
     else
-        # Fall back to context-lens CLI (starts its own servers + mitmproxy)
-        context-lens --no-open opencode "${project_arg[@]}" "$@"
+        "${run_cmd[@]}" "${project_arg[@]}" "$@"
     fi
 }
