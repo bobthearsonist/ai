@@ -324,17 +324,17 @@ commands:
     # (OpenCode, Copilot, Kilo) keep the ask.
     - "rm*"     # not-claude
     - "rmdir*"  # not-claude
-    - "del*"
-    - "rd*"
+    - "del*"    # not-claude
+    - "rd*"     # not-claude
     - "mv*"  # not-claude
     - "move*"  # not-claude
     - "cp*"     # not-claude
-    - "copy*"
+    - "copy*"   # not-claude
     - "mkdir*"  # not-claude
     - "touch*"  # not-claude
     - "chmod*"  # not-claude
-    - "chown*"
-    - "chgrp*"
+    - "chown*"  # not-claude
+    - "chgrp*"  # not-claude
     - "kill*"  # not-claude
     - "pkill*"
     - "killall*"
