@@ -30,6 +30,17 @@
         "url": "https://github.com/bobthearsonist/ai.git",
         "path": "skills/resource-coordination"
       }
+    },
+    {
+      "name": "status-board",
+      "description": "Status board for a body of work: one page of cards in delivery order, with statuses read from Azure DevOps and GitHub",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai-catalogue.git",
+        "path": "skills/status-board"
+      },
+      "strict": false,
+      "skills": ["./"]
     }
   ]
 }
