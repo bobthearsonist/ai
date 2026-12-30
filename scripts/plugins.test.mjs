@@ -4,7 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,11 +31,13 @@ case "$*" in
 esac
 `;
 
-function run({ claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'published', settings = true }) {
+function run({
+  claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'published', settings = true, claudeSettings,
+}) {
   const root = mkdtempSync(join(tmpdir(), 'plugins-test-'));
   try {
     const home = join(root, 'home');
-    for (const dir of ['scripts', 'bin', 'home/.copilot', 'tool/.claude-plugin']) {
+    for (const dir of ['scripts', 'bin', 'home/.copilot', 'home/.claude', 'tool/.claude-plugin']) {
       mkdirSync(join(root, dir), { recursive: true });
     }
     for (const name of ['plugins.sh', 'doctor.sh']) cpSync(join(scripts, name), join(root, 'scripts', name));
@@ -44,6 +48,12 @@ function run({ claude = [wanted], copilot = [], enabledPlugins = {}, mode = 'pub
     writeFileSync(join(root, 'claude-list.json'), JSON.stringify(claude));
     writeFileSync(join(root, 'copilot-list.json'), typeof copilot === 'string' ? copilot : JSON.stringify(copilot));
     if (settings) writeFileSync(join(home, '.copilot', 'settings.json'), JSON.stringify({ enabledPlugins }));
+    if (claudeSettings) {
+      const file = join(home, '.claude', 'settings.json');
+      const shared = join(root, 'shared.json');
+      writeFileSync(claudeSettings === 'link' ? shared : file, '{}');
+      if (claudeSettings === 'link') symlinkSync(shared, file);
+    }
     writeFileSync(join(root, 'tool', '.claude-plugin', 'plugin.json'), '{"name":"tool"}');
     writeFileSync(join(root, 'local.yaml'), [
       `dev_marketplace: { name: local, root: "${root}" }`,
@@ -137,4 +147,11 @@ test('keeps a direct install and disables an unwanted marketplace copy', { skip 
 test('sees a direct install when Copilot has no settings file', { skip }, () => {
   const { doctor } = run({ copilot: [direct], settings: false });
   assert.match(doctor.output, /OK +Copilot loads tool \(direct install\)/);
+});
+
+test('warns while the Claude Code settings are a link', { skip }, () => {
+  assert.match(run({ claudeSettings: 'link', ...inCopilot }).doctor.output, /WARN \S+\/\.claude\/settings\.json is a symlink/);
+  const { output } = run({ claudeSettings: 'file', ...inCopilot }).doctor;
+  assert.match(output, /OK +Claude Code settings are local to this machine/);
+  assert.doesNotMatch(output, /is a symlink/);
 });
