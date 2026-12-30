@@ -187,6 +187,15 @@ if command -v opencode >/dev/null 2>&1; then
     check_client_link "OpenCode skills" "$HOME/.config/opencode/skills" "skills" "back it up before replacing"
 fi
 
+# Claude Code saves plugin, marketplace and model choices to this file, so a link into a
+# repository hands this machine's choices to every machine that shares it.
+claude_settings="$HOME/.claude/settings.json"
+if [[ -L "$claude_settings" ]]; then
+    warn "$claude_settings is a symlink, so this machine's plugin choices reach every machine that shares it; make it a local file (docs/permissions.md)"
+elif [[ -f "$claude_settings" ]]; then
+    ok "Claude Code settings are local to this machine"
+fi
+
 if $plugins_configured; then
     dev_root=$(yq e '.dev_marketplace.root // ""' local.yaml)
     [[ -n "$dev_root" ]] && dev_root=$(to_posix "$(expand_home "$dev_root")")

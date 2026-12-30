@@ -74,6 +74,9 @@ It leaves two kinds of copy alone:
   the marketplace copy is enabled too, `plugins.sh` reports the direct install as a
   conflict for you to uninstall.
 
+Claude Code records these choices in `~/.claude/settings.json`, so they stay on this machine only when that
+file is [local rather than a link](permissions.md#claude-code-settings-shared-and-per-machine).
+
 It only acts on differences, so re-running it is safe. Run `./scripts/doctor.sh`
 to check the result: it fails when a client enables two copies of one plugin.
 

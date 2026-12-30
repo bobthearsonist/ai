@@ -344,6 +344,12 @@
       "mcp__mcpx__fantastical__modifyCalendarItem": { "*": "ask" },
       "mcp__mcpx__fantastical__deleteCalendarItem": { "*": "ask" },
     },
+    // Preferences every machine shares, merged into ~/.claude/settings.json. Keep plugins and
+    // marketplaces out: each machine picks its own (docs/permissions.md).
+    "autoMemoryEnabled": false,
+    "cleanupPeriodDays": 3650,
+    "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1" },
+    "outputStyle": "Explanatory",
   },
 
   "opencode": {
