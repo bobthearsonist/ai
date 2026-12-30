@@ -54,7 +54,7 @@ collections:
     #
     # Don't link a file its client writes to, such as Claude Code's
     # settings.json: one machine's plugin and model choices would reach every
-    # machine that shares it. See docs/permissions.md.
+    # machine that shares it. See docs/claude-code-settings.md.
     links:
       # === Example: read-only scripts referenced from settings.json ===
       # statusLine.command and hook commands are paths, not payloads —

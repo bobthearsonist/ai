@@ -118,6 +118,8 @@ cmd /c mklink /J "$env:USERPROFILE\.claude\agents" "$env:USERPROFILE\AI\agents-w
 
 Claude Code loads plugins, so it reads the `*-without-plugins` views: skills and agents that a configured plugin already delivers would otherwise load twice. See [Plugins](plugins.md).
 
+Set up `~/.claude/settings.json` with [Claude Code settings](claude-code-settings.md#set-up-a-machine).
+
 If `~/.claude/skills` already exists as a real directory, move it aside first and keep it as a backup until migration is verified.
 
 ## OpenCode

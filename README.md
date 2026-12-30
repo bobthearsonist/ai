@@ -49,6 +49,7 @@ mkdir -p ~/.claude ~/.copilot ~/.config/opencode
 - **Bring existing local skills under this workflow:** [Migration guide](docs/migration-guide.md)
 - **Configure `local.yaml` collections:** [Collections reference](docs/collections.md)
 - **Point AI clients at synced skills:** [Client support](docs/client-support.md)
+- **Set up Claude Code settings on a new or existing machine:** [Claude Code settings](docs/claude-code-settings.md)
 - **Develop plugins and choose dev or published copies:** [Plugins](docs/plugins.md)
 - **Add or improve a shared skill:** [Contributing](CONTRIBUTING.md)
 - **Understand the repo layout:** [Skills and agents architecture](docs/skills-agents-architecture.md)
