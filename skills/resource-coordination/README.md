@@ -132,7 +132,9 @@ The CLI works without the guard. To get the guard hook, see
 
 ## What it does not do
 
-- It covers one machine. Sessions on other machines, or inside WSL, use their own ledgers.
+- It covers one machine. Sessions on other machines, in containers or inside WSL use their own ledgers. If
+  containers do share a ledger's folder, claims hold between them, but the claim of a container that died
+  stays until a person clears it, because no other container can see that it is gone.
 - It is cooperative: it works when sessions claim what they use.
 - The guard checks shell commands and MCP tool calls, not file edits.
 - It is not a security boundary. A command hidden in a script or an alias gets past the guard.

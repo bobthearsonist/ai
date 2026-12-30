@@ -370,12 +370,33 @@ class DeadSessionsNeverBlock(Case):
         a = self.session("a")
         self.assertEqual([a.client], procs.running([a.client, {**a.client, "started": 1}]))
 
+    def test_a_session_in_another_container_or_machine_counts_as_running(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.client["space"] = "pid:[1] elsewhere"
+        a.claim(["gateway:"])
+        self.kill("a")
+        self.refused("Held", b.claim, ["gateway:"])
+        a.release()
+        b.claim(["gateway:"])
+
+    def test_the_client_can_be_the_first_process_of_a_container(self):
+        shell, agent = 999_999, os.getpid()
+        table = {shell: (agent, "sh"), agent: (0, "claude")}
+        with unittest.mock.patch.object(procs, "_table", lambda: table), \
+                unittest.mock.patch.object(os, "getppid", lambda: shell), unittest.mock.patch.dict(os.environ):
+            for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
+                os.environ.pop(name, None)
+            self.assertEqual(agent, procs.client()["pid"])
+        self.refused("NoClient", ledger.Ledger(self.root, "x", {"pid": 0, "started": None, "space": ""}).claim, ["a:"])
+
     def test_a_process_that_cannot_be_read_counts_as_running(self):
         def broken(_):
             raise OSError("no process table")
         original, procs.starts = procs.starts, broken
         self.addCleanup(setattr, procs, "starts", original)
-        self.assertEqual([{"pid": 1, "started": 1}], procs.running([{"pid": 1, "started": 1}]))
+        record = {"pid": 1, "started": 1, "space": procs.SPACE}
+        self.assertEqual([record], procs.running([record]))
 
     def test_a_killed_wait_leaves_the_queue(self):
         a = self.session("a")

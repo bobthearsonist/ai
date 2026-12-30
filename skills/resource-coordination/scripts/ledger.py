@@ -263,6 +263,9 @@ class Ledger:
         ``start`` asks only for a place in the pool of the key's type, ``run`` and ``slot`` for a command."""
         want = {"id": uuid.uuid4().hex, "session": self.me(), "mode": mode, "purpose": purpose, "since": now(),
                 "run": run, **procs.identify(os.getpid())}
+        if self.client["started"] is None:  # such as `docker exec CONTAINER python ledger.py`
+            raise Refused("NoClient", "No lasting process stands for this session, so its claim would vanish at once. Set "
+                          "RESOURCE_LEDGER_CLIENT_PID to the PID of your agent.")
         deadline, queued = time.monotonic() + wait, False
         while True:
             late = time.monotonic() >= deadline
