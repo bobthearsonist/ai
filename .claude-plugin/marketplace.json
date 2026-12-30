@@ -41,6 +41,15 @@
       },
       "strict": false,
       "skills": ["./"]
+    },
+    {
+      "name": "usage-gate",
+      "description": "Stops Claude Code at 90% of the 5-hour or weekly usage limit, so you decide what the rest goes to",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai-catalogue.git",
+        "path": "plugins/usage-gate"
+      }
     }
   ]
 }
