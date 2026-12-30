@@ -2,10 +2,12 @@
 
 A process is its PID and start time, so a reused PID is never mistaken for it. A process whose
 state cannot be read counts as running: dropping a live session's claims is the worse mistake.
+That includes every process of another container or machine that shares the ledger's folder.
 """
 from __future__ import annotations
 
 import calendar
+import contextlib
 import os
 import subprocess
 import sys
@@ -15,6 +17,22 @@ CLIENTS = {"claude", "copilot", "codex", "opencode", "goose"}
 # Programs that can stand between a client and this script and end before the client does.
 WRAPPERS = {"sh", "bash", "zsh", "dash", "fish", "pwsh", "powershell", "cmd", "py", "uv", "env", "timeout",
             "gtimeout", "nohup", "sudo", "gsudo", "xargs", "time", "nice", "make", "conhost", "wsl", "script"}
+
+INITS = {"init", "systemd", "launchd", "tini", "docker-init", "catatonit"}  # they outlive every client
+
+
+def _space() -> str:
+    """Where this process's PIDs mean something: the machine and, on Linux, the container."""
+    found = []
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(OSError):
+            found.append(os.readlink("/proc/self/ns/pid"))
+        with contextlib.suppress(OSError):
+            found.append(open("/etc/machine-id", encoding="ascii").read().strip())
+    return " ".join(found)
+
+
+SPACE = _space()
 
 if os.name == "nt":
     import ctypes
@@ -98,11 +116,11 @@ else:
     def starts(pids):
         if not pids:
             return {}
-        result, found = _ps("-o", "pid=,stat=,lstart=", "-p", ",".join(map(str, pids))), {}
+        result, found = _ps("-o", "pid=,stat=,lstart=", *(["-p", str(pids[0])] if len(pids) == 1 else ["-ax"])), {}
         if result.stderr.strip():
             raise OSError(result.stderr.strip())
         for pid, state, *when in map(str.split, result.stdout.splitlines()):
-            if "Z" not in state:
+            if int(pid) in pids and "Z" not in state:
                 found[int(pid)] = calendar.timegm(time.strptime(" ".join(when), "%a %b %d %H:%M:%S %Y"))
         return found
 
@@ -110,14 +128,14 @@ else:
 def running(records):
     """The records, each with a ``pid`` and ``started``, whose process still runs."""
     try:
-        now = starts(sorted({record["pid"] for record in records}))
+        now = starts(sorted({record["pid"] for record in records if record["space"] == SPACE}))
     except (OSError, ValueError, subprocess.SubprocessError):
         return list(records)
-    return [r for r in records if r["pid"] in now and now[r["pid"]] in (None, r["started"])]
+    return [r for r in records if r["space"] != SPACE or r["pid"] in now and now[r["pid"]] in (None, r["started"])]
 
 
 def identify(pid):
-    return {"pid": pid, "started": starts([pid]).get(pid)}
+    return {"pid": pid, "started": starts([pid]).get(pid), "space": SPACE}
 
 
 def client():
@@ -127,10 +145,14 @@ def client():
         if value.isdigit() and int(value) in starts([int(value)]):
             return identify(int(value))
     table, chain, pid = _table(), [], os.getppid()
-    while pid > 1 and pid in table and pid not in [item[0] for item in chain]:
+    born = starts(list(table)) if os.name == "nt" else {}  # elsewhere a parent that ended is never named
+    while pid > 0 and pid in table and pid not in [item[0] for item in chain]:
+        if chain and (born.get(pid) or 0) > (born.get(chain[-1][0]) or born.get(pid) or 0):
+            break  # newer than its child: the PID was used again
         name = table[pid][1].casefold()
         chain.append((pid, name[:-4] if name.endswith(".exe") else name))
         pid = table[pid][0]
+    chain = [item for item in chain if item[1] not in INITS]
     known = [pid for pid, name in chain if name in CLIENTS]
     others = [pid for pid, name in chain if name not in WRAPPERS and not name.startswith("python")]
     outermost = [chain[-1][0] if chain else os.getppid()]  # a guess, but without one nobody could claim

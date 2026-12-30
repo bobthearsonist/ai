@@ -4,9 +4,10 @@ Goal: bring `skills/resource-coordination` back to a small engine, by removing
 features rather than compressing code. Resources stay data that sessions
 register; no resource ever needs a code or file change.
 
-Today `scripts/` has 4,672 lines, and the first version had 2,516. The prototype
-in `skills/resource-coordination/prototype/` has under 1,150, against a target of
-1,300. Nothing is broken today, so the current version stays in use until step 4.
+The old `scripts/` had 4,672 lines, and the first version 2,516. The new one has
+1,400. The target was 1,300: more than 200 lines fix what two independent
+reviews proved, and cutting them would break requirements again. The old version
+stays in use everywhere until step 5.
 
 ## Requirements
 
@@ -81,7 +82,7 @@ smaller answers that failure and has a test.
 | Reading substitutions, heredocs, comments and joined flags | Each form was missed once | Kept for the forms that failed, not in general |
 | A type's `generation` | Two sessions changing one type | Kept |
 | `report` and unmanaged instances | Instances started outside the ledger | Smaller: `start --running` |
-| Refusing a ledger from another host | In the first version. It locked every session out when macOS changed its host name | Cut |
+| Refusing a ledger from another host | In the first version. It locked every session out when macOS changed its host name, but it also kept containers apart: without it, one that shared the folder took claims another still held | Smaller: a claim made in another container counts as held |
 | Merging types with `into` | In the design; no failure found | Cut |
 | `adopt`, `orphaned`, `attention` | Work left half done | Smaller: the mark for the next holder |
 | A dead client's child processes keep its claim, on Windows only | In the design | Smaller: only for a command run by `claim`, on every system |
@@ -108,6 +109,9 @@ python -m unittest discover -s tests -p "test_*.py"
 ```
 
 1. [ ] **Tests.** They have never run on Windows. Keep the output of any failure.
+   Run them on `feat/ledger-slim-engine` too, in `skills/resource-coordination`.
+   There, also check that `C:\repo`, `C:\repo.`, `/c/repo` and `\\localhost\c$\repo`
+   give one key, or decide which of them to refuse as the old version did.
 2. [ ] **Use.** `usage.py` prints counts and session IDs only. Its refusals and
    outcomes can include output of the skill's own tests.
 3. [ ] **Reasons.** For each session it lists under a part to be cut, read what
@@ -134,19 +138,13 @@ Record them in the table under Cuts, then delete this section.
    nine requirements.
 2. [x] **Decide** what to cut: the table above. It is provisional until the
    check on the work machine above.
-3. [ ] **Replace** the engine, its tests and the skill text here. Choose how
-   ledgers move: existing definitions must still load, or be registered again in
-   a new root. An old and a new version must never write the same root, because
-   clients update at different times. The prototype refuses any other version's
-   ledger and uses its own root. Also settle:
-   - Rewrite the registered types by hand; their patterns do not convert, since
-     `<_>` becomes `*` or `...`.
-   - Compare the current tests, one by one, with the requirements; the prototype's
-     first tests passed while four requirements were broken.
-   - Whether running as administrator on Windows must be refused, as `sudo` is.
-   - Which host file settings stay: `root`, `log`, `guard`, `clients`, and locked
-     or capped pools. The prototype reads none and writes no log.
-   - Run the tests on Windows. Its process code is new and has never run there.
+3. [x] **Replace** the engine, its tests and the skill text here. Ledgers do not
+   migrate: the new version has its own root, `~/.resource-ledger-4`, and refuses
+   any other version's.
+   - Of the host file, only `guard` stays. `root` and the log have variables, and
+     locked or capped pools had no use.
+   - Two reviewers compared every old test with the new code and attacked it. What
+     they proved is fixed, with a test for each.
 4. [ ] **Make the plugin usable straight from this repository**, so that other
    marketplaces can point at it instead of copying it:
    - Give the plugin its own root with the skill in `skills/` below it. Copilot
@@ -157,7 +155,9 @@ Record them in the table under Cuts, then delete this section.
      must not silently lose the guard.
    - Keep the plugin's name in marketplaces that already ship it, since other
      plugins depend on it.
-5. [ ] **Release**: replace the vendored copy in the private marketplace with a
+5. [ ] **Release**, after the check on the work machine. On each host, register the
+   types again: patterns do not convert, since `<_>` becomes `*` or `...`, and
+   `via` and `tools` become `ssh` and MCP patterns. Then replace the vendored copy in the private marketplace with a
    `git-subdir` source pinned to a commit `sha`, update its bug workflow
    skill, which uses barriers, `run` and `record`, update every client on a host together, and check the guard in a fresh
    session of each client.
@@ -176,6 +176,6 @@ Record them in the table under Cuts, then delete this section.
 - The best check of the guard is to replay the commands in past session
   transcripts through the old and the new one, and read the differences. On one
   machine, of 25,000 distinct candidates the current guard matches 399 and the
-  prototype 459. It misses none, and the extra ones are almost all sessions that
+  new one 427. It misses none, and the extra ones are almost all sessions that
   tested the guard. Replaying 147 real claims in order gave no refusal that was
   wrong.

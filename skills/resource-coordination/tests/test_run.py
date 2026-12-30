@@ -5,8 +5,10 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from support import Case, ledger, procs  # noqa: E402
@@ -78,6 +80,30 @@ class TheClaimLastsAsLongAsTheCommand(RunCase):
         file.unlink()
         self.assertEqual("its command was killed", waiting()["check"]["left"][0]["why"])
         self.assertIsNone(self.clients["a"].poll())
+
+    def test_the_command_is_recorded_even_when_that_fails_at_first(self):
+        self.recorded_after(ledger.procs, "identify", 3, subprocess.TimeoutExpired("ps", 1))
+        self.recorded_after(ledger, "write", 2, OSError("No space left on device"))
+
+    def recorded_after(self, module, name, call, error):
+        """Run a command while one call of a function fails: the one that records the command."""
+        b, file = self.session("b"), self.root.parent / "work"
+        file.touch()
+        real, calls = getattr(module, name), []
+
+        def failing(*args):
+            calls.append(args)
+            if len(calls) == call:
+                raise error
+            return real(*args)
+        with unittest.mock.patch.object(module, name, failing):
+            running = threading.Thread(target=b.run, args=([sys.executable, "-c", WORK, str(file), "0"], ["stack:one"]))
+            running.start()
+            while not any(len(c["processes"]) == 2 for c in self.state()["claims"]):
+                time.sleep(0.02)
+            file.unlink()
+            running.join()
+        self.assertEqual([], self.state()["claims"])
 
     @unittest.skipIf(os.name == "nt", "process groups")
     def test_a_killed_wrapper_and_command_block_nobody(self):

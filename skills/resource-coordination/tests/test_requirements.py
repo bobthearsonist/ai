@@ -3,8 +3,10 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import subprocess
 import sys
+import time
 import unittest
 import unittest.mock
 
@@ -62,6 +64,115 @@ class ASharedCheckoutCanBeBuilt(Case):
         b.claim([repo + "/src"])
 
 
+class QueuesUnderPressure(Case):
+    def test_many_waiters_all_get_their_turn_and_others_are_not_held_up(self):
+        a = self.session("a")
+        a.register("gateway", **GATEWAY)
+        a.register("box", **BOX)
+        env = {**os.environ, "RESOURCE_LEDGER_CLIENT_PID": str(os.getpid())}
+        runs = [subprocess.Popen([sys.executable, ledger.__file__, "--root", str(self.root), "--session", f"s{n}", "claim",
+                                  key, "--for", "x", "--wait", "120", "--", sys.executable, "-c", ""],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                for n, key in enumerate(["gateway:"] * 14 + ["box:free"])]
+        self.assertEqual([0] * 15, [run.wait() for run in runs])
+
+    def test_waiters_are_served_in_order(self):
+        a, b, c = map(self.session, "abc")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        second, third = (self.later(s.claim, ["gateway:"], wait=60) for s in (b, c))
+        a.release()
+        second()
+        self.assertEqual(["c"], [w["session"] for w in self.state()["queue"]])
+        b.release()
+        third()
+
+    def test_a_busy_lock_does_not_cost_a_waiter_its_place(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        with unittest.mock.patch.object(ledger, "LOCK_SECONDS", 0):
+            waiting = self.later(b.claim, ["gateway:"], wait=60)
+            with ledger.locked(self.root):
+                time.sleep(3 * ledger.POLL_SECONDS)
+            self.assertEqual(["b"], [w["session"] for w in self.state()["queue"]])
+        a.release()
+        waiting()
+
+    def test_release_and_session_end_cancel_a_wait(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        waiting = self.later(b.claim, ["gateway:"], wait=60)
+        b.release()
+        self.refused("Cancelled", waiting)
+        self.assertEqual([], self.state()["queue"])
+
+    def test_a_holder_is_not_behind_those_who_wait_for_it(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.claim(["gateway:"])
+        waiting = self.later(b.claim, ["gateway:"], wait=60)
+        self.assertEqual(0, a.run([sys.executable, "-c", ""], ["gateway:"], purpose="mine"))
+        a.release()
+        waiting()
+
+    def test_circles_through_a_pool_or_a_queued_command_are_found(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.claim(["box:one"])
+        a.start("box:one")
+        b.claim(["box:two"])
+        waiting = self.later(b.start, "box:two", wait=60)
+        self.refused("Deadlock", a.claim, ["box:two"], wait=60)
+        b.release()
+        self.refused("Cancelled", waiting) if self.state()["queue"] == [] else self.fail("still queued")
+        b.claim(["box:two"])
+        waiting = self.later(a.claim, ["box:two"], run="x", wait=60)
+        self.refused("Deadlock", b.claim, ["box:one"], wait=60)
+        a.release()
+        self.refused("Cancelled", waiting)
+
+    def test_new_commands_of_a_session_do_not_overtake_a_waiter(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        for shared in (True, False):
+            with self.subTest(shared=shared):
+                a.claim(["gateway:"], shared=shared, run="first")
+                waiting = self.later(b.claim, ["gateway:"], wait=60)
+                self.refused("Held", a.claim, ["gateway:"], shared=shared, run="second")
+                self.refused("Held", a.claim, ["gateway:"], shared=shared)
+                with a.change() as state:
+                    state["claims"].clear()  # the command ends
+                waiting()
+                b.release()
+
+    def test_a_full_pool_is_no_circle_while_another_session_can_free_a_place(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.resize("boxes", 2, "room")
+        for session, name in ((a, "box:one"), (b, "box:two")):
+            session.claim([name])
+            session.start(name)
+        a.claim(["box:three"])
+        waiting = self.later(a.start, "box:three", wait=60)
+        b.stopped("box:two")
+        waiting()
+        a.claim(["box:four"])
+        self.refused("Deadlock", a.start, "box:four", wait=60)
+
+    def test_two_waits_of_one_session_are_no_circle(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("box", **BOX)
+        a.claim(["box:one"])
+        a.start("box:one")
+        b.claim(["box:two", "box:three"])
+        first, second = (self.later(b.start, name, wait=60) for name in ("box:two", "box:three"))
+        a.resize("boxes", 3, "room")
+        first()
+        second()
+
+
 class AnyResourceCanBeRegistered(Case):
     def test_registering_is_enough_to_guard_a_new_tool(self):
         a = self.session("a")
@@ -85,6 +196,10 @@ class AnyResourceCanBeRegistered(Case):
         a.remove("box")
 
     def test_a_pattern_that_cannot_work_is_refused(self):
+        self.session("a").register("gateway", **GATEWAY)
+        file = self.root / "state.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "types": {"bad": {"about": "x"}}}))
+        self.session("a").register("box", **BOX)
         for bad in ("docker", "docker stop <na", "docker stop <other>", "<name> stop"):
             with self.subTest(bad):
                 self.refused("Invalid", self.session("a").register, "box", about="x", guard=[bad])
@@ -113,6 +228,8 @@ class OneResourceHasOneName(Case):
     def test_spellings_of_a_key_are_one_key(self):
         a, b = self.session("a"), self.session("b")
         a.register("checkout", about="git checkouts", path=True)
+        for one, other in (("checkout:x", "checkout: x"), ("checkout:caf\u00e9", "checkout:cafe\u0301")):
+            self.assertEqual(a.resolve(self.state(), one), a.resolve(self.state(), other))
         real, link = self.root.parent / "repo", self.root.parent / "link"
         (real / "sub").mkdir(parents=True)
         try:
@@ -253,12 +370,33 @@ class DeadSessionsNeverBlock(Case):
         a = self.session("a")
         self.assertEqual([a.client], procs.running([a.client, {**a.client, "started": 1}]))
 
+    def test_a_session_in_another_container_or_machine_counts_as_running(self):
+        a, b = self.session("a"), self.session("b")
+        a.register("gateway", **GATEWAY)
+        a.client["space"] = "pid:[1] elsewhere"
+        a.claim(["gateway:"])
+        self.kill("a")
+        self.refused("Held", b.claim, ["gateway:"])
+        a.release()
+        b.claim(["gateway:"])
+
+    def test_the_client_can_be_the_first_process_of_a_container(self):
+        shell, agent = 999_999, os.getpid()
+        table = {shell: (agent, "sh"), agent: (0, "claude")}
+        with unittest.mock.patch.object(procs, "_table", lambda: table), \
+                unittest.mock.patch.object(os, "getppid", lambda: shell), unittest.mock.patch.dict(os.environ):
+            for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
+                os.environ.pop(name, None)
+            self.assertEqual(agent, procs.client()["pid"])
+        self.refused("NoClient", ledger.Ledger(self.root, "x", {"pid": 0, "started": None, "space": ""}).claim, ["a:"])
+
     def test_a_process_that_cannot_be_read_counts_as_running(self):
         def broken(_):
             raise OSError("no process table")
         original, procs.starts = procs.starts, broken
         self.addCleanup(setattr, procs, "starts", original)
-        self.assertEqual([{"pid": 1, "started": 1}], procs.running([{"pid": 1, "started": 1}]))
+        record = {"pid": 1, "started": 1, "space": procs.SPACE}
+        self.assertEqual([record], procs.running([record]))
 
     def test_a_killed_wait_leaves_the_queue(self):
         a = self.session("a")
@@ -346,6 +484,35 @@ class TheGuardLocksNobodyOut(Case):
             for name in ("RESOURCE_LEDGER_CLIENT_PID", "CLAUDE_PID"):
                 os.environ.pop(name, None)
             self.assertEqual(procs.identify(os.getppid()), procs.client())
+
+    def test_a_person_can_choose_the_enforcing_copy_or_none(self):
+        self.session("a").register("gateway", **GATEWAY)
+        host = self.root.parent / "host.json"
+        for named, denies in (("none", False), ("another-plugin", False), ("Resource-Coordination", True)):
+            with self.subTest(named):
+                host.write_text(json.dumps({"guard": named, "types": ["left over"]}))
+                self.assertEqual(denies, self.reason("b", "docker stop gateway") is not None)
+
+    def test_the_log_names_keys_but_never_the_command(self):
+        self.session("a").register("gateway", **GATEWAY)
+        self.guard("b", "TOKEN=hunter2 docker stop gateway")
+        text = (self.root.parent / "guard.log").read_text()
+        self.assertIn("docker restart|stop|rm gateway", text)
+        self.guard("b", "docker stop gateway --token hunter3")
+        self.assertNotIn("hunter", (self.root.parent / "guard.log").read_text())
+        self.assertNotIn("hunter", text)
+
+    def test_the_hook_launcher_finds_the_guard(self):
+        if not shutil.which("sh"):
+            self.skipTest("no sh")
+        self.session("a").register("gateway", **GATEWAY)
+        launcher = pathlib.Path(ledger.__file__).resolve().parent.parent / "hooks" / "run-guard.sh"
+        payload = {"session_id": "b", "tool_name": "Bash", "tool_input": {"command": "docker stop gateway"}}
+        done = subprocess.run(["sh", str(launcher), "pre-tool"], input=json.dumps(payload), capture_output=True, text=True,
+                              env={**os.environ, "RESOURCE_LEDGER_ROOT": str(self.root), "RESOURCE_GUARD_CACHE": str(self.root),
+                                   "RESOURCE_COORDINATION_REGISTRY": str(self.root / "none"),
+                                   "RESOURCE_GUARD_LOG": str(self.root / "log")})
+        self.assertIn('"deny"', done.stdout, done.stderr)
 
     def test_the_ledgers_own_calls_are_never_denied(self):
         self.session("a").register("gateway", **GATEWAY)
