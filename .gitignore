@@ -10,6 +10,7 @@ __pycache__/
 
 # Memory
 memory/memory.jsonl
+memory/memory.jsonl.*
 memory-backups/
 
 # Local config
