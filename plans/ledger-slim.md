@@ -82,7 +82,7 @@ smaller answers that failure and has a test.
 | Reading substitutions, heredocs, comments and joined flags | Each form was missed once | Kept for the forms that failed, not in general |
 | A type's `generation` | Two sessions changing one type | Kept |
 | `report` and unmanaged instances | Instances started outside the ledger | Smaller: `start --running` |
-| Refusing a ledger from another host | In the first version. It locked every session out when macOS changed its host name | Cut |
+| Refusing a ledger from another host | In the first version. It locked every session out when macOS changed its host name, but it also kept containers apart: without it, one that shared the folder took claims another still held | Smaller: a claim made in another container counts as held |
 | Merging types with `into` | In the design; no failure found | Cut |
 | `adopt`, `orphaned`, `attention` | Work left half done | Smaller: the mark for the next holder |
 | A dead client's child processes keep its claim, on Windows only | In the design | Smaller: only for a command run by `claim`, on every system |
