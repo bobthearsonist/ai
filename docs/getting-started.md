@@ -96,6 +96,8 @@ ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
 ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
 ```
 
+Then set up its settings file with [Claude Code settings](claude-code-settings.md#set-up-a-machine).
+
 For OpenCode, point its config at the shared files or use the Claude-compatible skill paths it already discovers. See [Client support](client-support.md) for more options and Windows examples.
 
 ## Verify
