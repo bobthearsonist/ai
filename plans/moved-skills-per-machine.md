@@ -55,7 +55,8 @@ sequenceDiagram
 ## Requirements
 
 1. The machine is never without a usage gate: the new one is seen to block before `ai-private` is updated.
-2. No skill is listed twice, so an entry leaves the `private` collection when it joins its new one.
+2. No skill stays listed twice: an entry leaves the `private` collection when it joins its new one, and the
+   `ai-private` plugin stops delivering it with the update.
 3. A machine takes only what it uses. Nothing here is on by default.
 4. Values that belong to one machine stay in its `local.yaml`.
 
@@ -105,10 +106,21 @@ A branch that started from the old main needs one more step, with the commit it 
 Without the `-published` checkout, create it:
 `git -C ~/Repositories/ai-catalogue worktree add --detach ~/Repositories/ai-catalogue-published origin/main`
 
-**It uses `ai-private`.** Don't pull `ai-private` before step 6.
+**It uses `ai-private`.** Work through all steps in one go. Not pulling isn't enough to stay safe: where
+the plugin comes from the marketplace with automatic updates, Claude Code fetches the new version by
+itself. If `claude plugin list` already shows `ai-private` 3.23.0 or later, the old gate is gone, so do
+steps 1 to 5 at once.
 
-1. Update this repository: `git -C ~/AI pull --ff-only`.
-2. Edit `~/AI/local.yaml`. Take every item of the table out of the `private` collection, with its
+1. Is the settings file still a link into `ai-private`? The update would delete it, with all Claude Code
+   settings of this machine. If the command prints `still linked`, first follow
+   [Claude Code settings](../docs/claude-code-settings.md) to give the machine a file of its own.
+
+   ```bash
+   [ -L ~/.claude/settings.json ] && echo "still linked"
+   ```
+
+2. Update this repository: `git -C ~/AI pull --ff-only`.
+3. Edit `~/AI/local.yaml`. Take every item of the table out of the `private` collection, with its
    `hooks:` and `links:` entries, and add the ones that this machine uses:
 
    ```yaml
@@ -145,17 +157,22 @@ Without the `-published` checkout, create it:
        skills: [qdrant-indexer]
    ```
 
-3. Apply it. If `~/.claude/statusline.sh` is a plain file, sync leaves it alone, so remove it first.
+4. Apply it. Sync doesn't delete the links of items that left `local.yaml`, so the first command removes
+   all links into `ai-private`, and sync makes the ones that are still listed again. If
+   `~/.claude/statusline.sh` is a plain file, sync leaves it alone, so remove it first.
 
    ```bash
    cd ~/AI
+   find skills agents hooks -type l -lname '*/ai-private/*' -print -delete
    ./scripts/plugins.sh --dry-run
    ./scripts/plugins.sh
    ./scripts/sync.sh
    ./scripts/doctor.sh
    ```
 
-4. Start a new Claude Code session, run `/usage-gate:usage-gate` and ask it to connect the status line.
+   Until step 8, clients that load the `ai-private` plugin list the moved skills twice. That is harmless.
+
+5. Start a new Claude Code session, run `/usage-gate:usage-gate` and ask it to connect the status line.
    After its first reply, check in a terminal that the gate blocks. This sets the limit to 0% for one
    message only and must print `USAGE GATE`:
 
@@ -166,20 +183,21 @@ Without the `-published` checkout, create it:
    An off switch or an unlock of the old gate doesn't carry over, so a machine where the old gate was
    turned off starts to block here.
 
-5. Does this machine wake stopped sessions with the script from `ai-private`? Switch to the new one now,
-   because the next step deletes the script that the old schedule runs. The
+6. Does this machine wake stopped sessions with the script from `ai-private`? Switch to the new one now,
+   because the update deletes the script that the old schedule runs. The
    [usage gate's README](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
    has the command. On Windows it replaces the old task. On macOS and Linux, remove the old schedule too.
-6. Only now update `ai-private`:
+7. Take the old gate out, if it is there: the `usage-gate.sh` entries under `hooks` in
+   `~/.claude/settings.json`. If they stay, every message and tool call runs a script that the update
+   deletes. The gate refuses to let an agent delete the script itself, so type this in the session:
+   `! rm ~/.claude/hooks/usage-gate.sh`
+8. Only now update `ai-private`, with the command for the way it is installed:
 
    ```bash
-   git -C ~/Repositories/ai-private pull --ff-only
+   git -C ~/Repositories/ai-private pull --ff-only      # a checkout
+   claude plugin update ai-private@bobthearsonist       # from the marketplace
    ```
 
-7. Remove what the old gate left behind, if it is there: the `usage-gate.sh` entries under `hooks` in
-   `~/.claude/settings.json`, and in `~/.claude` the files `hooks/usage-gate.sh`, `usage-gate-off`,
-   `usage-gate-override`, `usage-gate-overrides`, `usage-gate.log` and `rate-limit-state`. An agent can be
-   refused here, so do the deleting yourself.
-
-**It has already updated `ai-private`.** It has no usage gate now. Do the same steps, starting with 4 as
-soon as the plugin is installed.
+9. The old gate can leave these in `~/.claude`. They are unused, and you delete them yourself:
+   `usage-gate-off`, `usage-gate-override`, `usage-gate-overrides`, `usage-gate.log` and files that start
+   with `rate-limit-state`.
