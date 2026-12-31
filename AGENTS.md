@@ -114,10 +114,13 @@ with you. Run at most 4 at once, with a separate worktree for each agent editing
 
 ## Session References
 
-- Whenever you give a session ID, include the full ID (never a shortened prefix), the harness
-  (e.g. Copilot CLI, Claude Code background session, Claude Desktop), and the session name.
-  Use `Session: <full ID> | Harness: <harness> | Name: <session name>`. Mark unavailable
-  metadata as unknown rather than guessing.
+- Whenever you mention another session, call it by its session name, never by a description such
+  as "the migration session" or "another session". Look the name up if you don't have it.
+- The first mention in each reply, and any session ID you give, uses the full reference:
+  `<harness> session <name> (<full ID>)`, for example
+  `Copilot CLI session checkout smoke test (8350b400-6d5d-4056-b466-21c9cfeb8b15)`.
+  Never shorten the ID. Write `unknown` for any part you can't find; never substitute a project
+  name, a task label or a guess.
 
 ---
 
