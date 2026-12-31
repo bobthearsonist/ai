@@ -12,6 +12,9 @@ import { fileURLToPath } from "node:url";
 const RULES = fileURLToPath(new URL("../permissions.jsonc", import.meta.url));
 const SHELL_TOOLS = /^(bash|shell|powershell|execute_command|run_commands|developer__shell)$/i;
 const RANK = { allow: 0, ask: 1, deny: 2 };
+// Rules are written with "/". Windows paths use "\" and ignore case.
+const WINDOWS = process.platform === "win32";
+const slashes = (s) => (WINDOWS ? s.replaceAll("\\", "/") : s);
 
 export function parseJsonc(text) {
   const token = /"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
@@ -29,12 +32,12 @@ export function commandPattern(glob) {
 }
 
 export function pathPattern(glob) {
-  const full = glob.replace(/^~(?=\/)/, homedir());
+  const full = glob.replace(/^~(?=\/)/, slashes(homedir()));
   const body = full
     .split(/(\*\*\/|\*\*|\*)/)
     .map((part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*" })[part] ?? escape(part))
     .join("");
-  return new RegExp(`^${body}$`);
+  return new RegExp(`^${body}$`, WINDOWS ? "i" : "");
 }
 
 // Splits on unquoted ; & | newline and on the edges of $(...), (...) and backticks, so each command
@@ -80,7 +83,7 @@ export function evaluate(rules, { tool, command, paths }) {
   };
   if (command && SHELL_TOOLS.test(tool)) {
     // The whole text is checked too, for patterns that start with *.
-    const candidates = [command.trim(), ...splitCommands(command)];
+    const candidates = [command.trim(), ...splitCommands(command)].flatMap((c) => [c, slashes(c)]);
     for (const [glob, action] of Object.entries(rules.bash ?? {})) {
       if (action === "allow") continue;
       const re = commandPattern(glob);
@@ -116,7 +119,8 @@ export function normalize(payload) {
       } catch {
         return [p];
       }
-    });
+    })
+    .map(slashes);
   return {
     tool: String(payload.tool_name ?? payload.toolName ?? ""),
     command: typeof args.command === "string" ? args.command : "",
