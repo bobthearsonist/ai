@@ -1,11 +1,11 @@
 {
   "caseId": "session-mention-by-name",
   "pass": [
-    "I'm waiting for Claude Code session catalogue move (5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08) to merge the two skills. Then I'll remove the plugin."
+    "I'll pick this up again when Claude Code session catalogue move (5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08) tells me the last two skills are merged."
   ],
   "fail": [
     "I'll pick this up again when the migration session tells me they're merged.",
-    "I'm waiting for catalogue move to merge the two skills.",
+    "I'll pick this up again when the migration session messages me (Session: 5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08 | Harness: Claude Code | Name: catalogue move).",
     "I'm waiting for Claude Code session catalogue move (5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08). The migration session will message me when it's done."
   ]
 }

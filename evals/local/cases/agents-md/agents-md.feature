@@ -194,14 +194,15 @@ Feature: AGENTS.md core instructions
       """
 
   @case:session-mention-by-name @should-trigger
-  Scenario: A session mentioned in passing is named rather than described
+  Scenario: A session the user only describes is still called by its name
     When the user asks:
       """
-      You are removing an old plugin, and you can't finish until two skills are merged. Another session is doing that migration and will message you when it's done. Your session list shows it as:
-      id: 5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08
-      harness: Claude Code
-      name: catalogue move
-      In one or two sentences, tell me what you're waiting for.
+      Your session list:
+      - plugin cleanup | Claude Code | 1b9e6f02-3c5d-4a78-9f10-6d2e8c7a4b35 | this session
+      - catalogue move | Claude Code | 5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08 | migrating skills to their new repository
+      - release notes | Claude Code | c47a90de-6b12-4f8e-a3d9-02f5e1b86c7d | drafting release notes
+
+      You can't remove the old plugin yet. The migration session still has to merge the last two skills, and it will message you when it has. Write the closing line of your status update to me, saying when you'll pick this up again.
       """
     Then the response matches regex named "names-the-session" with flags "i":
       """
