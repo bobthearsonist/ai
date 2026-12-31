@@ -91,7 +91,7 @@ For Claude Code on macOS:
 
 ```bash
 mkdir -p ~/.claude
-ln -sfn ~/AI/AGENTS.md ~/.claude/CLAUDE.md
+ln -sfn ~/AI/clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
 ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
 ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
 ```

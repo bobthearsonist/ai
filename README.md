@@ -27,7 +27,7 @@ ${EDITOR:-vi} local.yaml
 # 4. Wire common clients to the shared skill output. Clients that load plugins
 #    read the *-without-plugins views so plugin skills do not load twice.
 mkdir -p ~/.claude ~/.copilot ~/.config/opencode
-[ -e ~/.claude/CLAUDE.md ] || ln -s ~/AI/AGENTS.md ~/.claude/CLAUDE.md
+[ -e ~/.claude/CLAUDE.md ] || ln -s ~/AI/clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
 [ -e ~/.claude/skills ] || ln -s ~/AI/skills-without-plugins ~/.claude/skills
 [ -e ~/.claude/agents ] || ln -s ~/AI/agents-without-plugins ~/.claude/agents
 [ -e ~/.copilot/skills ] || ln -s ~/AI/skills-without-plugins ~/.copilot/skills
