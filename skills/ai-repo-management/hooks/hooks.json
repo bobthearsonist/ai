@@ -1,0 +1,17 @@
+{
+  "description": "Asks for the ai-repo-management skill before the first edit in a synced skills folder.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/skill-check.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

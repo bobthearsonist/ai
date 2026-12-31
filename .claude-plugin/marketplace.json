@@ -50,6 +50,15 @@
         "url": "https://github.com/bobthearsonist/ai-catalogue.git",
         "path": "plugins/usage-gate"
       }
+    },
+    {
+      "name": "ai-repo-management",
+      "description": "The ai-repo-management skill, with a hook that asks for it before the first edit in a synced skills folder",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai.git",
+        "path": "skills/ai-repo-management"
+      }
     }
   ]
 }

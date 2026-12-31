@@ -1,0 +1,14 @@
+{
+  "name": "ai-repo-management",
+  "description": "The ai-repo-management skill, with a hook that asks for it before the first edit in a synced skills folder.",
+  "author": {
+    "name": "bobthearsonist",
+    "url": "https://github.com/bobthearsonist"
+  },
+  "repository": "https://github.com/bobthearsonist/ai",
+  "keywords": [
+    "skills",
+    "hooks",
+    "sync"
+  ]
+}

@@ -118,6 +118,24 @@ OpenCode also reads `~/.claude/skills`. Its own `~/.config/opencode/skills` is
 registered later, and a later source replaces an earlier skill with the same
 ID, so it sees each skill once.
 
+## Skill reminder hook
+
+The `ai-repo-management` plugin is rooted at that skill's own folder, so one install delivers the
+skill and its hook. In Claude Code, the hook stops a session's first edit in a synced skills
+folder (`~/AI/skills`, `~/.claude/skills` or `~/.copilot/skills`) and asks for the skill, which
+says where the source is. The next try passes. The hook needs Bash and `jq`, and does nothing
+without `jq`.
+
+To turn it on, add this under `plugins:` in `local.yaml`, then run `./scripts/plugins.sh` and
+`./scripts/sync.sh`. `delivers` keeps the skill from being listed twice.
+
+```yaml
+ai-repo-management:
+  mode: published
+  marketplace: bobthearsonist
+  delivers: ai-repo-management
+```
+
 ## Resource-coordination guard hooks
 
 The `resource-coordination` plugin is rooted at the skill's own folder,
