@@ -99,10 +99,13 @@ git -C ~/Repositories/ai-catalogue reset --keep origin/main
 git -C ~/Repositories/ai-catalogue-published checkout --detach origin/main
 ```
 
+A branch that started from the old main needs one more step, with the commit it started from:
+`git rebase --onto origin/main <that commit>`
+
 Without the `-published` checkout, create it:
 `git -C ~/Repositories/ai-catalogue worktree add --detach ~/Repositories/ai-catalogue-published origin/main`
 
-**It uses `ai-private`.** Don't pull `ai-private` before step 5.
+**It uses `ai-private`.** Don't pull `ai-private` before step 6.
 
 1. Update this repository: `git -C ~/AI pull --ff-only`.
 2. Edit `~/AI/local.yaml`. Take every item of the table out of the `private` collection, with its
@@ -153,24 +156,30 @@ Without the `-published` checkout, create it:
    ```
 
 4. Start a new Claude Code session, run `/usage-gate:usage-gate` and ask it to connect the status line.
-   After its first reply, check in a terminal that the gate blocks. This sets the limit to 1% for one
+   After its first reply, check in a terminal that the gate blocks. This sets the limit to 0% for one
    message only and must print `USAGE GATE`:
 
    ```bash
-   USAGE_GATE_5H=1 claude -p "hi"
+   USAGE_GATE_5H=0 claude -p "hi"
    ```
 
-5. Only now update `ai-private`. Then remove what the old gate left behind, if it is there: the
-   `usage-gate.sh` entries under `hooks` in `~/.claude/settings.json`, and `~/.claude/hooks/usage-gate.sh`.
+   An off switch or an unlock of the old gate doesn't carry over, so a machine where the old gate was
+   turned off starts to block here.
+
+5. Does this machine wake stopped sessions with the script from `ai-private`? Switch to the new one now,
+   because the next step deletes the script that the old schedule runs. The
+   [usage gate's README](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
+   has the command. On Windows it replaces the old task. On macOS and Linux, remove the old schedule too.
+6. Only now update `ai-private`:
 
    ```bash
    git -C ~/Repositories/ai-private pull --ff-only
    ```
 
-6. Did this machine wake stopped sessions with the script from `ai-private`? Remove that schedule and set
-   up the new one, as the
-   [usage gate's README](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
-   says.
+7. Remove what the old gate left behind, if it is there: the `usage-gate.sh` entries under `hooks` in
+   `~/.claude/settings.json`, and in `~/.claude` the files `hooks/usage-gate.sh`, `usage-gate-off`,
+   `usage-gate-override`, `usage-gate-overrides`, `usage-gate.log` and `rate-limit-state`. An agent can be
+   refused here, so do the deleting yourself.
 
 **It has already updated `ai-private`.** It has no usage gate now. Do the same steps, starting with 4 as
 soon as the plugin is installed.
