@@ -133,6 +133,7 @@ To turn it on, add this under `plugins:` in `local.yaml`, then run `./scripts/pl
 ai-repo-management:
   mode: published
   marketplace: bobthearsonist
+  marketplace_source: bobthearsonist/ai   # added when a client has not registered it
   delivers: ai-repo-management
 ```
 
