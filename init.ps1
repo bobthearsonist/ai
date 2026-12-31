@@ -57,7 +57,7 @@ function Invoke-OpenCodeUse {
     
     # Get npm version
     function Get-NpmVersion {
-        $npmBin = "C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode"
+        $npmBin = "C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe"
         if (Test-Path $npmBin) {
             $pkgDir = Split-Path (Split-Path $npmBin -Parent) -Parent
             $pkgJson = Join-Path $pkgDir "package.json"
@@ -265,12 +265,12 @@ function opencode {
         } else {
             Write-Host "[opencode] Warning: Worktree not found at $worktreePath, falling back to npm release" -ForegroundColor Yellow
             Remove-Item $config -ErrorAction SilentlyContinue
-            $runCmd = 'node'
-            $runArgs = @('C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode') + $args
+            $runCmd = 'C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe'
+            $runArgs = $args
         }
     } else {
-        $runCmd = 'node'
-        $runArgs = @('C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode') + $args
+        $runCmd = 'C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe'
+        $runArgs = $args
     }
 
     # Share one session DB across all channels (release, dev, local, etc.)
@@ -305,7 +305,6 @@ function opencode {
             if ($null -eq $savedNodeCa) { Remove-Item Env:\NODE_EXTRA_CA_CERTS -ErrorAction SilentlyContinue } else { $env:NODE_EXTRA_CA_CERTS = $savedNodeCa }
         }
     } else {
-        # Fall back to context-lens CLI (starts its own servers + mitmproxy)
-        context-lens --no-open opencode @args
+        & $runCmd @runArgs
     }
 }
