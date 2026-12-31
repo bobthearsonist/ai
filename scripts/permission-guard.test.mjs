@@ -67,6 +67,16 @@ for (const [path, expected] of [
   test(`read ${expected}: ${path}`, () => assert.equal(read(path), expected));
 }
 
+// On other systems a backslash is an ordinary character in a file name.
+const windowsOnly = { skip: process.platform !== "win32" };
+for (const path of ["C:\\work\\app\\.env", "C:\\work\\app\\secrets\\token.txt", "c:/work/app/SECRETS/token.txt", "secrets\\token.txt"]) {
+  test(`Windows read deny: ${path}`, windowsOnly, () => assert.equal(read(path), "deny"));
+}
+test("Windows: a command rule matches either slash", windowsOnly, () => {
+  assert.equal(copilot("cat C:\\work\\secrets\\token.txt"), "deny");
+  assert.equal(copilot("cat C:\\work\\README.md"), "none");
+});
+
 test("unreadable rules block the call", () => {
   const dir = mkdtempSync(join(tmpdir(), "guard-"));
   cpSync(GUARD, join(dir, "hooks/permission-guard.mjs"));
