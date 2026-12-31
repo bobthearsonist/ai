@@ -102,7 +102,7 @@ macOS/Linux:
 
 ```bash
 mkdir -p ~/.claude
-ln -sfn ~/AI/AGENTS.md ~/.claude/CLAUDE.md
+ln -sfn ~/AI/clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
 ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
 ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
 ```
@@ -111,10 +111,12 @@ Windows PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force -Path "$HOME\.claude"
-cmd /c mklink "$env:USERPROFILE\.claude\CLAUDE.md" "$env:USERPROFILE\AI\AGENTS.md"
+cmd /c mklink "$env:USERPROFILE\.claude\CLAUDE.md" "$env:USERPROFILE\AI\clients\claude-code\CLAUDE.md"
 cmd /c mklink /J "$env:USERPROFILE\.claude\skills" "$env:USERPROFILE\AI\skills-without-plugins"
 cmd /c mklink /J "$env:USERPROFILE\.claude\agents" "$env:USERPROFILE\AI\agents-without-plugins"
 ```
+
+`clients/claude-code/CLAUDE.md` imports `AGENTS.md` and adds the rules that only apply to Claude Code. The import needs this repo at `~/AI`.
 
 Claude Code loads plugins, so it reads the `*-without-plugins` views: skills and agents that a configured plugin already delivers would otherwise load twice. See [Plugins](plugins.md).
 
