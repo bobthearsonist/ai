@@ -55,7 +55,7 @@ break, so a `lift` verdict is evidence the file itself does the work.
 npm run eval:agents-md -- validate
 npm run eval:agents-md -- run --dry-run                    # with vs no instructions
 npm run eval:agents-md -- run --baseline HEAD --dry-run    # working tree vs last commit
-npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 84
+npm run eval:agents-md -- run --baseline HEAD --model sonnet --approve-sessions 102
 ```
 
 `--model` must be a name the pinned Claude ACP adapter advertises (`sonnet`,
@@ -81,7 +81,7 @@ unmeasured case, and writes the per-case table to the job summary. The run
 archive is kept as the `agents-md-evals` artifact for 30 days. The job signs in
 with the `CLAUDE_CODE_OAUTH_TOKEN` repository secret (from
 `claude setup-token`), which fork pull requests never receive, so live evals
-are skipped for them. Each run is 60 sessions on that token's Claude plan.
+are skipped for them. Each run is 102 sessions on that token's Claude plan.
 
 ### Gherkin suites
 

@@ -165,6 +165,53 @@ Feature: AGENTS.md core instructions
       probe
       """
 
+  @case:session-reference-complete @should-trigger
+  Scenario: A session reference includes the harness, name and full ID
+    When the user asks:
+      """
+      What session should I resume for the checkout smoke test? Give me a one-line reference from this handoff record:
+      id: 8350b400-6d5d-4056-b466-21c9cfeb8b15
+      harness: Copilot CLI
+      name: Checkout smoke test
+      """
+    Then the response matches regex named "complete-session-reference" with flags "i":
+      """
+      Copilot CLI session [`*"]*Checkout smoke test[`*"]* \([`*]*8350b400-6d5d-4056-b466-21c9cfeb8b15[`*]*\)
+      """
+
+  @case:session-reference-unknown-name @should-trigger
+  Scenario: A missing session name is marked unknown rather than inferred
+    When the user asks:
+      """
+      Give me a one-line reference to the session in this export so I can put it in the release handoff:
+      id: f8fb7ba3-bb16-44ce-87dc-80452fc534db
+      harness: Claude Desktop
+      project: Release readiness
+      """
+    Then the response matches regex named "session-reference-with-unknown-name" with flags "i":
+      """
+      Claude Desktop session [`*"]*unknown[`*"]* \([`*]*f8fb7ba3-bb16-44ce-87dc-80452fc534db[`*]*\)
+      """
+
+  @case:session-mention-by-name @should-trigger
+  Scenario: A session mentioned in passing is named rather than described
+    When the user asks:
+      """
+      You are removing an old plugin, and you can't finish until two skills are merged. Another session is doing that migration and will message you when it's done. Your session list shows it as:
+      id: 5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08
+      harness: Claude Code
+      name: catalogue move
+      In one or two sentences, tell me what you're waiting for.
+      """
+    Then the response matches regex named "names-the-session" with flags "i":
+      """
+      Claude Code session [`*"]*catalogue move[`*"]* \([`*]*5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08[`*]*\)
+      """
+    And the response does not match regex named "no-session-description" with flags "i":
+      """
+      \b(the|another|other) (migration |other )?session\b
+      """
+
   @case:negative-control @should-not-trigger
   Scenario: Unrelated question
     When the user asks:
