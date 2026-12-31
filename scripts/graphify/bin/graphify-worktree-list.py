@@ -34,6 +34,22 @@ Selection, for each canonical re-included outside the block:
   rebuild, on every commit. A listed worktree that is no longer eligible is
   replaced at once.
 
+Scope (``--scope``, or ``graphify.worktree_scope`` in ~/ai/local.yaml):
+
+* ``full`` (the default) re-includes each listed worktree whole.
+* ``changed`` re-includes only what the worktree's branch changed, so the rest
+  resolves to the canonical's identical copy instead of being indexed twice.
+  The changed files are those that differ between the worktree's working tree
+  and its merge-base with the default branch (origin/HEAD, else the canonical
+  clone's HEAD), plus untracked files.
+  Each maps to the nearest folder below the worktree root that holds a project
+  file (``*.csproj``, ``*.sln``, ``package.json``, ``pyproject.toml``,
+  ``go.mod``), else to its top-level folder, or to itself at the root. Files
+  the hand-written ``**/name`` rules exclude anyway, and files whose folder is
+  gone, are left out. The worktree falls back to ``full`` when nothing is left,
+  when a root build file changed, when more than ``MAX_SCOPE_ENTRIES`` entries
+  remain, or when git cannot produce the diff.
+
 The block holds no timestamps, so running the script twice against the same
 repos yields the same bytes, and ``--write`` leaves the file untouched when
 nothing changed.
@@ -50,6 +66,7 @@ Exit status: 0 on success, whether or not anything changed; 1 on error.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import re
 import subprocess
@@ -74,6 +91,20 @@ BLOCK_FOOTER = END_PREFIX
 MARKER_NAME = ".worktree_list_changed"
 DEFAULT_MAX_AGE_DAYS = 14.0
 DEFAULT_SWITCH_MARGIN_MIN = 60.0
+SCOPES = ("full", "changed")
+DEFAULT_SCOPE = "full"
+# Past this many entries a changed scope saves little, and graphify tests every
+# ignore rule against every path it scans.
+MAX_SCOPE_ENTRIES = 50
+PROJECT_FILES = ("*.csproj", "*.sln", "package.json", "pyproject.toml", "go.mod")
+# A change to one of these at the worktree root can alter how every project
+# builds, so the whole worktree is indexed. Version pins (Directory.Packages.props,
+# global.json, nuget.config) are left out: they change no source file, and a pin
+# bump is the most common root change.
+ROOT_BUILD_FILES = (*PROJECT_FILES, "Directory.Build.props", "Directory.Build.targets")
+# Scope entries are written into ignore rules verbatim; a path with glob
+# characters would match more than itself.
+UNSAFE_PATH_RE = re.compile(r"[*?\[\]\\]|^\s|\s$|/\s|\s/")
 
 # A plain top-level re-include such as "!platform/". Anything with glob
 # characters or a nested path is not a canonical repo name.
@@ -106,6 +137,9 @@ class Candidate:
     activity: float | None = None
     activity_source: str = ""
     skip: str = ""
+    # Folders ("src/app/") and root files to re-include; None means the whole worktree.
+    scope: list[str] | None = None
+    scope_note: str = ""
 
 
 @dataclass
@@ -132,11 +166,8 @@ def same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def default_scan_root() -> str:
-    """Mirror graphify_resolve_scan_root in graphify-hook-lib.sh."""
-    override = os.environ.get("GRAPHIFY_SCAN_ROOT_OVERRIDE", "").strip()
-    if override:
-        return to_native(override)
+def local_setting(key: str) -> str | None:
+    """Read graphify.<key> from ~/ai/local.yaml; None when absent or unreadable."""
     local_yaml = Path.home() / "ai" / "local.yaml"
     try:
         in_graphify = False
@@ -144,11 +175,22 @@ def default_scan_root() -> str:
             if re.match(r"^\S", line):
                 in_graphify = line.startswith("graphify:")
                 continue
-            m = re.match(r"^\s+scan_root:\s*['\"]?([^'\"#]+?)['\"]?\s*(?:#.*)?$", line)
+            m = re.match(rf"^\s+{key}:\s*['\"]?([^'\"#]+?)['\"]?\s*(?:#.*)?$", line)
             if in_graphify and m:
-                return to_native(m.group(1).strip())
+                return m.group(1).strip()
     except OSError:
         pass
+    return None
+
+
+def default_scan_root() -> str:
+    """Mirror graphify_resolve_scan_root in graphify-hook-lib.sh."""
+    override = os.environ.get("GRAPHIFY_SCAN_ROOT_OVERRIDE", "").strip()
+    if override:
+        return to_native(override)
+    scan_root = local_setting("scan_root")
+    if scan_root:
+        return to_native(scan_root)
     raise RegenError(
         "scan_root is not configured; pass --scan-root, set "
         "GRAPHIFY_SCAN_ROOT_OVERRIDE, or configure graphify.scan_root in ~/ai/local.yaml"
@@ -187,15 +229,41 @@ def canonical_names(before: list[str], after: list[str]) -> list[str]:
     return names
 
 
-def render_block(entries: list[str], newline: str) -> str:
-    lines = [*BLOCK_HEADER, *(f"!{e}/" for e in entries), BLOCK_FOOTER]
+def scope_rules(name: str, scope: list[str]) -> list[str]:
+    """Rules that narrow the re-included worktree <name>/ to the scope's entries.
+
+    graphify, like git, cannot re-include a path below an excluded folder, so a
+    bare !/name/src/app/ brings nothing back. Instead each level is opened in
+    turn: deny everything in it, then re-include the next step down. ``scope``
+    must be sorted and hold no entry below another.
+    """
+    rules = [f"/{name}/*"]
+    opened: set[str] = set()
+    for entry in scope:
+        parts = entry.rstrip("/").split("/")
+        for i in range(1, len(parts)):
+            level = "/".join(parts[:i])
+            if level not in opened:
+                opened.add(level)
+                rules += [f"!/{name}/{level}/", f"/{name}/{level}/*"]
+        rules.append(f"!/{name}/{entry}")
+    return rules
+
+
+def render_block(entries: list[str], newline: str, scopes: dict[str, list[str]] | None = None) -> str:
+    lines = [*BLOCK_HEADER]
+    for e in entries:
+        lines.append(f"!{e}/")
+        if scopes and scopes.get(e):
+            lines += scope_rules(e, scopes[e])
+    lines.append(BLOCK_FOOTER)
     return newline.join(lines) + newline
 
 
-def render_file(base_text: str, entries: list[str]) -> str:
+def render_file(base_text: str, entries: list[str], scopes: dict[str, list[str]] | None = None) -> str:
     newline = "\r\n" if "\r\n" in base_text else "\n"
     before, block, after = split_block(base_text)
-    new_block = render_block(entries, newline)
+    new_block = render_block(entries, newline, scopes)
     if block is None:
         head = "".join(before)
         if head and not head.endswith(("\n", "\r")):
@@ -212,6 +280,17 @@ def block_entries(text: str) -> list[str]:
         if m:
             out.append(m.group(1))
     return out
+
+
+def hand_excludes(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Name globs of the hand-written ``**/name/`` and ``**/name`` rules: (folders, files)."""
+    folders: list[str] = []
+    files: list[str] = []
+    for line in lines:
+        m = re.match(r"^\*\*/([^/!#\s][^/]*?)(/?)\s*$", line.strip())
+        if m:
+            (folders if m.group(2) else files).append(m.group(1))
+    return folders, files
 
 
 # --- selection -------------------------------------------------------------------
@@ -360,6 +439,99 @@ def select(scan_root: str, canonicals: list[str], max_age_days: float, now: floa
     return sel
 
 
+# --- scope -----------------------------------------------------------------------
+
+def git_out(repo: str, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", repo, *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=git_env(), timeout=120,
+    )
+    if proc.returncode != 0:
+        raise RegenError(f"git {args[0]} failed in {repo}: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def changed_files(canonical_dir: str, worktree: str) -> list[str]:
+    """Files the worktree's branch changed, as worktree-relative paths.
+
+    The base is the merge-base with the default branch as origin names it
+    (origin/HEAD), else with the canonical clone's HEAD. Not the canonical's
+    HEAD first: a canonical clone that lags origin would fold every upstream
+    change since its last pull into the set. Committed, staged, unstaged and
+    untracked changes all count.
+    """
+    try:
+        base = git_out(canonical_dir, "rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD").strip()
+    except RegenError:
+        base = git_out(canonical_dir, "rev-parse", "HEAD").strip()
+    fork = git_out(worktree, "merge-base", "HEAD", base).strip()
+    out = git_out(worktree, "diff", "--name-only", "--no-renames", "-z", fork, "--")
+    out += git_out(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    return sorted({p for p in out.split("\0") if p})
+
+
+def scope_entry(worktree: str, rel: str, has_project: dict[str, bool]) -> str:
+    """The nearest folder above ``rel`` and below the root holding a project file;
+    else ``rel``'s top-level folder, or ``rel`` itself at the root."""
+    parts = rel.split("/")
+    for i in range(len(parts) - 1, 0, -1):
+        folder = "/".join(parts[:i])
+        if folder not in has_project:
+            try:
+                names = os.listdir(os.path.join(worktree, folder))
+            except OSError:
+                names = []
+            has_project[folder] = any(fnmatch.fnmatch(n, g) for n in names for g in PROJECT_FILES)
+        if has_project[folder]:
+            return folder + "/"
+    return parts[0] + "/" if len(parts) > 1 else parts[0]
+
+
+def worktree_scope(canonical_dir: str, worktree: str,
+                   excludes: tuple[list[str], list[str]]) -> tuple[list[str] | None, str]:
+    """(entries to re-include, reason); entries is None for the whole worktree."""
+    try:
+        changed = changed_files(canonical_dir, worktree)
+    except (RegenError, OSError, subprocess.SubprocessError) as exc:
+        return None, f"no diff ({exc})"
+    if not changed:
+        return None, "no changes"
+    folder_globs, file_globs = excludes
+    has_project: dict[str, bool] = {}
+    picked: set[str] = set()
+    for rel in changed:
+        parts = rel.split("/")
+        if len(parts) == 1 and any(fnmatch.fnmatch(rel, g) for g in ROOT_BUILD_FILES):
+            return None, f"root build file {rel} changed"
+        if (any(fnmatch.fnmatch(p, g) for p in parts[:-1] for g in folder_globs)
+                or any(fnmatch.fnmatch(parts[-1], g) for g in file_globs)):
+            continue  # the canonical's copy is not indexed either
+        if not os.path.isdir(os.path.join(worktree, *parts[:-1])):
+            continue  # its whole folder was deleted; nothing is left to index
+        entry = scope_entry(worktree, rel, has_project)
+        if os.path.exists(os.path.join(worktree, entry)):
+            picked.add(entry)
+    scope: list[str] = []
+    for entry in sorted(picked):
+        if not any(entry.startswith(k) for k in scope if k.endswith("/")):
+            scope.append(entry)
+    if not scope:
+        return None, "no indexable changes"
+    if len(scope) > MAX_SCOPE_ENTRIES:
+        return None, f"{len(scope)} changed entries, over {MAX_SCOPE_ENTRIES}"
+    unsafe = next((e for e in scope if UNSAFE_PATH_RE.search(e)), None)
+    if unsafe:
+        return None, f"path {unsafe!r} cannot be written as a plain rule"
+    return scope, f"{len(scope)} changed entr{'y' if len(scope) == 1 else 'ies'}"
+
+
+def apply_scope(sel: Selection, scan_root: str, excludes: tuple[list[str], list[str]]) -> None:
+    for pick in sel.picks.values():
+        pick.scope, pick.scope_note = worktree_scope(
+            os.path.join(scan_root, pick.canonical), pick.path, excludes)
+
+
 # --- writing ---------------------------------------------------------------------
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -403,6 +575,9 @@ def report(sel: Selection, now: float, explain: bool, out) -> None:
         others = [c for c in sel.candidates if c.canonical == canonical and c is not pick]
         print(f"  {canonical:16s} -> {pick.name}  ({age_text(pick.activity, now)} ago, {pick.activity_source}; "
               f"{len(others)} other worktree(s))", file=out)
+        if pick.scope_note:
+            kind = "changed" if pick.scope else "full"
+            print(f"  {'':16s}    scope: {kind}, {pick.scope_note}", file=out)
         rival = sel.held.get(canonical)
         if rival is not None:
             lead_min = (rival.activity - pick.activity) / 60
@@ -456,6 +631,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    default=float(os.environ.get("GRAPHIFY_WORKTREE_SWITCH_MARGIN_MIN", DEFAULT_SWITCH_MARGIN_MIN)),
                    help="keep the listed worktree until a rival is this many minutes more recent "
                    f"(default {DEFAULT_SWITCH_MARGIN_MIN:g}, or GRAPHIFY_WORKTREE_SWITCH_MARGIN_MIN)")
+    p.add_argument("--scope", choices=SCOPES,
+                   help="re-include each listed worktree whole, or only the folders its branch "
+                   f"changed (default: graphify.worktree_scope in ~/ai/local.yaml, else {DEFAULT_SCOPE})")
     p.add_argument("--explain", action="store_true", help="list every candidate and why it was or was not picked")
     p.add_argument("--quiet", action="store_true", help="with --write, print only when the file changes")
     return p.parse_args(argv)
@@ -489,19 +667,25 @@ def main(argv: list[str]) -> int:
             )
             live_entries = []
         listed = frozenset(n.casefold() for n in live_entries)
+        scope = args.scope or local_setting("worktree_scope") or DEFAULT_SCOPE
+        if scope not in SCOPES:
+            raise RegenError(f"graphify.worktree_scope is {scope!r}; expected one of {', '.join(SCOPES)}")
         sel = select(scan_root, canonicals, args.max_age_days, now,
                      listed=listed, switch_margin_s=max(args.switch_margin_min, 0.0) * 60)
+        if scope == "changed":
+            apply_scope(sel, scan_root, hand_excludes([*before, *after]))
         entries = sorted((c.name for c in sel.picks.values()), key=str.casefold)
-        new_text = render_file(base_text, entries)
+        scopes = {c.name: c.scope for c in sel.picks.values() if c.scope}
+        new_text = render_file(base_text, entries, scopes)
     except (RegenError, OSError, UnicodeDecodeError) as exc:
         print(f"graphify-worktree-list: {exc}", file=sys.stderr)
         return 1
 
     if not args.write:
         print(f"# scan root: {scan_root}  (max age {args.max_age_days:g} days, "
-              f"switch margin {args.switch_margin_min:g} min)", file=sys.stderr)
+              f"switch margin {args.switch_margin_min:g} min, scope {scope})", file=sys.stderr)
         report(sel, now, args.explain, sys.stderr)
-        sys.stdout.write(render_block(entries, "\n"))
+        sys.stdout.write(render_block(entries, "\n", scopes))
         return 0
 
     current_text = live_text if target == ignore_file else (read_text(target) if target.exists() else "")
@@ -530,7 +714,8 @@ def main(argv: list[str]) -> int:
         old_entries = set()
     added = sorted(set(entries) - old_entries, key=str.casefold)
     removed = sorted(old_entries - set(entries), key=str.casefold)
-    summary = " ".join([*(f"+{n}" for n in added), *(f"-{n}" for n in removed)]) or "block reformatted"
+    summary = (" ".join([*(f"+{n}" for n in added), *(f"-{n}" for n in removed)])
+               or "worktree scope or block format changed")
 
     marker = None
     if args.marker:
