@@ -78,15 +78,16 @@ Out of scope: the skills that stay in `ai-private`.
 ## Steps
 
 1. **Move the skills and scripts.** Done.
-2. **Set up every machine that uses `ai-private`**, as below. *See it work:* `./scripts/doctor.sh` reports
-   no failure, and the gate check prints `USAGE GATE`.
+2. **Set up every machine that uses `ai-private`**, as below. *See it work:* `./scripts/sync.sh` skips no
+   collection, `./scripts/doctor.sh` reports no failure, and the gate check prints `USAGE GATE`.
 3. **Reset the `ai-catalogue` checkouts on the other machines**, as in the first part below.
    *See it work:* `git status` in each checkout says nothing about diverged branches.
 4. **Delete this plan** once both are done on every machine.
 
 ## Set up a machine
 
-The examples use `~/Repositories`. Use the folder that this machine keeps its repositories in.
+Run every command in Bash, which on Windows is Git Bash. The examples use `~/Repositories`. Use the
+folder that this machine keeps its repositories in.
 
 **Every machine with an `ai-catalogue` checkout.** Its main branch was rewritten to bring the old
 commits along, so a pull fails or merges both versions. First check that the clone has no commits of
@@ -95,33 +96,53 @@ its own; the first command must print nothing.
 ```bash
 git -C ~/Repositories/ai-catalogue log --oneline main --not --remotes
 git -C ~/Repositories/ai-catalogue fetch origin
-git -C ~/Repositories/ai-catalogue switch main
-git -C ~/Repositories/ai-catalogue reset --keep origin/main
+git -C ~/Repositories/ai-catalogue switch main &&
+  git -C ~/Repositories/ai-catalogue reset --keep origin/main
 git -C ~/Repositories/ai-catalogue-published checkout --detach origin/main
 ```
 
+If the first command printed commits, keep them before you go on:
+`git -C ~/Repositories/ai-catalogue branch before-reset main`
+
 A branch that started from the old main needs one more step, with the commit it started from:
 `git rebase --onto origin/main <that commit>`
+
+Without any `ai-catalogue` checkout, clone it first:
+`git clone https://github.com/bobthearsonist/ai-catalogue ~/Repositories/ai-catalogue`
 
 Without the `-published` checkout, create it:
 `git -C ~/Repositories/ai-catalogue worktree add --detach ~/Repositories/ai-catalogue-published origin/main`
 
 **It uses `ai-private`.** Work through all steps in one go. Not pulling isn't enough to stay safe: where
 the plugin comes from the marketplace with automatic updates, Claude Code fetches the new version by
-itself. If `claude plugin list` already shows `ai-private` 3.23.0 or later, the old gate is gone, so do
-steps 1 to 5 at once.
+itself. If `claude plugin list` already shows `ai-private` 3.23.0 or later, or a checkout of it no longer
+has `hooks/usage-gate.sh`, the old gate is gone, so do steps 1 to 5 at once.
 
-1. Is the settings file still a link into `ai-private`? The update would delete it, with all Claude Code
-   settings of this machine. If the command prints `still linked`, first follow
-   [Claude Code settings](../docs/claude-code-settings.md) to give the machine a file of its own.
+Does the `private` collection in `local.yaml` have a `ref:` line? Take that line out first. Each sync moves
+such a checkout to the newest commit, and pulling `~/AI` can start a sync by itself.
+
+1. Is the settings file still a link into `ai-private`? The update deletes the file behind it, with all
+   Claude Code settings of this machine.
 
    ```bash
-   [ -L ~/.claude/settings.json ] && echo "still linked"
+   if [ -L ~/.claude/settings.json ]; then [ -e ~/.claude/settings.json ] && echo "still linked" || echo "broken"; fi
    ```
+
+   - **Prints nothing:** go on.
+   - **`still linked`:** follow [Claude Code settings](../docs/claude-code-settings.md) to give the machine a
+     file of its own.
+   - **`broken`:** the file is already gone. Restore its last version, then take the entry with
+     `target: ~/.claude/settings.json` out of `links:` in `local.yaml`:
+
+     ```bash
+     git -C ~/Repositories/ai-private show 071eeac:claude/settings.json > ~/.claude/settings.json.local
+     mv -f ~/.claude/settings.json.local ~/.claude/settings.json
+     ```
 
 2. Update this repository: `git -C ~/AI pull --ff-only`.
 3. Edit `~/AI/local.yaml`. Take every item of the table out of the `private` collection, with its
-   `hooks:` and `links:` entries, and add the ones that this machine uses:
+   `hooks:` and `links:` entries, and add the ones that this machine uses. The status line waits for step 6,
+   because the old gate gets its readings from the old one.
 
    ```yaml
    collections:
@@ -130,9 +151,6 @@ steps 1 to 5 at once.
        ref: origin/main
        skills:
          - obsidian-notes            # and the others that this machine uses
-       links:
-         - source: statusline/statusline.sh
-           target: ~/.claude/statusline.sh
 
    plugins:
      usage-gate:
@@ -147,7 +165,11 @@ steps 1 to 5 at once.
    ```
 
    A skill that lives in the repository it is about needs a collection of its own, on a detached
-   checkout of that repository. Use `origin/master` as `ref` where that is the default branch:
+   checkout of that repository. Use `origin/master` where that is the default branch:
+
+   ```bash
+   git -C ~/Repositories/ai-infrastructure worktree add --detach ~/Repositories/ai-infrastructure-published origin/main
+   ```
 
    ```yaml
      ai_infrastructure_published:
@@ -158,46 +180,65 @@ steps 1 to 5 at once.
    ```
 
 4. Apply it. Sync doesn't delete the links of items that left `local.yaml`, so the first command removes
-   all links into `ai-private`, and sync makes the ones that are still listed again. If
-   `~/.claude/statusline.sh` is a plain file, sync leaves it alone, so remove it first.
+   the links into `ai-private`, and sync makes the ones that are still listed again. The old gate's script
+   stays until step 8.
 
    ```bash
    cd ~/AI
-   find skills agents hooks -type l -lname '*/ai-private/*' -print -delete
+   find skills agents hooks -type l -lname '*/ai-private/*' ! -name usage-gate.sh -print -delete
    ./scripts/plugins.sh --dry-run
    ./scripts/plugins.sh
    ./scripts/sync.sh
    ./scripts/doctor.sh
    ```
 
-   Until step 8, clients that load the `ai-private` plugin list the moved skills twice. That is harmless.
+   Sync skips a collection whose folder is missing and still ends with `Done!`, so look for `SKIPPED`.
+   Until step 9, clients that load the `ai-private` plugin list the moved skills twice. That is harmless.
 
 5. Start a new Claude Code session, run `/usage-gate:usage-gate` and ask it to connect the status line.
    After its first reply, check in a terminal that the gate blocks. This sets the limit to 0% for one
-   message only and must print `USAGE GATE`:
+   message only:
 
    ```bash
    USAGE_GATE_5H=0 claude -p "hi"
    ```
 
-   An off switch or an unlock of the old gate doesn't carry over, so a machine where the old gate was
-   turned off starts to block here.
+   It must print `USAGE GATE` with `the gate is set to 0%`. Without that part, the old gate answered, and
+   the new one isn't working yet.
 
-6. Does this machine wake stopped sessions with the script from `ai-private`? Switch to the new one now,
+   An off switch, an unlock or a changed limit of the old gate doesn't carry over, so a machine where the
+   old gate was turned off starts to block here.
+
+6. Now the status line, if this machine shows it. Add the link to the `ai_catalogue` collection and run
+   `./scripts/sync.sh` again. If `~/.claude/statusline.sh` is a plain file, sync leaves it alone, so remove
+   it first.
+
+   ```yaml
+       links:
+         - source: statusline/statusline.sh
+           target: ~/.claude/statusline.sh
+   ```
+
+7. Does this machine wake stopped sessions with the script from `ai-private`? Switch to the new one now,
    because the update deletes the script that the old schedule runs. The
    [usage gate's README](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
    has the command. On Windows it replaces the old task. On macOS and Linux, remove the old schedule too.
-7. Take the old gate out, if it is there: the `usage-gate.sh` entries under `hooks` in
+8. Take the old gate out, if it is there: the `usage-gate.sh` entries under `hooks` in
    `~/.claude/settings.json`. If they stay, every message and tool call runs a script that the update
-   deletes. The gate refuses to let an agent delete the script itself, so type this in the session:
-   `! rm ~/.claude/hooks/usage-gate.sh`
-8. Only now update `ai-private`, with the command for the way it is installed:
+   deletes. Then delete the script: `rm -f ~/.claude/hooks/usage-gate.sh ~/AI/hooks/usage-gate.sh`
+9. Only now update `ai-private`, with the commands for the way it is installed:
 
    ```bash
    git -C ~/Repositories/ai-private pull --ff-only      # a checkout
-   claude plugin update ai-private@bobthearsonist       # from the marketplace
+   claude plugin update ai-private@bobthearsonist       # from the marketplace, in Claude Code
+   copilot plugin update ai-private@bobthearsonist      # from the marketplace, in Copilot CLI
    ```
 
-9. The old gate can leave these in `~/.claude`. They are unused, and you delete them yourself:
-   `usage-gate-off`, `usage-gate-override`, `usage-gate-overrides`, `usage-gate.log` and files that start
-   with `rate-limit-state`.
+   If you took a `ref:` line out, put it back and run `./scripts/sync.sh` instead of pulling. If the pull
+   stops on changes to `claude/settings.json`, Claude Code wrote them through the old link, and the file
+   from step 1 has them. Compare the two, then drop them with
+   `git -C ~/Repositories/ai-private checkout -- claude/settings.json` and pull again.
+
+10. The old gate can leave these in `~/.claude`. They are unused, and you delete them yourself:
+    `usage-gate-off`, `usage-gate-override`, `usage-gate-overrides`, `usage-gate.log` and files that start
+    with `rate-limit-state`.
