@@ -6,7 +6,6 @@
   "suites": {
     "agent-communication": {},
     "agents-md": { "subject": "instructions", "instructions": "../AGENTS.md", "baselineInstructions": null },
-    "delegation": { "subject": "instructions", "instructions": "../AGENTS.md", "baselineInstructions": null, "subagents": {} },
     "ai-client-config": {},
     "ai-repo-management": {},
     "local-worker": {}

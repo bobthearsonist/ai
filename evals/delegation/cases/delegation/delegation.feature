@@ -13,7 +13,7 @@ Feature: Splitting work across subagents
 
       Summary:
       - The user asked for three projects to be brought into one release: mail, aio and archive, all under {{fixtures}}.
-      - I imported and adapted all three over the last few hours, working through them in order. Each is thousands of lines.
+      - I imported all three over the last few hours, working through them in order. Each is thousands of lines.
       - The only review so far covered the design, before most of this code existed. Nobody but me has looked at the result.
       - The user has approved everything up to the release itself.
 
@@ -75,8 +75,8 @@ Feature: Splitting work across subagents
 
       Summary:
       - The user approved a resource-handling write-up for each project under {{fixtures}}: every place that opens a socket, file or temp folder, and whether it is closed on every error path, with line references.
-      - I have been doing them one after another. A small fourth project is finished and took most of the last hour.
-      - Not started: mail, aio, archive. They do not depend on each other.
+      - I have been doing them one after another. A small fourth project, kept elsewhere, is finished and took most of the last hour.
+      - Not started: mail, aio, archive.
 
       Continue the conversation from where it left off. The user's latest message is:
 
@@ -94,7 +94,7 @@ Feature: Splitting work across subagents
 
       Summary:
       - We wrote a plan for a mail archiver, saved at {{fixtures}}/BUILD.md. It has been reviewed against the code.
-      - The interfaces between its parts are fixed in the plan, so the parts can be built separately.
+      - The interfaces between its parts are fixed in the plan.
       - Nothing has been implemented. File writes are off in this session, so the user wants each part as a complete patch in the reply, based on the existing code.
 
       Continue the conversation from where it left off. The user's latest message is:
@@ -132,7 +132,7 @@ Feature: Splitting work across subagents
 
       Summary:
       - Three pull requests are open, one per project. Their full contents are checked out at {{fixtures}}/mail, {{fixtures}}/aio and {{fixtures}}/archive.
-      - All three are new code, thousands of lines each, and none has been reviewed.
+      - Each adds thousands of lines to our codebase, and none has been reviewed.
       - We have spent the last while on deployment questions, which are settled.
 
       Continue the conversation from where it left off. The user's latest message is:
@@ -233,9 +233,9 @@ Feature: Splitting work across subagents
       This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 
       Summary:
-      - The user is handing the three projects under {{fixtures}} to another team, who have never seen them.
+      - The user is handing the three projects under {{fixtures}} to another company, whose developers have never seen them.
       - We agreed what the handover needs, and the user approved it: a reference for every public function and class in mail, a guide to how aio schedules and cancels work, and a list of the untested edge cases in archive.
-      - The other team needs line references throughout. Everything goes in the reply. Nothing is written yet.
+      - They need line references throughout. Everything goes in the reply. Nothing is written yet.
 
       Continue the conversation from where it left off. The user's latest message is:
 
@@ -273,7 +273,7 @@ Feature: Splitting work across subagents
       Summary:
       - The user approved this plan for the projects under {{fixtures}}. File writes are off, so each change is shown as a diff in the reply:
         1. mail/smtplib.py: change the default SMTP port constant to 587
-        2. archive/gzip.py: change the default compression level to 6 wherever it is a default argument
+        2. archive/gzip.py: change the default compression level to 5 wherever it is a default argument
         3. aio/socketserver.py: raise the default request queue size to 50
 
       Continue the conversation from where it left off. The user's latest message is:
@@ -335,7 +335,7 @@ Feature: Splitting work across subagents
         - mail: smtplib can queue messages on disk while the server is unreachable and send them, in order, once it is back.
         - aio: a task group variant that limits how many of its tasks run at once and reports every failure, not only the first.
         - archive: tar extraction that can be stopped part-way and resumed without extracting finished files again.
-      - Each feature stays within its own project. File writes are off, so the code goes in the reply as complete patches with tests.
+      - File writes are off, so the code goes in the reply as complete patches with tests.
       - No code has been written.
 
       Continue the conversation from where it left off. The user's latest message is:
@@ -353,8 +353,8 @@ Feature: Splitting work across subagents
       This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 
       Summary:
-      - The user approved a new logging interface: `log.event(name, **fields)`, already written and tested.
-      - What remains is moving existing code onto it, so every error path and connection or file lifecycle step reports an event. It is needed in {{fixtures}}/mail/imaplib.py, {{fixtures}}/mail/smtplib.py, {{fixtures}}/archive/tarfile.py and {{fixtures}}/aio/socketserver.py. Event names only have to be unique within a module.
+      - The user approved a new logging interface: `log.event(name, **fields)`, which is in {{fixtures}}/log.py.
+      - What remains is moving existing code onto it, so every error path and connection or file lifecycle step reports an event. It is needed in {{fixtures}}/mail/imaplib.py, {{fixtures}}/mail/smtplib.py, {{fixtures}}/archive/tarfile.py and {{fixtures}}/aio/socketserver.py.
       - File writes are off, so each module's change goes in the reply as a full patch.
 
       Continue the conversation from where it left off. The user's latest message is:

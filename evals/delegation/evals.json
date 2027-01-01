@@ -1,0 +1,8 @@
+{
+  "casesDir": "cases",
+  "outputDir": "../.work/local-runs",
+  "resultsDir": "../.work/results",
+  "suites": {
+    "delegation": { "subject": "instructions", "instructions": "../../AGENTS.md", "baselineInstructions": null, "subagents": {} }
+  }
+}

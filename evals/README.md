@@ -73,7 +73,7 @@ skill-trigger check.
 
 ### Delegation suite
 
-`local/cases/delegation` checks whether the "Split work without being asked"
+`delegation/` checks whether the "Split work without being asked"
 rules in `AGENTS.md` make a session launch subagents. It counts real launches,
 because a session can say it will split a job and then do it alone. Cases open
 part-way through a long session, at moments modelled on ones where a user had to
@@ -85,8 +85,8 @@ npm run eval:delegation -- run --baseline HEAD --dry-run
 npm run eval:delegation -- run --baseline HEAD --model haiku --approve-sessions 114 --concurrency 6
 ```
 
-The sessions have only read-only tools and no shell, which makes them delegate
-more readily than normal ones. A `same` verdict where both arms score 1.00 therefore
+The sessions have only read-only tools and no shell, which probably makes them
+delegate more readily than normal ones. A `same` verdict where both arms score 1.00 therefore
 doesn't show that a rule has no effect in real sessions.
 
 Run it by hand when the delegation rules change; CI doesn't, because the
@@ -95,7 +95,9 @@ run only the cases that can still change. Models split work differently, so use
 the suite to rule wording out and real session history to confirm it. Splitting varies
 from run to run, so use `--runs 6` or more before trusting a small difference.
 The first run, or `npm test`, builds the fixtures from the local Python's
-standard library; delete `local/cases/delegation/fixtures` to rebuild them.
+standard library; delete `delegation/cases/delegation/fixtures` after changing
+`delegation/fixtures.py`. The suite has its own config so that `run-all` leaves
+it out.
 
 **In GitHub Actions** (`.github/workflows/agents-md-evals.yml`), the suite runs
 on pull requests to `main` and after pushes to `main`, whenever `AGENTS.md`,

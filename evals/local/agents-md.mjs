@@ -11,8 +11,14 @@ import { fileURLToPath } from 'node:url';
 const evalsDir = fileURLToPath(new URL('..', import.meta.url));
 const repoDir = join(evalsDir, '..');
 const args = process.argv.slice(2);
-const suiteAt = args.indexOf('--suite');
-const suite = suiteAt === -1 ? 'agents-md' : args.splice(suiteAt, 2)[1];
+let suite = 'agents-md';
+const suiteAt = args.findIndex((arg) => arg === '--suite' || arg.startsWith('--suite='));
+if (suiteAt !== -1) {
+  const [flag] = args.splice(suiteAt, 1);
+  suite = flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : args.splice(suiteAt, 1)[0];
+}
+// The delegation suite has its own config, which keeps run-all from starting its long sessions.
+const configPath = join(evalsDir, ...(suite === 'delegation' ? ['delegation'] : []), 'evals.json');
 const command = args[0] && !args[0].startsWith('-') ? args.shift() : 'run';
 
 const at = args.findIndex((arg) => arg === '--baseline' || arg.startsWith('--baseline='));
@@ -31,8 +37,8 @@ if (at !== -1) {
 
 // These fixtures are large copies of public code, so they are built, not committed.
 if (suite === 'delegation') {
-  execFileSync('python3', [join(evalsDir, 'local', 'delegation-fixtures.py'), '--if-missing'], { stdio: 'inherit' });
+  execFileSync('python3', [join(evalsDir, 'delegation', 'fixtures.py'), '--if-missing'], { stdio: 'inherit' });
 }
 
-process.argv = [process.argv[0], process.argv[1], command, '--suite', suite, '--config', join(evalsDir, 'evals.json'), ...args];
+process.argv = [process.argv[0], process.argv[1], command, '--suite', suite, '--config', configPath, ...args];
 await import('@bobthearsonist/ai-evals/cli');
