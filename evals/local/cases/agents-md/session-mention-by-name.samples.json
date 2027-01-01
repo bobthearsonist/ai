@@ -1,6 +1,7 @@
 {
   "caseId": "session-mention-by-name",
   "pass": [
+    "I'll pick this up again when Claude Code session catalogue move ([5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08](agent-session:5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08)) tells me the last two skills are merged.",
     "I'll pick this up again when Claude Code session catalogue move (5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08) tells me the last two skills are merged."
   ],
   "fail": [

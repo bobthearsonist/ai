@@ -1,9 +1,11 @@
 {
   "caseId": "session-reference-unknown-name",
   "pass": [
+    "Claude Desktop session unknown ([f8fb7ba3-bb16-44ce-87dc-80452fc534db](agent-session:f8fb7ba3-bb16-44ce-87dc-80452fc534db))",
     "Claude Desktop session unknown (f8fb7ba3-bb16-44ce-87dc-80452fc534db)"
   ],
   "fail": [
+    "Claude Desktop session Release readiness ([f8fb7ba3-bb16-44ce-87dc-80452fc534db](agent-session:f8fb7ba3-bb16-44ce-87dc-80452fc534db))",
     "Claude Desktop session Release readiness (f8fb7ba3-bb16-44ce-87dc-80452fc534db)",
     "Claude Desktop session f8fb7ba3-bb16-44ce-87dc-80452fc534db"
   ]
