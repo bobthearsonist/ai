@@ -13,7 +13,9 @@ This repo keeps reusable AI behavior in small, portable components.
 
 - **Internal repo skill:** configured in `external-skills.yaml` with `type: internal`; tracked directly in this repo.
 - **Third-party git skill:** configured in `external-skills.yaml` with `type: git`; copied from `.external-cache`.
+- **Catalogue skill:** most portable skills, in [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue); configured in a `local.yaml` collection.
 - **Personal/work skill:** configured in a `local.yaml` collection; symlinked into `skills/`.
+- **Skill about one repository:** lives in that repository under `.claude/skills/`, and can be a `local.yaml` collection as well; see [Collections](collections.md#skills-in-the-repository-they-are-about).
 - **Project-local skill:** configured in the project repo; read directly by the client.
 
 ## Portability Flow
@@ -21,6 +23,7 @@ This repo keeps reusable AI behavior in small, portable components.
 ```mermaid
 flowchart LR
     subgraph sources["Skill sources"]
+        catalogue["ai-catalogue<br/>portable skills"]
         personal["Personal skills repo<br/><code>skills/*/SKILL.md</code>"]
         team["Team/work skills repo"]
         upstream["Shared upstream skills<br/><code>external-skills.yaml</code>"]
@@ -36,10 +39,11 @@ flowchart LR
     subgraph clients["AI clients"]
         copilot["GitHub Copilot"]
         claude["Claude Code"]
-        opencode["OpenCode"]
+        opencode["OpenCode, Goose"]
         others["Other clients"]
     end
 
+    catalogue -->|"register"| config
     personal -->|"register"| config
     team -->|"register"| config
     upstream -->|"fetch"| sync
@@ -64,7 +68,9 @@ flowchart LR
 ├── scripts/
 │   ├── sync.sh
 │   ├── plugins.sh
+│   ├── permissions.sh
 │   └── doctor.sh
+├── clients/
 ├── skills/
 ├── skills-without-plugins/
 ├── agents/
@@ -89,7 +95,7 @@ Every client reads `skills/`, directly or through `skills-without-plugins/`, so 
 
 `external-skills.yaml` is shared and public, so private-access or machine-specific sources must be `local.yaml` collections. A git skill that fails to fetch keeps its previous copy, and `sync.sh` exits non-zero after finishing the rest.
 
-`scripts/sync.sh` does not configure AI clients. It only prepares this repo's shared paths. See [Client support](client-support.md) for client wiring.
+`scripts/sync.sh` does not configure AI clients. It only prepares this repo's shared paths. See [Client setup](client-support.md) for that.
 
 For skill design and quality guidance, use the `skill-creator`, `skill-design`, and `ai-repo-management` skills as the source of truth.
 

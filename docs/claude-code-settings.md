@@ -32,7 +32,7 @@ every machine that shares the file. Claude Code has no second user-level file fo
 ## Set up a machine
 
 These steps suit a new machine and one whose settings are still a link. Run them in Bash (Git Bash on Windows), after
-[Getting started](getting-started.md). `permissions.sh` needs Node 22.22 or later.
+[Set up or update a machine](getting-started.md). `permissions.sh` needs Node 22.22 or later.
 
 1. Update this repo, then see what the machine has:
 
@@ -73,8 +73,9 @@ These steps suit a new machine and one whose settings are still a link. Run them
    ./scripts/permissions.sh
    ```
 
-5. On a new machine, add your status line and hooks to `~/.claude/settings.json` yourself. rulesync refuses settings
-   that run a command, such as `statusLine`.
+5. Add the status line, and connect the usage gate to it, with
+   [Client setup](client-support.md#status-line-and-usage-gate). Add any hooks of your own to `~/.claude/settings.json`
+   yourself. rulesync refuses settings that run a command, such as `statusLine`, so none of these arrive in step 4.
 6. Check it. `./scripts/doctor.sh` should print `OK   Claude Code settings are local to this machine`, and
    `./scripts/permissions.sh --check` should end with `All files are up to date`.
 

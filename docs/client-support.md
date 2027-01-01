@@ -1,161 +1,152 @@
-# Client Support
+# Client setup
 
-`scripts/sync.sh` gathers skills and agents into this repo. AI clients need one more step: they must be configured to read those synced paths.
+Link each AI client on a machine to this repo, so that they all load the same instructions, skills, agents and
+permission rules. This is the only page with those commands.
 
-## Shared Paths
+[Set up or update a machine](getting-started.md) comes first: it puts this repo at `~/AI` and fills the folders that
+the clients read.
 
-| Content | Shared path |
-| --- | --- |
-| Instructions | `~/AI/AGENTS.md` |
-| Skills | `~/AI/skills` |
-| Agents | `~/AI/agents` |
-| Permissions | `~/AI/.rulesync/permissions.jsonc` (see [Permissions](permissions.md)) |
+| Client | Instructions | Skills | Agents | Plugins | Permissions |
+| --- | --- | --- | --- | --- | --- |
+| [Claude Code](#claude-code) | link | link, without plugin skills | link, without plugin agents | `plugins.sh` | `permissions.sh` |
+| [Copilot CLI and VS Code](#copilot-cli-and-vs-code) | link | link, without plugin skills | link, optional | `plugins.sh` | `permissions.sh`, not for VS Code |
+| [OpenCode](#opencode) | link | link, all | link, all | not supported | `permissions.sh` |
+| [Goose](#goose) | link | link, all | not shared | not supported | `permissions.sh` |
+| [Cline](#cline) | by hand | not supported | not supported | not supported | by hand |
 
-For terminal-specific setup, see [GitHub Copilot CLI](copilot-cli.md).
+Claude Code and Copilot CLI get some skills from plugins. They read the `*-without-plugins` folders, which leave those
+out, so that no skill is listed twice. [Plugins](plugins.md#keep-skills-from-loading-twice) says how that works.
 
-## GitHub Copilot in VS Code
+MCP servers are a separate setup, in
+[ai-infrastructure, client configuration](https://github.com/bobthearsonist/ai-infrastructure/blob/main/clients/readme.md).
 
-Recommended user settings:
+## The link command
 
-```json
-{
-  "chat.useAgentsMdFile": true,
-  "chat.useAgentSkills": true,
-  "github.copilot.chat.codeGeneration.useInstructionFiles": true,
-  "chat.agentSkillsLocations": {
-    "~/AI/skills": true
-  },
-  "chat.agentFilesLocations": {
-    "~/AI/agents": true
-  },
-  "chat.instructionsFilesLocations": {
-    "~/AI/AGENTS.md": true
-  }
+Use Bash or Zsh; on Windows, Git Bash. Define this in the shell first, because every section below uses it. It replaces
+a link, and leaves a real file or folder alone.
+
+```bash
+export MSYS=winsymlinks:nativestrict   # Windows: make real links, not copies
+ai_link() {   # ai_link <path in this repo> <path the client reads>
+  if [ -e "$2" ] && [ ! -L "$2" ]; then echo "SKIPPED $2 is not a link"; return 1; fi
+  mkdir -p "$(dirname "$2")" && ln -sfn "$HOME/AI/$1" "$2" && echo "linked $2"
 }
 ```
 
-Copilot also discovers project-local skills from `.github/skills/<name>/SKILL.md`.
+`SKIPPED` means that the client already has its own file or folder there. Move it aside, run the command again, and
+delete the old one once the client shows the skills you expect. The [migration guide](migration-guide.md) says how to
+bring skills from it along.
 
-## GitHub Copilot CLI
-
-For the repo-backed custom status line, point user settings at the script in this repo:
-
-The gray identity segment shows `<login> bill:@<organization>`. The Copilot
-entitlement API lists every organization that grants a seat, in a fixed order,
-and does not say which one is billed. With a single organization it is shown as
-billed; with several, the segment shows `<login> orgs:<a>,<b>` instead of
-guessing. Set `COPILOT_BILLING_ORG` (for example `export
-COPILOT_BILLING_ORG=Epyon-Ltd`) in the environment that launches Copilot CLI to
-name the billed organization explicitly.
-
-Entitlement data is cached for five minutes. Authenticate GitHub CLI with the
-same account used by Copilot CLI.
-
-An MCP segment appears only when a server is unhealthy: red `mcp! <names>` for
-failed servers, yellow `mcp? <names>` for servers needing auth, and dim
-`mcp… <names>` while servers are still starting. Status comes from the
-status-line payload when present, otherwise from the session's
-`mcp-status.json` snapshot or `events.jsonl`. The snapshot is written by the
-`mcp-status` extension in `copilot/extensions/`; see
-[Copilot CLI extensions](copilot-cli.md#extensions) to install it. Without it,
-the segment only reflects MCP warnings logged to `events.jsonl`. Set
-`COPILOT_STATUSLINE_MCP_OK=1`
-to also show a green `mcp:<connected>/<total>` segment when all are healthy.
-`refreshInterval` re-runs the script periodically so MCP status updates between
-events.
-
-Windows:
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "node \"%USERPROFILE%\\AI\\scripts\\copilot-statusline-summary.js\"",
-    "refreshInterval": 5
-  },
-  "footer": {
-    "showCustom": true,
-    "showAgent": true
-  }
-}
-```
-
-macOS/Linux:
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "~/AI/scripts/copilot-statusline-summary.js",
-    "refreshInterval": 5
-  },
-  "footer": {
-    "showCustom": true,
-    "showAgent": true
-  }
-}
-```
+On Windows, links need Developer Mode or an elevated shell, as `sync.sh` does.
 
 ## Claude Code
 
-macOS/Linux:
+```bash
+ai_link clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
+ai_link skills-without-plugins ~/.claude/skills
+ai_link agents-without-plugins ~/.claude/agents
+```
+
+`clients/claude-code/CLAUDE.md` imports `~/AI/AGENTS.md` and adds the rules that only apply to Claude Code.
+
+`~/.claude/settings.json` is never a link. [Claude Code settings](claude-code-settings.md) says what goes in it, and how
+to turn a linked one into a file of its own.
+
+### Status line and usage gate
+
+Both are optional and come from [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue). The
+[status line](https://github.com/bobthearsonist/ai-catalogue/blob/main/statusline/README.md) shows context, cost and
+usage limits. The [usage gate](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
+stops sessions before a limit is used up. Only the status line is told how much you have used, so **the gate stops
+nothing until it is connected to the status line**.
+
+1. In `local.yaml`, add the script to the catalogue's collection and the gate to `plugins:`. Leave out what you don't
+   want.
+
+   ```yaml
+   collections:
+     ai_catalogue:
+       path: ~/Repositories/ai-catalogue-published
+       ref: origin/main
+       links:
+         - source: statusline/statusline.sh
+           target: ~/.claude/statusline.sh
+
+   plugins:
+     usage-gate:
+       mode: published
+       marketplace: bobthearsonist
+       marketplace_source: bobthearsonist/ai
+   ```
+
+2. Apply it with `./scripts/plugins.sh`, then `./scripts/sync.sh`. Sync keeps a `~/.claude/statusline.sh` that is a
+   file of this machine's own.
+3. Add the `statusLine` setting from the
+   [status line's page](https://github.com/bobthearsonist/ai-catalogue/blob/main/statusline/README.md#set-it-up) to
+   `~/.claude/settings.json`. Do this before step 4, or the gate has no status line to keep.
+4. For the gate, start a new session, run `/usage-gate:usage-gate` and ask it to connect the status line.
+5. After the first reply, check in a terminal that the gate works. This sets the limit to 0% for one message, which
+   must be stopped with `USAGE GATE`:
+
+   ```bash
+   USAGE_GATE_5H=0 claude -p "hi"
+   ```
+
+## Copilot CLI and VS Code
 
 ```bash
-mkdir -p ~/.claude
-ln -sfn ~/AI/clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
-ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
-ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
+ai_link AGENTS.md ~/.copilot/copilot-instructions.md
+ai_link skills-without-plugins ~/.copilot/skills
+ai_link agents-without-plugins ~/.copilot/agents   # optional
 ```
 
-Windows PowerShell:
+VS Code's Copilot harness reads the same folder, so it needs no setting of its own. Two differences:
 
-```powershell
-New-Item -ItemType Directory -Force -Path "$HOME\.claude"
-cmd /c mklink "$env:USERPROFILE\.claude\CLAUDE.md" "$env:USERPROFILE\AI\clients\claude-code\CLAUDE.md"
-cmd /c mklink /J "$env:USERPROFILE\.claude\skills" "$env:USERPROFILE\AI\skills-without-plugins"
-cmd /c mklink /J "$env:USERPROFILE\.claude\agents" "$env:USERPROFILE\AI\agents-without-plugins"
-```
+- Permission rules don't reach VS Code. Its `chat.tools.terminal.autoApprove` setting is kept by hand.
+- The deprecated Local harness reads the skills, but not the instructions or agents.
 
-`clients/claude-code/CLAUDE.md` imports `AGENTS.md` and adds the rules that only apply to Claude Code. The import needs this repo at `~/AI`.
-
-Claude Code loads plugins, so it reads the `*-without-plugins` views: skills and agents that a configured plugin already delivers would otherwise load twice. See [Plugins](plugins.md).
-
-Set up `~/.claude/settings.json` with [Claude Code settings](claude-code-settings.md#set-up-a-machine).
-
-If `~/.claude/skills` already exists as a real directory, move it aside first and keep it as a backup until migration is verified.
+[GitHub Copilot CLI](copilot-cli.md) covers its settings, status line, hooks and extensions.
 
 ## OpenCode
 
-OpenCode reads `AGENTS.md` from workspaces and supports skill packages. You can either point OpenCode config at this repo's shared paths or expose the same skills through Claude-compatible paths.
-
-Example `opencode.json`:
-
-```json
-{
-  "instructions": [
-    "~/AI/AGENTS.md"
-  ]
-}
+```bash
+ai_link AGENTS.md ~/.config/opencode/AGENTS.md
+ai_link skills ~/.config/opencode/skills
+ai_link agents ~/.config/opencode/agents
 ```
 
-OpenCode does not load plugins, so give it the full skills folder:
+- **Instructions:** without a global `AGENTS.md`, OpenCode reads `~/.claude/CLAUDE.md` and with it the rules for Claude
+  Code. Don't list `~/AI/AGENTS.md` under `instructions` in `opencode.json` as well.
+- **Skills:** OpenCode also reads `~/.claude/skills`. When both folders have a skill, its own folder wins, so each skill
+  is there once.
+
+## Goose
 
 ```bash
-mkdir -p ~/.config/opencode
-ln -sfn ~/AI/skills ~/.config/opencode/skills
+ai_link AGENTS.md ~/.config/goose/AGENTS.md
+ai_link skills ~/.config/goose/skills
 ```
 
-OpenCode also reads `~/.claude/skills`, which leaves out plugin-delivered skills. Its own folder is registered later, and a later source replaces an earlier skill with the same ID, so each skill appears once.
+On Windows, the folder is `"$APPDATA/Block/goose/config"` instead of `~/.config/goose`.
+
+- **Instructions:** if `config.yaml` sets `CONTEXT_FILE_NAMES`, that list has to include `AGENTS.md`.
+- **Skills:** Goose also reads `~/.claude/skills`, which lacks the skills that plugins deliver, so it needs this link
+  even where Claude Code is set up.
+- **Permissions:** Goose can only be told to refuse a command, not to ask first. See [Permissions](permissions.md).
 
 ## Cline
 
-Cline does not have native Agent Skills support. Use project `.clinerules` or workspace folder references for rules and prompts that Cline should see.
+Cline has no Agent Skills support. Use the project's `.clinerules`, or add a folder with the rules to the workspace.
 
-## Verification
+## Check it
 
-After changing client paths:
+1. Run `~/AI/scripts/doctor.sh`. It fails on broken links and on plugins that are loaded twice, and warns about a
+   client that isn't linked. Ignore that warning for a client this machine doesn't have.
+2. Restart the client and see what it loads:
 
-1. Restart or reload the client.
-2. Run `~/AI/scripts/doctor.sh`.
-3. Ask the client to list available skills.
-4. Invoke one migrated skill by name to confirm the full `SKILL.md` loads.
+   | Client | Command |
+   | --- | --- |
+   | Claude Code | `/skills` and `/memory` in a session |
+   | Copilot CLI | `copilot skill list`, and `/instructions` in a session |
+   | OpenCode | `opencode debug agents`, and ask it which skills it has |
+   | Goose | `goose skills list` |

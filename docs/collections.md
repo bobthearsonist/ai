@@ -49,7 +49,7 @@ collections:
     path: ~/Repositories/ai-private
     plugin: ai-private
     skills:
-      - obsidian-notes
+      - home-assistant
 ```
 
 If `ai-private` is listed under `plugins:` on this machine, `sync.sh` still links the collection's skills and agents into `skills/` and `agents/` for clients without plugin support, but leaves them out of `skills-without-plugins/` and `agents-without-plugins/`, which Claude Code and Copilot CLI read. Those clients get them from the plugin instead. See [Plugins](plugins.md).
@@ -72,6 +72,32 @@ collections:
 ```
 
 Each sync fetches the remote and moves the worktree to `ref` before linking. It leaves the worktree where it is, with a warning, when it is on a branch, has local changes, or the fetch fails.
+
+Pulling this repo starts a sync too, so a collection with a `ref` can move to its newest commit without you asking for it. Take the `ref` line out to keep a collection where it is, for example while you prepare the machine for a change.
+
+## AI Catalogue
+
+[ai-catalogue](https://github.com/bobthearsonist/ai-catalogue) holds most portable skills. Its [README](https://github.com/bobthearsonist/ai-catalogue#readme) lists them, with the `local.yaml` entry for each kind of content. Nothing in it is on by default: a skill that is merged there reaches a machine only after you add it to `skills:` and sync.
+
+## Skills in the Repository They Are About
+
+A skill about one repository, such as how to run its indexer, lives in that repository under `.claude/skills/`, so that it changes together with the code. An agent working in that repository finds it there. To have it everywhere, give it a collection with its own detached worktree and `skills_dir`:
+
+```bash
+git -C ~/Repositories/ai-infrastructure worktree add --detach ~/Repositories/ai-infrastructure-published origin/main
+```
+
+```yaml
+collections:
+  ai_infrastructure_published:
+    path: ~/Repositories/ai-infrastructure-published
+    ref: origin/main
+    skills_dir: .claude/skills
+    skills:
+      - qdrant-indexer
+```
+
+Use the repository's default branch in `ref`, such as `origin/master`.
 
 ## Item Forms
 
@@ -102,13 +128,13 @@ Object form with external target:
 
 ```yaml
 links:
-  - source: claude/statusline.sh
+  - source: statusline/statusline.sh
     target: ~/.claude/statusline.sh
 ```
 
 `target` paths support `~` expansion.
 
-Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
+This one is the status line from ai-catalogue. Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
 
 ## Layout Examples
 
@@ -152,8 +178,8 @@ Expose a whole config directory:
 
 ```yaml
 collections:
-  private:
-    path: ~/Repositories/ai-private
+  personal:
+    path: ~/Repositories/my-ai-skills
     links:
       - claude
 ```

@@ -17,7 +17,7 @@ load, and keeps the clients from loading a plugin's skills twice.
 | `published` | the copy in the plugin's own marketplace | after you publish and run the client's `plugin update` | every other machine |
 
 Both modes use the same plugin name, so a skill keeps its name
-(`ai-private:obsidian-notes`) whichever copy is loaded. Both clients let a
+(`usage-gate:usage-gate`) whichever copy is loaded. Both clients let a
 plugin shadow a same-named one, so only one copy may be enabled at a time.
 
 ## Configure
@@ -83,13 +83,13 @@ to check the result: it fails when a client enables two copies of one plugin.
 ## Keep skills from loading twice
 
 A client that loads a plugin and also reads a skill folder containing the same
-skills lists each one twice: Claude Code shows `obsidian-notes` and
-`ai-private:obsidian-notes`; Copilot CLI keeps the first it finds. To prevent
+skills lists each one twice: Claude Code shows `ai-repo-management` and
+`ai-repo-management:ai-repo-management`; Copilot CLI keeps the first it finds. To prevent
 that, `sync.sh` builds two views next to `skills/` and `agents/`:
 
 | Folder | Contains | Read by |
 |---|---|---|
-| `skills/`, `agents/` | everything | clients without plugin support (OpenCode) |
+| `skills/`, `agents/` | everything | clients without plugin support (OpenCode, Goose) |
 | `skills-without-plugins/`, `agents-without-plugins/` | everything except items a configured plugin delivers | Claude Code, Copilot CLI |
 
 An item counts as plugin-delivered when it is tied to a plugin listed under
@@ -105,18 +105,7 @@ An item counts as plugin-delivered when it is tied to a plugin listed under
 
 A machine that does not configure the plugin keeps those items in the views.
 
-Client wiring:
-
-```bash
-ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
-ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
-ln -sfn ~/AI/skills-without-plugins ~/.copilot/skills
-ln -sfn ~/AI/skills ~/.config/opencode/skills
-```
-
-OpenCode also reads `~/.claude/skills`. Its own `~/.config/opencode/skills` is
-registered later, and a later source replaces an earlier skill with the same
-ID, so it sees each skill once.
+[Client setup](client-support.md) links each client to the right folder.
 
 ## Skill reminder hook
 
@@ -196,7 +185,23 @@ resources it guards are registered.
 Publishing belongs to the plugin's own repo; for `ai-private` see its
 `docs/PLUGIN.md`. A published copy updates only when its version changes, so
 bump the version, push, and run `claude plugin update <name>@<marketplace>` or
-`copilot plugin update <name>@<marketplace>` on the other machines.
+`copilot plugin update <name>@<marketplace>` on the other machines. Plugins whose
+manifest has no `version` count each commit as a new one.
+
+## Automatic updates
+
+A client can also update published plugins by itself. **A release that removes a skill or a hook then reaches a machine before
+anyone has prepared it.**
+
+| Client | Updates by itself when | Change it in |
+|---|---|---|
+| Claude Code | the marketplace has auto-update on; off for `bobthearsonist` unless you turned it on | `/plugin`, **Marketplaces** |
+| Copilot CLI | the marketplace has `"autoUpdate": true` under `extraKnownMarketplaces` | `~/.copilot/settings.json` |
+
+Leave it off on a machine that you update by hand, and read the
+[plans](getting-started.md#update-a-machine) before you update a plugin. Where it is on,
+set the machine up for a removal before the release is published. Before you publish one,
+open a plan that says what the other machines have to do first.
 
 ## Gotchas
 

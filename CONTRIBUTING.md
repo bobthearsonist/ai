@@ -10,7 +10,8 @@ Thanks for improving the AI toolkit. Keep contributions focused on source files 
 
 ## Where Contributions Belong
 
-- **Broad reusable toolkit skill:** `skills/<name>/SKILL.md`, registered in `external-skills.yaml` as `type: internal`.
+- **Skill that anyone could use:** [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue).
+- **Skill that operates this toolkit:** `skills/<name>/SKILL.md`, registered in `external-skills.yaml` as `type: internal`.
 - **Third-party git-backed skill:** `external-skills.yaml` as `type: git`.
 - **Personal/work skill:** your own repo, exposed through `local.yaml`.
 - **Project-specific skill:** the project repo under `.github/skills/` or `.claude/skills/`.

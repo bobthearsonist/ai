@@ -56,12 +56,11 @@ collections:
     # settings.json: one machine's plugin and model choices would reach every
     # machine that shares it. See docs/claude-code-settings.md.
     links:
-      # === Example: read-only scripts referenced from settings.json ===
-      # statusLine.command and hook commands are paths, not payloads —
-      # symlinking them here means peer machines that run sync.sh get
-      # the same scripts available at the same well-known paths.
-      # - source: claude/statusline.sh
-      #   target: ~/.claude/statusline.sh
+      # === Example: a read-only script that a client setting names ===
+      # Statusline and hook commands are paths, not payloads. Linking the script
+      # gives it the same path on every machine, so the setting can be the same.
+      # - source: scripts/my-hook.sh
+      #   target: ~/.claude/hooks/my-hook.sh
 
   # Flat repo example - skills live directly under the repo root.
   # flat-skills:
@@ -94,11 +93,35 @@ collections:
   #     - incident-response
 
   # Opt-in public catalogue (https://github.com/bobthearsonist/ai-catalogue).
-  # Use a detached worktree so sync serves the published main branch.
+  # Use a detached worktree so sync serves the published main branch. A skill
+  # that is merged there stays off until you list it here.
   # ai_catalogue:
   #   path: ~/Repositories/ai-catalogue-published
   #   ref: origin/main
-  #   skills: [qdrant-search]
+  #   skills:
+  #     - qdrant-search
+  #   links:
+  #     # Claude Code status line. See docs/client-support.md for its setting.
+  #     - source: statusline/statusline.sh
+  #       target: ~/.claude/statusline.sh
+
+  # The catalogue's design-patterns skills live in a folder of their own, so
+  # they need a collection of their own.
+  # ai_catalogue_design_patterns:
+  #   path: ~/Repositories/ai-catalogue-published
+  #   ref: origin/main
+  #   skills_dir: plugins/design-patterns/skills
+  #   skills:
+  #     - design-patterns
+
+  # Skills that live in the repository they are about.
+  # See docs/collections.md#skills-in-the-repository-they-are-about.
+  # ai_infrastructure_published:
+  #   path: ~/Repositories/ai-infrastructure-published
+  #   ref: origin/main
+  #   skills_dir: .claude/skills
+  #   skills:
+  #     - qdrant-indexer
 
   # Plugin collection - a repo whose skills and agents also ship inside a
   # Claude-format plugin. `plugin` names an entry under `plugins:` below. When
@@ -134,11 +157,17 @@ plugins:
   # CONSUMED: scripts/plugins.sh reads mode, path, marketplace and
   # marketplace_source. scripts/sync.sh reads which plugins are listed and
   # their optional delivers lists.
-  my-plugin:
-    mode: dev                     # dev | published
-    path: my-plugin               # working copy, relative to dev_marketplace.root
-    marketplace: my-marketplace   # where the published copy comes from
-    delivers: [my-skill]          # optional: bare skill names this plugin also ships on this machine
+  # my-plugin:
+  #   mode: dev                     # dev | published
+  #   path: my-plugin               # working copy, relative to dev_marketplace.root
+  #   marketplace: my-marketplace   # where the published copy comes from
+  #   delivers: [my-skill]          # optional: bare skill names this plugin also ships on this machine
+  # Stops Claude Code before a usage limit. Needs the status line as well:
+  # docs/client-support.md#status-line-and-usage-gate
+  # usage-gate:
+  #   mode: published
+  #   marketplace: bobthearsonist
+  #   marketplace_source: bobthearsonist/ai          # added when not registered
   # A third-party plugin you only install published.
   # obsidian:
   #   mode: published
