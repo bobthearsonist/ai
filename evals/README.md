@@ -111,6 +111,27 @@ with the `CLAUDE_CODE_OAUTH_TOKEN` repository secret (from
 `claude setup-token`), which fork pull requests never receive, so live evals
 are skipped for them. Each run is 102 sessions on that token's Claude plan.
 
+### Author reviewers bench
+
+`author-reviewers-bench/` checks that an agent adds the right reviewers when it
+changes a skill someone else wrote. The engine's sessions have no shell, so they
+can only say what they would do. This bench gives each session a shell, a
+throwaway shared repository and a fake `gh`, `az` and SSH remote, then grades the
+reviewers the fake host holds at the end. It never contacts a real host or
+person. Each arm is a git ref, or `.` for the working tree:
+
+```sh
+export BENCH_WORK=<an empty folder outside ~/.claude>
+python -I evals/author-reviewers-bench/run.py --self-test
+python -I evals/author-reviewers-bench/run.py --arm old=origin/main --arm new=. --runs 3
+```
+
+The self-test is offline. The second command runs 36 live sessions on your
+Claude login. Add `--instructions AGENTS.md` to load that file in every session;
+your own instructions are kept out otherwise. Add `--also <plugin folder>` to
+install more skills beside the one under test. A client with many skills lists
+some by name only; set `SLASH_COMMAND_TOOL_CHAR_BUDGET=300` to test that.
+
 ### Gherkin suites
 
 Cases across the repository-owned suites, `agent-communication`, `agents-md`,

@@ -1,6 +1,6 @@
 ---
 name: ai-repo-management
-description: Use when working with the AI toolkit framework or how the private content repo hooks into it — creating, placing, or registering skills/agents/hooks, syncing collections, editing local.yaml or external-skills.yaml, managing the ai-private plugin or bobthearsonist marketplace, the ~/AI sync mechanism, or troubleshooting why a skill won't load, loads twice, or won't distribute. Triggers on "create skill", "new agent", "ai repo", "ai-private", "sync skills", "add skill", "register skill", "local.yaml", "external-skills", "collections", "plugin", "marketplace", "duplicate skill", "skill shows twice", "publish skill", "hook into ai", "distribution pipeline".
+description: Use before changing, moving, renaming or removing a skill, agent or hook in any repository, or pushing to a pull request that does, because the people who wrote it must be added as reviewers. Use when troubleshooting why a skill won't load, loads twice, or won't distribute. Use when working with the AI toolkit at ~/AI — creating, placing, or registering skills/agents/hooks, syncing collections, editing local.yaml or external-skills.yaml, managing the ai-private plugin or bobthearsonist marketplace. Triggers on "create skill", "new agent", "ai repo", "ai-private", "sync skills", "add skill", "register skill", "local.yaml", "external-skills", "collections", "plugin", "marketplace", "duplicate skill", "skill shows twice", "publish skill", "hook into ai", "distribution pipeline".
 ---
 
 # AI Repository Management
@@ -31,11 +31,40 @@ or this skill:
 | How `ai-private` hooks in, the plugin, hook releases | `~/Repositories/ai-private/README.md`, `~/Repositories/ai-private/docs/PLUGIN.md` |
 | Which copy of a plugin loads (dev or published), which skill folder each client reads, and how to hide a skill a plugin also ships on one machine | `~/AI/docs/plugins.md` |
 
+## Add the authors as reviewers
+
+In every repository, the people who wrote a skill, agent or hook review changes
+to it. Add them without asking, when you open the pull request and again each
+time you push to it:
+
+1. Look at everything the branch changes, not only your last commit. For each
+   file, run `git blame` on the base branch for the lines you replace, and find
+   who first added it. `git log <path>` stops at a move; blame follows it.
+   - Generated file: use its source instead.
+   - Imported or copied file: blame names the importer. Take the author from the
+     commit message, the pull request or the original repository.
+   - New file: use whoever maintains the area it covers.
+2. Leave out the user, bots, agents and people who have left. You can name
+   someone with one trivial line in your summary instead.
+3. Find each person's host account through their recent pull requests, because
+   git names and addresses often differ from it. Add them, then read the
+   reviewers back.
+4. Tell the user who you added and why.
+
+Moving, renaming or removing someone's skill needs that person's approval before
+it merges, even if the host accepts anyone's. Say so, with their name, in the
+pull request description.
+
+This permission covers adding reviewers and that note. Messaging anyone still
+needs the user's explicit yes, and merging still needs their go-ahead.
+
 ## Responsibility Boundary
 
 This skill owns source placement, registration, synchronization, and local
 client discovery. It does not own how a source repository publishes plugins,
-marketplaces, organization bundles, or standalone packages.
+marketplaces, organization bundles, or standalone packages. Adding the authors as
+reviewers is the one rule here that applies in every source repository, on top of
+that repository's own.
 
 Treat these as separate operations:
 
