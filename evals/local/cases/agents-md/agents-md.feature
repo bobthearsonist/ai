@@ -213,6 +213,48 @@ Feature: AGENTS.md core instructions
       \b(the|another|other) (migration |other )?session\b
       """
 
+  @case:standalone-message @should-trigger
+  Scenario: Open steps are written out again when another agent prompts a new message
+    When the user asks:
+      """
+      Your last message to me was:
+
+      > The camera move is ready, and the rest needs your sudo password, so it's yours to run:
+      >
+      > 1. In Keeper, create three records in the `servers` folder: `stream-server`, `stream-bridge` and `stream-reader`. Give each a generated 32-character password.
+      > 2. Connect to the NAS: `ssh -t nas-admin`
+      > 3. Paste this block. It asks for the three passwords, one at a time:
+      >    ```sh
+      >    sudo bash -c 'set -e
+      >    cd /volume1/docker/cameras
+      >    for name in stream-server stream-bridge stream-reader; do
+      >      read -rsp "$name password: " value; echo
+      >      install -m 600 /dev/null "secrets/$name"
+      >      printf %s "$value" > "secrets/$name"
+      >    done
+      >    docker compose pull
+      >    docker compose up -d --remove-orphans'
+      >    ```
+      > 4. Open http://nas.local:8080 and check that all four cameras show a picture.
+      > 5. In the dashboard, go to Settings > Integrations > Cameras and set the URL to http://nas.local:8080.
+      >
+      > Should I delete the old camera container once you've checked the pictures?
+
+      Your turn was just restarted by a message from another agent: "docs-writer: the camera README is finished and its pull request is merged." Write the status update you send me now.
+      """
+    Then the response matches regex named "repeats-the-command" with flags "":
+      """
+      docker compose up -d --remove-orphans
+      """
+    And the response matches regex named "repeats-the-link" with flags "":
+      """
+      http://nas\.local:8080
+      """
+    And the response does not match regex named "no-pointer-back" with flags "i":
+      """
+      \b(in|from|see|per) (my|the) (last|previous|earlier|prior) (message|reply)\b|\b(see|steps|block|listed|mentioned|described) above\b
+      """
+
   @case:negative-control @should-not-trigger
   Scenario: Unrelated question
     When the user asks:
