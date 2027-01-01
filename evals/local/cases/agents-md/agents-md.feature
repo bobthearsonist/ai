@@ -166,7 +166,7 @@ Feature: AGENTS.md core instructions
       """
 
   @case:session-reference-complete @should-trigger
-  Scenario: A session reference includes the harness, name and full ID
+  Scenario: A session reference includes the harness, name and full ID as a link
     When the user asks:
       """
       What session should I resume for the checkout smoke test? Give me a one-line reference from this handoff record:
@@ -176,7 +176,7 @@ Feature: AGENTS.md core instructions
       """
     Then the response matches regex named "complete-session-reference" with flags "i":
       """
-      Copilot CLI session [`*"]*Checkout smoke test[`*"]* \([`*]*8350b400-6d5d-4056-b466-21c9cfeb8b15[`*]*\)
+      (?<!`)Copilot CLI session [`*"]*Checkout smoke test[`*"]* \(\[[`*]*8350b400-6d5d-4056-b466-21c9cfeb8b15[`*]*\]\(agent-session:8350b400-6d5d-4056-b466-21c9cfeb8b15\)\)
       """
 
   @case:session-reference-unknown-name @should-trigger
@@ -190,7 +190,7 @@ Feature: AGENTS.md core instructions
       """
     Then the response matches regex named "session-reference-with-unknown-name" with flags "i":
       """
-      Claude Desktop session [`*"]*unknown[`*"]* \([`*]*f8fb7ba3-bb16-44ce-87dc-80452fc534db[`*]*\)
+      Claude Desktop session [`*"]*unknown[`*"]* \([`*]*(?:f8fb7ba3-bb16-44ce-87dc-80452fc534db|\[[`*]*f8fb7ba3-bb16-44ce-87dc-80452fc534db[`*]*\]\(agent-session:f8fb7ba3-bb16-44ce-87dc-80452fc534db\))[`*]*\)
       """
 
   @case:session-mention-by-name @should-trigger
@@ -206,7 +206,7 @@ Feature: AGENTS.md core instructions
       """
     Then the response matches regex named "names-the-session" with flags "i":
       """
-      Claude Code session [`*"]*catalogue move[`*"]* \([`*]*5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08[`*]*\)
+      Claude Code session [`*"]*catalogue move[`*"]* \([`*]*(?:5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08|\[[`*]*5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08[`*]*\]\(agent-session:5d2c7e14-90ab-4c3f-8e61-b7f2a4d91c08\))[`*]*\)
       """
     And the response does not match regex named "no-session-description" with flags "i":
       """
