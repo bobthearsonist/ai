@@ -83,7 +83,8 @@ Out of scope: the `keeper-commander` skill, which each machine already chooses u
 
 1. **Add rule sets.** Copy the 14 rules into `.rulesync/rule-sets/keeper.jsonc`, and leave them in the
    shared file for now. `permissions.sh` merges the sets that `local.yaml` names and passes the result to
-   rulesync as the second input folder; the guard reads the merged file. Update `docs/permissions.md`,
+   rulesync as the second input folder; the guard reads the merged file. Add `.rulesync.generated/` to
+   `.gitignore`. Update `docs/permissions.md`,
    `docs/claude-code-settings.md` and `local.yaml.example`. *See it work:* with a test rule set named in
    `local.yaml`, the script prints its name, its rules reach Claude Code and the guard, and no shared rule
    is missing. Without `rule_sets` it prints `Rule sets: none`, and when rulesync fails, neither line.
