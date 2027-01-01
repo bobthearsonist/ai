@@ -69,8 +69,12 @@ the Keeper rules.*
 5. A machine that uses Keeper is never without the rules, so step 2 comes before step 3.
 6. A rule set name that doesn't exist stops `permissions.sh` before it writes anything.
 7. The guard uses the shared rules when there is no merged file, and blocks when it can't read one.
-8. `permissions.sh` rewrites the merged file on every run, so taking a set out of `local.yaml` removes its
+8. `permissions.sh` rewrites the merged file on every run except `--dry-run` and `--check`, so taking a set out of `local.yaml` removes its
    rules. A shared rule change reaches the guard at that run too, no longer at the pull.
+9. A run that writes ends with one line that names the rule sets it applied: `Rule sets: keeper`, or
+   `Rule sets: none`. It prints the line only after rulesync has succeeded, and `--dry-run` says
+   `Would apply rule sets: keeper` instead. That line is the only sign that a machine is set up: until
+   step 3 the shared file gives every machine the same rules, so a test of a rule passes without the set too.
 
 Out of scope: the `keeper-commander` skill, which each machine already chooses under `collections:`.
 `security dump-keychain` stays a shared rule, because it protects more than Keeper.
@@ -81,9 +85,10 @@ Out of scope: the `keeper-commander` skill, which each machine already chooses u
    shared file for now. `permissions.sh` merges the sets that `local.yaml` names and passes the result to
    rulesync as the second input folder; the guard reads the merged file. Update `docs/permissions.md`,
    `docs/claude-code-settings.md` and `local.yaml.example`. *See it work:* with a test rule set named in
-   `local.yaml`, its rules reach Claude Code and the guard, and no shared rule is missing.
-2. **Set up every machine that uses Keeper**, as below. *See it work:* the check in the last command
-   prints `deny`.
+   `local.yaml`, the script prints its name, its rules reach Claude Code and the guard, and no shared rule
+   is missing. Without `rule_sets` it prints `Rule sets: none`, and when rulesync fails, neither line.
+2. **Set up every machine that uses Keeper**, as below. *See it work:* `permissions.sh`,
+   run without `--dry-run`, ends with `Rule sets: keeper`.
 3. **Remove the 14 rules from the shared file**, and delete this plan in the same change. Start only when
    step 2 is done on every machine that uses Keeper: the guard picks a rule change up as soon as a machine
    pulls it, unless that machine has a merged file. *See it work:* on a machine without Keeper, a command
@@ -98,8 +103,12 @@ permissions:
   rule_sets: [keeper]
 ```
 
-Then apply it and check that the guard blocks an export. The last command only tests the rule; it does
-not run Keeper.
+Then apply it. **The machine is set up only when `permissions.sh`, run without `--dry-run`, ends with
+`Rule sets: keeper`.** If it ends with `Rule sets: none`, correct `local.yaml` and run it again.
+
+The last command must print `deny`. It shows only that the guard works, because it prints `deny` without the
+set too, and it does not run Keeper. Run it in your own terminal: the guard also blocks an agent's command
+that contains this text.
 
 ```bash
 cd ~/AI && git pull --ff-only
@@ -112,7 +121,8 @@ echo '{"toolName":"bash","toolArgs":{"command":"keeper export x"}}' | node .rule
 don't run it there before then. After step 3, pull and run it once.
 
 **It has OpenCode 1.x:** rulesync 53.1.0 writes OpenCode's V2 rules, and 1.19.6 then refuses to start.
-Leave OpenCode out by running these two instead of the plain `permissions.sh`:
+Leave OpenCode out by running these two instead of the plain `permissions.sh`. Each must end with
+`Rule sets: keeper` on a machine that uses Keeper:
 
 ```bash
 ./scripts/permissions.sh --targets claudecode --features permissions
