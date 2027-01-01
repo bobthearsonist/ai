@@ -57,6 +57,8 @@ flowchart LR
     project -. "load per repo" .-> claude
 ```
 
+*D1. Where skills come from and how they reach each client. Dotted lines are skills that a client reads from the project itself.*
+
 ## Directory Layout
 
 ```text

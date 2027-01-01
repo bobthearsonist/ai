@@ -1,7 +1,7 @@
 # Set up or update a machine
 
-`local.yaml` names what this machine uses, and three scripts bring it to the clients. Nothing is on by default, so a
-machine gets only what its `local.yaml` lists.
+`local.yaml` names what this machine uses, and three scripts bring it to the clients. Every machine gets the skills in
+`external-skills.yaml`, which belong to this repo. Everything else is off until `local.yaml` lists it.
 
 ```mermaid
 %%{init: {"theme": "neutral"}}%%
@@ -93,7 +93,9 @@ Run every command in Bash or Zsh; on Windows, in Git Bash with Developer Mode on
    ./scripts/sync.sh
    ```
 
-   Sync skips a collection whose folder is missing and still ends with `Done!`, so look for `SKIPPED`.
+   - Sync skips a collection whose folder is missing and still ends with `Done!`, so look for `SKIPPED`.
+   - When two plugins come from a marketplace that is new to Copilot CLI, the first `plugins.sh` ends with an error that
+     it is `already registered`. The plugins are installed all the same, and a second run ends without errors.
 
 5. Link each client, and set up the status line and usage gate if you want them: [Client setup](client-support.md).
 6. Write the shared permission rules to the clients: run `./scripts/permissions.sh --dry-run`, then
@@ -156,7 +158,8 @@ A skill that is merged into the catalogue, or into your own skill repository, st
    ~/AI/scripts/sync.sh
    ```
 
-To remove everything from one repository, or a plugin, see
+A skill from `external-skills.yaml` comes back with every sync, because it belongs to this repo. To remove everything
+from one repository, or a plugin, see
 [Drop a plugin from a machine](claude-code-settings.md#drop-a-plugin-from-a-machine).
 
 ## When a skill doesn't show up
