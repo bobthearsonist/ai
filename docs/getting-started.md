@@ -1,128 +1,177 @@
-# Getting Started
+# Set up or update a machine
 
-Use this path when you want this repo to become the central place that gathers skills, agents, rules, and prompts from multiple source repos.
+`local.yaml` names what a machine uses. Three scripts bring it to the clients: `sync.sh` the skills and agents,
+`plugins.sh` the plugins, and `permissions.sh` the permission rules.
+[Skills and agents architecture](skills-agents-architecture.md#the-parts) shows how the parts fit together.
 
-## Prerequisites
+Every machine gets the skills in `external-skills.yaml`. Everything else is off until `local.yaml` lists it.
 
-| Tool | Why it is needed | Install example |
-| --- | --- | --- |
-| Git | Clone this repo and git-backed skills | `xcode-select --install` or your package manager |
-| `yq` v4 by Mike Farah | Parse `external-skills.yaml` and `local.yaml` | `brew install yq` |
+Run every command in Bash or Zsh; on Windows, in Git Bash with Developer Mode on. The examples keep repositories in
+`~/Repositories`; use the folder this machine has them in.
 
-`scripts/sync.sh` uses `yq e ...` syntax. The Python package named `yq` is not compatible with this repo's scripts.
+## Set up a new machine
 
-## Install
+| Needs | For |
+| --- | --- |
+| Git | Everything |
+| [`yq`](https://github.com/mikefarah/yq) v4 by Mike Farah | Every script. The Python package of the same name doesn't work |
+| The AI clients | `plugins.sh` skips a client that isn't installed |
+| Node 22.22 or later | `permissions.sh`, and the rules in Copilot CLI, OpenCode and Goose |
+| `jq` | The Claude Code status line, and the hook that guards synced skill folders |
 
-```bash
-git clone git@github.com:bobthearsonist/ai.git ~/AI
-cd ~/AI
-./setup.sh
-```
+1. Get this repo. It has to be at `~/AI`; a link there to another folder works too.
 
-`setup.sh` checks prerequisites, enables repo git hooks, and runs the first sync. The sync may fetch git-backed skills from `external-skills.yaml`.
+   ```bash
+   git clone https://github.com/bobthearsonist/ai.git ~/AI
+   cd ~/AI
+   ./setup.sh --skip-sync
+   ```
 
-If you only want to review the repo before fetching external skills:
+   `setup.sh` creates `local.yaml` and turns on the git hooks that sync after each pull. On Linux, also run
+   `ln -s ~/AI ~/ai`: the permission hook uses that spelling.
 
-```bash
-./setup.sh --skip-sync
-```
+2. Get [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue), where most portable skills live. The second
+   checkout, `-published`, is the one that clients read: it holds only merged work.
 
-## Add Your Local Skills
+   ```bash
+   git clone https://github.com/bobthearsonist/ai-catalogue.git ~/Repositories/ai-catalogue
+   git -C ~/Repositories/ai-catalogue worktree add --detach ~/Repositories/ai-catalogue-published origin/main
+   ```
 
-`setup.sh` creates `local.yaml` from the template when it is missing. If you skipped setup or need to recreate it, copy the template:
+3. Say what this machine uses in `local.yaml`. A *collection* is a repository and the skills you want from it. Replace the
+   example `personal` collection with your own, or delete it.
 
-```bash
-cp local.yaml.example local.yaml
-```
+   ```yaml
+   collections:
+     ai_catalogue:
+       path: ~/Repositories/ai-catalogue-published
+       ref: origin/main
+       skills:
+         - doc-style
+         - security
 
-Edit the first collection so it points at the repo that contains your skills:
+   plugins:
+     ai-repo-management:
+       mode: published
+       marketplace: bobthearsonist
+       marketplace_source: bobthearsonist/ai
+       delivers: ai-repo-management   # the skill it brings, so that no client lists it twice
+   ```
 
-```yaml
-collections:
-  personal:
-    path: ~/Repositories/my-ai-skills
-    skills:
-      - code-review
-      - release-notes
-```
+   The [catalogue](https://github.com/bobthearsonist/ai-catalogue#catalogue) lists what there is.
+   [Collections](collections.md) explains the entries for skill repositories, and [Plugins](plugins.md) those for
+   plugins.
 
-The default layout is:
+4. Install the plugins and link the skills:
 
-```text
-~/Repositories/my-ai-skills/
-└── skills/
-    ├── code-review/
-    │   └── SKILL.md
-    └── release-notes/
-        └── SKILL.md
-```
+   ```bash
+   ./scripts/plugins.sh --dry-run
+   ./scripts/plugins.sh
+   ./scripts/sync.sh
+   ```
 
-Then sync:
+   - Sync skips a collection whose folder is missing and still ends with `Done!`, so look for `SKIPPED`.
+   - When two plugins come from a marketplace that is new to Copilot CLI, the first `plugins.sh` ends with an error that
+     it is `already registered`. The plugins are installed all the same, and a second run ends without errors.
 
-```bash
-./scripts/sync.sh
-```
+5. Link each client, and set up the status line and usage gate if you want them: [Client setup](client-support.md).
+6. Write the shared permission rules to the clients: run `./scripts/permissions.sh --dry-run`, then
+   `./scripts/permissions.sh`. See [Permissions](permissions.md).
+7. Connect the clients to MCP servers, if this machine runs them:
+   [ai-infrastructure, client configuration](https://github.com/bobthearsonist/ai-infrastructure/blob/main/clients/readme.md).
+8. Check it: `./scripts/doctor.sh` must report no `FAIL`. Then follow [Check it](client-support.md#check-it).
 
-## Connect Your AI Client
+## Update a machine
 
-The sync script only creates `~/AI/skills/*` and `~/AI/agents/*`. Your AI client still needs to read those paths.
+1. **Look for plans before you pull.** When a change needs work on each machine, a plan in this repo says what to do
+   and in which order. Pulling first can break the machine.
 
-For GitHub Copilot in VS Code, add user settings like:
+   ```bash
+   git -C ~/AI fetch
+   git -C ~/AI ls-tree --name-only origin/main plans/
+   ```
 
-```json
-{
-  "chat.useAgentsMdFile": true,
-  "chat.useAgentSkills": true,
-  "chat.agentSkillsLocations": {
-    "~/AI/skills": true
-  },
-  "chat.agentFilesLocations": {
-    "~/AI/agents": true
-  },
-  "chat.instructionsFilesLocations": {
-    "~/AI/AGENTS.md": true
-  }
-}
-```
+   Read the ones that apply with `git -C ~/AI show origin/main:plans/<name>.md`, and check the
+   [open pull requests](https://github.com/bobthearsonist/ai/pulls) for more.
 
-For terminal Copilot CLI setup, see [GitHub Copilot CLI](copilot-cli.md).
+2. Pull, then sync. Each sync also moves every collection with a `ref` to its newest merged commit, so this updates the
+   skills of all those repositories.
 
-For Claude Code on macOS:
+   ```bash
+   cd ~/AI
+   git pull --ff-only
+   ./scripts/sync.sh
+   ```
 
-```bash
-mkdir -p ~/.claude
-ln -sfn ~/AI/clients/claude-code/CLAUDE.md ~/.claude/CLAUDE.md
-ln -sfn ~/AI/skills-without-plugins ~/.claude/skills
-ln -sfn ~/AI/agents-without-plugins ~/.claude/agents
-```
+   A pull that brings something in syncs by itself, through the git hook.
 
-Then set up its settings file with [Claude Code settings](claude-code-settings.md#set-up-a-machine).
+3. Update the plugins, unless they [update by themselves](plugins.md#automatic-updates):
 
-For OpenCode, point its config at the shared files or use the Claude-compatible skill paths it already discovers. See [Client support](client-support.md) for more options and Windows examples.
+   ```bash
+   claude plugin update <name>@<marketplace>
+   copilot plugin update <name>@<marketplace>
+   ```
 
-## Verify
+4. Run `./scripts/permissions.sh`, then `./scripts/doctor.sh`.
 
-Run:
+## Add a skill
 
-```bash
-./scripts/doctor.sh
-```
+A skill that is merged into the catalogue, or into your own skill repository, stays off until `local.yaml` names it.
 
-Then open your AI client and ask it to list available skills. If a skill does not appear, check:
+1. Add its name under `skills:` of the collection for its repository. A repository that isn't in `local.yaml` yet
+   needs a [collection](collections.md) first.
+2. Run `./scripts/sync.sh`, and check that `ls ~/AI/skills/<name>/SKILL.md` finds it.
+3. Start a new session in the client.
 
-1. The source skill has `SKILL.md` with valid `name` and `description` frontmatter.
-2. `./scripts/sync.sh` linked it under `~/AI/skills/<name>`.
-3. Your client is configured to read `~/AI/skills` (Claude Code and Copilot CLI: `~/AI/skills-without-plugins`, which leaves out skills a configured plugin delivers).
-4. You restarted or reloaded the client after changing skill paths.
+## Remove a skill
 
-## Updating Later
+This takes it off one machine. To remove it from a plugin that other machines use, follow
+[the safe order](plugins.md#automatic-updates).
 
-Run this whenever you add or rename skills in a collection:
+`sync.sh` never deletes the link of an entry you took out, so delete it too:
 
-```bash
-cd ~/AI
-./scripts/sync.sh
-./scripts/doctor.sh
-```
+1. Take the name out of `local.yaml`.
+2. Delete its link, then sync:
 
-After `./setup.sh`, this repo also syncs after git checkout and git pull/merge through `.githooks/`.
+   ```bash
+   rm ~/AI/skills/<name>
+   ~/AI/scripts/sync.sh
+   ```
+
+A skill from `external-skills.yaml` comes back with every sync, because that file is the same on every machine.
+
+## Remove a plugin or a whole repository
+
+Uninstalling a plugin isn't enough when its repository is also a collection. `sync.sh` goes on linking its skills, and
+without the plugin Claude Code loads them from there.
+
+1. In `local.yaml`, take the plugin out of `plugins:` and the repository out of `collections:`.
+2. Uninstall the plugin from each client that has it:
+
+   ```bash
+   claude plugin uninstall <name>@<marketplace>
+   copilot plugin uninstall <name>
+   ```
+
+3. Delete the links into the repository, then sync:
+
+   ```bash
+   cd ~/AI
+   find skills agents hooks -type l -lname '*/<repo-folder>/*' -print -delete
+   ./scripts/sync.sh
+   ```
+
+4. If nothing else comes from the marketplace, remove it: `claude plugin marketplace remove <marketplace>`.
+
+Files that the collection linked elsewhere through `links:`, such as a status line, stay until you delete them.
+
+## When a skill doesn't show up
+
+1. `ls -la ~/AI/skills/<name>`. If it is missing, `local.yaml` doesn't list it, or the last `sync.sh` skipped its
+   collection.
+2. If the link is there but broken, the collection's `path` or `skills_dir` is wrong, or its checkout is too old to have the
+   skill. `sync.sh` warns when it can't update one.
+3. If a plugin delivers it, Claude Code and Copilot CLI get it only from that plugin. Check that it is turned on with
+   `claude plugin list` or `copilot plugin list`.
+4. `SKILL.md` needs `name` and `description` in its frontmatter.
+5. The client needs its [link](client-support.md), and a new session.

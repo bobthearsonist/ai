@@ -33,7 +33,7 @@ This links:
 | `hooks_dir` | `hooks` | Directory under `path` that contains hooks |
 | `skills` | empty | Skill directories to link into `~/AI/skills` |
 | `agents` | empty | Agent files/directories to link into `~/AI/agents` |
-| `hooks` | empty | Hook files/directories to link into `~/AI/hooks` |
+| `hooks` | empty | Hook files/directories to link into `~/AI/hooks`. No client reads that folder: hooks reach clients [only through plugins](skills-agents-architecture.md#hooks) |
 | `links` | empty | Other root-level links to expose from the collection |
 | `plugin` | none | Plugin under `plugins:` that also delivers this collection's skills and agents (see below). An object-form item can set its own `plugin` instead |
 
@@ -49,7 +49,7 @@ collections:
     path: ~/Repositories/ai-private
     plugin: ai-private
     skills:
-      - obsidian-notes
+      - home-assistant
 ```
 
 If `ai-private` is listed under `plugins:` on this machine, `sync.sh` still links the collection's skills and agents into `skills/` and `agents/` for clients without plugin support, but leaves them out of `skills-without-plugins/` and `agents-without-plugins/`, which Claude Code and Copilot CLI read. Those clients get them from the plugin instead. See [Plugins](plugins.md).
@@ -72,6 +72,32 @@ collections:
 ```
 
 Each sync fetches the remote and moves the worktree to `ref` before linking. It leaves the worktree where it is, with a warning, when it is on a branch, has local changes, or the fetch fails.
+
+Pulling this repo starts a sync too, so a collection with a `ref` can move to its newest commit without you asking for it. Take the `ref` line out to keep a collection where it is, for example while you prepare the machine for a change.
+
+## AI Catalogue
+
+[ai-catalogue](https://github.com/bobthearsonist/ai-catalogue) holds most portable skills. Its [README](https://github.com/bobthearsonist/ai-catalogue#readme) lists them, with the `local.yaml` entry for each kind of content. Nothing in it is on by default: a skill that is merged there reaches a machine only after you add it to `skills:` and sync.
+
+## Skills in the Repository They Are About
+
+A skill about one repository, such as how to run its indexer, lives in that repository under `.claude/skills/`, so that it changes together with the code. An agent working in that repository finds it there. To have it everywhere, give it a collection with its own detached worktree and `skills_dir`:
+
+```bash
+git -C ~/Repositories/ai-infrastructure worktree add --detach ~/Repositories/ai-infrastructure-published origin/main
+```
+
+```yaml
+collections:
+  ai_infrastructure_published:
+    path: ~/Repositories/ai-infrastructure-published
+    ref: origin/main
+    skills_dir: .claude/skills
+    skills:
+      - qdrant-indexer
+```
+
+Use the repository's default branch in `ref`, such as `origin/master`.
 
 ## Item Forms
 
@@ -102,27 +128,38 @@ Object form with external target:
 
 ```yaml
 links:
-  - source: claude/statusline.sh
+  - source: statusline/statusline.sh
     target: ~/.claude/statusline.sh
 ```
 
 `target` paths support `~` expansion.
 
-Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
+This one is the status line from ai-catalogue. Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
 
-## Layout Examples
+## Agents That Differ per Client
 
-Default `skills/` directory:
+Agent files for Claude Code, Copilot CLI and OpenCode need different frontmatter as soon as they name tools, models or MCP servers. Keep one file per client in the source repo. List the Claude Code one under `agents:`, and link the others to the folders their clients read:
 
 ```yaml
 collections:
-  personal:
-    path: ~/Repositories/my-ai-skills
-    skills:
-      - code-review
+  my_agents:
+    path: ~/Repositories/my-ai-skills-published
+    ref: origin/main
+    agents_dir: agents/claude-code
+    agents:
+      - reviewer.md
+    links:
+      - source: agents/copilot/reviewer.agent.md
+        target: ~/.copilot/agents/reviewer.agent.md
+      - source: agents/opencode/reviewer.md
+        target: ~/.config/opencode/agent/reviewer.md
 ```
 
-Flat skill repo:
+Don't name a `plugin` for an agent that opens its own MCP connections: Claude Code ignores those in a plugin's agent file.
+
+## Other Layouts
+
+Skills at the root of the repository instead of in `skills/`:
 
 ```yaml
 collections:
@@ -133,29 +170,15 @@ collections:
       - code-review
 ```
 
-Work repo with renamed public skills:
+A whole folder that is neither skills nor agents, linked into `~/AI`:
 
 ```yaml
 collections:
-  work:
-    path: ~/Repositories/company-ai
-    skills:
-      - source: dotnet
-        name: company-dotnet
-      - source: incident-response
-        name: company-incident-response
-    agents:
-      - company-agent.md
-```
-
-Expose a whole config directory:
-
-```yaml
-collections:
-  private:
-    path: ~/Repositories/ai-private
+  personal:
+    path: ~/Repositories/my-ai-skills
     links:
       - claude
 ```
 
-Prefer directory links for application-written config. File symlinks can be replaced by apps that write through an atomic temp-file rename. The sign is a file link that turns back into a regular file after the application saves; `ls -la` on the path shows a regular file instead of a link.
+Link a folder rather than a file when an application writes to it. Many applications save by replacing the file, which
+turns a link to it into a regular file.

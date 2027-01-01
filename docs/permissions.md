@@ -29,8 +29,8 @@ includes "always allow" answers saved to `~/.claude/settings.json`. Other settin
 The `claudecode` block also holds preferences every machine shares. See [Claude Code settings](claude-code-settings.md)
 for those, and for setting up the file on a machine.
 
-On a new machine, clone this repo, link it at `~/ai` (the hook command uses that path) and run
-`scripts/permissions.sh`. It needs Node 22.22 or later.
+On a new machine, follow [Set up or update a machine](getting-started.md), which runs the script. The hook command
+looks for this repo at `~/ai`, in lower case, which matters on Linux.
 
 ## Limits
 

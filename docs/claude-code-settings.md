@@ -29,18 +29,18 @@ graph TB
 Never link the file into a repository. Claude Code saves plugin choices there, so a link gives one machine's plugins to
 every machine that shares the file. Claude Code has no second user-level file for local overrides.
 
-## Set up a machine
+On a new machine there is nothing to do here: [Set up or update a machine](getting-started.md) runs the scripts that
+write to the file, and [Client setup](client-support.md#status-line-and-usage-gate) adds the status line. rulesync
+refuses settings that run a command, such as `statusLine` and your own hooks, so those you always add yourself.
 
-These steps suit a new machine and one whose settings are still a link. Run them in Bash (Git Bash on Windows), after
-[Getting started](getting-started.md). `permissions.sh` needs Node 22.22 or later.
+## Turn a linked file into a local one
 
-1. Update this repo, then see what the machine has:
+On an older machine the file can still be a link into a repository.
+
+1. See what it is:
 
    ```bash
-   cd ~/AI && git pull --ff-only
-   if [ -L ~/.claude/settings.json ]; then echo "linked: do step 2"
-   elif [ -f ~/.claude/settings.json ]; then echo "already local: go to step 3"
-   else echo "new machine: go to step 3"; fi
+   if [ -L ~/.claude/settings.json ]; then echo "linked: go on"; else echo "local: nothing to do"; fi
    ```
 
 2. Replace the link with a copy of what it points to, which keeps every current setting:
@@ -50,63 +50,18 @@ These steps suit a new machine and one whose settings are still a link. Run them
    mv -f ~/.claude/settings.json.local ~/.claude/settings.json
    ```
 
-   Then remove the entry with `target: ~/.claude/settings.json` from `links:` in `local.yaml`. Do this before step 4:
-   when a link leaves the home folder, for example to `C:\Repositories`, rulesync won't write through it. Claude Code
-   then gets no rules, yet the run exits 0 and `--check` reports everything up to date.
+3. Remove the entry with `target: ~/.claude/settings.json` from `links:` in `local.yaml`.
+4. Run `./scripts/permissions.sh`, then `./scripts/doctor.sh`, which should print
+   `OK   Claude Code settings are local to this machine`.
 
-3. Choose what this machine gets. Nothing is on by default: list the plugins it should have under `plugins:` in
-   `local.yaml`, and the skill repos it should sync under `collections:`. Then apply both:
+Don't run `permissions.sh` before step 2. When the link leaves the home folder, for example to `C:\Repositories`,
+rulesync doesn't write through it. Claude Code then gets no rules, although the run ends without an error and `--check`
+reports everything up to date.
 
-   ```bash
-   ./scripts/plugins.sh --dry-run
-   ./scripts/plugins.sh
-   ./scripts/sync.sh
-   ```
-
-   A converted machine starts with every plugin the shared file had. [Drop](#drop-a-plugin-from-a-machine) the ones it
-   shouldn't have.
-
-4. Merge in the shared rules and preferences:
-
-   ```bash
-   ./scripts/permissions.sh --dry-run
-   ./scripts/permissions.sh
-   ```
-
-5. On a new machine, add your status line and hooks to `~/.claude/settings.json` yourself. rulesync refuses settings
-   that run a command, such as `statusLine`.
-6. Check it. `./scripts/doctor.sh` should print `OK   Claude Code settings are local to this machine`, and
-   `./scripts/permissions.sh --check` should end with `All files are up to date`.
-
-Convert every machine before you delete a settings file they shared: a machine that is still linked loses its settings
-when it pulls the deletion.
-
-## Drop a plugin from a machine
-
-Uninstalling is not enough when the plugin's repo is also a collection: `sync.sh` keeps linking its skills, and without
-the plugin Claude Code loads them from there instead. `plugins.sh` ignores plugins you no longer list, and `sync.sh`
-leaves old links behind, so do all of these:
-
-1. In `local.yaml`, remove the plugin from `plugins:` and its repo from `collections:`.
-2. Uninstall it from each client that has it:
-
-   ```bash
-   claude plugin uninstall <name>@<marketplace>
-   copilot plugin uninstall <name>
-   ```
-
-3. Delete the links to its repo, then rebuild what the clients read:
-
-   ```bash
-   cd ~/AI
-   find skills agents hooks -type l -lname '*/<repo-folder>/*' -print -delete
-   ./scripts/sync.sh
-   ```
-
-4. If nothing else from a marketplace is used, remove it: `claude plugin marketplace remove <marketplace>`.
-
-`claude plugin list` in a new session should no longer show it. Files the collection linked elsewhere through `links:`,
-such as a status line script, stay until you remove them.
+The file starts with every plugin that the shared one had.
+[Remove](getting-started.md#remove-a-plugin-or-a-whole-repository) the ones this machine shouldn't have. Convert every
+machine before you delete a settings file they shared: a machine that is still linked loses its settings when it pulls
+the deletion.
 
 ## Change a shared preference
 
