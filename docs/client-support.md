@@ -9,7 +9,7 @@ the clients read.
 | Client | Instructions | Skills | Agents | Plugins | Permissions |
 | --- | --- | --- | --- | --- | --- |
 | [Claude Code](#claude-code) | link | link, without plugin skills | link, without plugin agents | `plugins.sh` | `permissions.sh` |
-| [Copilot CLI and VS Code](#copilot-cli-and-vs-code) | link | link, without plugin skills | link, optional | `plugins.sh` | `permissions.sh`, not for VS Code |
+| [Copilot CLI and VS Code](#copilot-cli-and-vs-code) | link | link, without plugin skills | single files | `plugins.sh` | `permissions.sh`, not for VS Code |
 | [OpenCode](#opencode) | link | link, all | link, all | not supported | `permissions.sh` |
 | [Goose](#goose) | link | link, all | not shared | not supported | `permissions.sh` |
 | [Cline](#cline) | by hand | not supported | not supported | not supported | by hand |
@@ -97,8 +97,10 @@ nothing until it is connected to the status line**.
 ```bash
 ai_link AGENTS.md ~/.copilot/copilot-instructions.md
 ai_link skills-without-plugins ~/.copilot/skills
-ai_link agents-without-plugins ~/.copilot/agents   # optional
 ```
+
+Keep `~/.copilot/agents` a real folder. A repository that has agents for Copilot links them into it one by one, with
+`links:` in `local.yaml`: see [Agents that differ per client](collections.md#agents-that-differ-per-client).
 
 VS Code's Copilot harness reads the same folder, so it needs no setting of its own. Two differences:
 
@@ -117,6 +119,8 @@ ai_link agents ~/.config/opencode/agents
 
 - **Instructions:** without a global `AGENTS.md`, OpenCode reads `~/.claude/CLAUDE.md` and with it the rules for Claude
   Code. Don't list `~/AI/AGENTS.md` under `instructions` in `opencode.json` as well.
+- **Agents:** agents made for OpenCode go in `~/.config/opencode/agent`, which it reads too. See
+  [Agents that differ per client](collections.md#agents-that-differ-per-client).
 - **Skills:** OpenCode also reads `~/.claude/skills`. When both folders have a skill, its own folder wins, so each skill
   is there once.
 

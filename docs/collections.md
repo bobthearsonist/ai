@@ -136,6 +136,27 @@ links:
 
 This one is the status line from ai-catalogue. Use this form for files an application only reads, such as a status-line script or a hook command. Point the setting at the stable `target` rather than at a path inside the collection's repository, which differs between machines. A setting that names a missing script fails silently: the status line stays empty or the hook never runs. Sync does not replace a `target` that already exists as a regular file.
 
+## Agents That Differ per Client
+
+Agent files for Claude Code, Copilot CLI and OpenCode need different frontmatter as soon as they name tools, models or MCP servers. Keep one file per client in the source repo. List the Claude Code one under `agents:`, and link the others to the folders their clients read:
+
+```yaml
+collections:
+  my_agents:
+    path: ~/Repositories/my-ai-skills-published
+    ref: origin/main
+    agents_dir: agents/claude-code
+    agents:
+      - reviewer.md
+    links:
+      - source: agents/copilot/reviewer.agent.md
+        target: ~/.copilot/agents/reviewer.agent.md
+      - source: agents/opencode/reviewer.md
+        target: ~/.config/opencode/agent/reviewer.md
+```
+
+Don't name a `plugin` for an agent that opens its own MCP connections: Claude Code ignores those in a plugin's agent file.
+
 ## Layout Examples
 
 Default `skills/` directory:
