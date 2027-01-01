@@ -38,7 +38,8 @@ Run every command in Bash or Zsh; on Windows, in Git Bash with Developer Mode on
    git -C ~/Repositories/ai-catalogue worktree add --detach ~/Repositories/ai-catalogue-published origin/main
    ```
 
-3. Say what this machine uses in `local.yaml`. Replace the example `personal` collection with your own, or delete it.
+3. Say what this machine uses in `local.yaml`. A *collection* is a repository and the skills you want from it. Replace the
+   example `personal` collection with your own, or delete it.
 
    ```yaml
    collections:
@@ -54,7 +55,7 @@ Run every command in Bash or Zsh; on Windows, in Git Bash with Developer Mode on
        mode: published
        marketplace: bobthearsonist
        marketplace_source: bobthearsonist/ai
-       delivers: ai-repo-management
+       delivers: ai-repo-management   # the skill it brings, so that no client lists it twice
    ```
 
    The [catalogue](https://github.com/bobthearsonist/ai-catalogue#catalogue) lists what there is.
@@ -124,6 +125,9 @@ A skill that is merged into the catalogue, or into your own skill repository, st
 
 ## Remove a skill
 
+This takes it off one machine. To remove it from a plugin that other machines use, follow
+[the safe order](plugins.md#automatic-updates).
+
 `sync.sh` never deletes the link of an entry you took out, so delete it too:
 
 1. Take the name out of `local.yaml`.
@@ -165,7 +169,8 @@ Files that the collection linked elsewhere through `links:`, such as a status li
 
 1. `ls -la ~/AI/skills/<name>`. If it is missing, `local.yaml` doesn't list it, or the last `sync.sh` skipped its
    collection.
-2. If the link is there but broken, the collection's `path` or `skills_dir` is wrong.
+2. If the link is there but broken, the collection's `path` or `skills_dir` is wrong, or its checkout is too old to have the
+   skill. `sync.sh` warns when it can't update one.
 3. If a plugin delivers it, Claude Code and Copilot CLI get it only from that plugin. Check that it is turned on with
    `claude plugin list` or `copilot plugin list`.
 4. `SKILL.md` needs `name` and `description` in its frontmatter.

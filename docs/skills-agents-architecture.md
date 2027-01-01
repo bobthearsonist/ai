@@ -62,7 +62,7 @@ sequenceDiagram
   rect rgb(253, 228, 226)
     Note over S,P: It can't fetch, or the checkout has changes
     S-->>Y: a warning
-    Note over P,C: The client keeps the version from before
+    Note over P,C: Old skills stay as they were,<br/>a new one is missing
   end
 ```
 

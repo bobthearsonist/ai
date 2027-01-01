@@ -14,7 +14,7 @@ graph TB
   own["Your own repositories<br/>private and project skills"]:::outside
   ai["ai, this repository<br/>instructions, rules, sync"]:::ours
   clients["AI clients on your machine"]:::outside
-  infra["ai-infrastructure<br/>MCP servers behind one gateway"]:::ours
+  infra["ai-infrastructure<br/>tools for the clients,<br/>as MCP servers"]:::ours
   services["Your services and data"]:::outside
   catalogue -->|"skills and plugins"| ai
   own -->|"skills and agents"| ai
@@ -25,8 +25,8 @@ graph TB
   classDef outside fill:#f3f5f7,stroke:#8a949e,color:#22272c
 ```
 
-*D1. Which repository does what. Blue is this set of public repositories, grey is outside it. Each one works without the
-others.*
+*D1. Which repository does what. Blue is this set of public repositories, grey is outside it. Start with this one; each
+works without the others.*
 
 ## Quick Start
 
@@ -36,7 +36,7 @@ Needs Git and [`yq`](https://github.com/mikefarah/yq) v4 by Mike Farah.
 git clone https://github.com/bobthearsonist/ai.git ~/AI
 cd ~/AI
 ./setup.sh --skip-sync
-${EDITOR:-vi} local.yaml      # set the path and skills of the "personal" collection
+${EDITOR:-vi} local.yaml      # under "personal", set the path of your skills repository and the skills you want
 ./scripts/sync.sh
 ```
 
@@ -49,7 +49,7 @@ To set up a whole machine, with the public catalogue, plugins and permission rul
 
 - **`external-skills.yaml`** lists what every machine gets: the skills of this toolkit, and public skills of others.
 - **`local.yaml`** lists what one machine uses on top: the catalogue, private skills and plugins. It is never committed.
-- **`skills/` and `agents/`** are output of `sync.sh`. Edit the source and sync again.
+- **`skills/` and `agents/`** are output of `sync.sh`, except for the toolkit's own skills. Edit the source and sync again.
 
 [Where a skill belongs](docs/skills-agents-architecture.md#where-a-skill-belongs) picks the repository for a new skill, and
 [Sync Flow](docs/skills-agents-architecture.md#sync-flow) says how each kind is registered.

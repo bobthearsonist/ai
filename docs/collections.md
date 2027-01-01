@@ -33,7 +33,7 @@ This links:
 | `hooks_dir` | `hooks` | Directory under `path` that contains hooks |
 | `skills` | empty | Skill directories to link into `~/AI/skills` |
 | `agents` | empty | Agent files/directories to link into `~/AI/agents` |
-| `hooks` | empty | Hook files/directories to link into `~/AI/hooks` |
+| `hooks` | empty | Hook files/directories to link into `~/AI/hooks`. No client reads that folder: hooks reach clients [only through plugins](skills-agents-architecture.md#hooks) |
 | `links` | empty | Other root-level links to expose from the collection |
 | `plugin` | none | Plugin under `plugins:` that also delivers this collection's skills and agents (see below). An object-form item can set its own `plugin` instead |
 

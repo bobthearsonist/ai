@@ -2,7 +2,8 @@
 
 Some source repos ship as Claude-format plugins: a `.claude-plugin/plugin.json`
 with `skills/`, `agents/`, `commands/` and `hooks/` that install together.
-Claude Code and GitHub Copilot CLI both load this format, hooks included.
+Claude Code and GitHub Copilot CLI both load this format, hooks included. (Copilot CLI
+skips the hooks of a plugin that has a `SKILL.md` at its root.)
 Skills and agents can reach those clients only through a plugin or through
 this repo's sync; hooks and commands only through a plugin.
 

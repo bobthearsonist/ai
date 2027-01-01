@@ -54,43 +54,17 @@ to turn a linked one into a file of its own.
 
 ### Status line and usage gate
 
-Both are optional and come from [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue). The
-[status line](https://github.com/bobthearsonist/ai-catalogue/blob/main/statusline/README.md) shows context, cost and
-usage limits. The [usage gate](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md)
-stops sessions before a limit is used up. Only the status line is told how much you have used, so **the gate stops
-nothing until it is connected to the status line**.
+Both are optional and come from [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue). The status line shows
+context, cost and usage limits. The usage gate stops sessions before a limit is used up.
 
-1. In `local.yaml`, add the script to the catalogue's collection and the gate to `plugins:`. Leave out what you don't
-   want.
-
-   ```yaml
-   collections:
-     ai_catalogue:
-       path: ~/Repositories/ai-catalogue-published
-       ref: origin/main
-       links:
-         - source: statusline/statusline.sh
-           target: ~/.claude/statusline.sh
-
-   plugins:
-     usage-gate:
-       mode: published
-       marketplace: bobthearsonist
-       marketplace_source: bobthearsonist/ai
-   ```
-
-2. Apply it with `./scripts/plugins.sh`, then `./scripts/sync.sh`. Sync keeps a `~/.claude/statusline.sh` that is a
-   file of this machine's own.
-3. Add the `statusLine` setting from the
-   [status line's page](https://github.com/bobthearsonist/ai-catalogue/blob/main/statusline/README.md#set-it-up) to
-   `~/.claude/settings.json`. Do this before step 4, or the gate has no status line to keep.
-4. For the gate, start a new session, run `/usage-gate:usage-gate` and ask it to connect the status line.
-5. After the first reply, check in a terminal that the gate works. This sets the limit to 0% for one message, which
-   must be stopped with `USAGE GATE`:
-
-   ```bash
-   USAGE_GATE_5H=0 claude -p "hi"
-   ```
+1. Add the entries for the ones you want to `local.yaml`, and apply them:
+   [Use It With the Toolkit](https://github.com/bobthearsonist/ai-catalogue#use-it-with-the-toolkit). Sync keeps a
+   `~/.claude/statusline.sh` that is this machine's own file.
+2. Turn the status line on: add the setting in step 2 of
+   [its page](https://github.com/bobthearsonist/ai-catalogue/blob/main/statusline/README.md#set-it-up).
+3. Connect the gate to it: step 2 of
+   [the gate's page](https://github.com/bobthearsonist/ai-catalogue/blob/main/plugins/usage-gate/README.md#set-it-up).
+   **Until then the gate stops nothing.**
 
 ## Copilot CLI and VS Code
 
@@ -102,7 +76,8 @@ ai_link skills-without-plugins ~/.copilot/skills
 Keep `~/.copilot/agents` a real folder. A repository that has agents for Copilot links them into it one by one, with
 `links:` in `local.yaml`: see [Agents that differ per client](collections.md#agents-that-differ-per-client).
 
-VS Code's Copilot harness reads the same folder, so it needs no setting of its own. Two differences:
+VS Code reads the same folder when a chat uses Copilot as its agent, which VS Code calls the Copilot harness. It needs no
+setting of its own. Two differences:
 
 - Permission rules don't reach VS Code. Its `chat.tools.terminal.autoApprove` setting is kept by hand.
 - The deprecated Local harness reads the skills, but not the instructions or agents.
@@ -144,8 +119,9 @@ Cline has no Agent Skills support. Use the project's `.clinerules`, or add a fol
 
 ## Check it
 
-1. Run `~/AI/scripts/doctor.sh`. It fails on broken links and on plugins that are loaded twice, and warns about a
-   client that isn't linked. Ignore that warning for a client this machine doesn't have.
+1. Run `~/AI/scripts/doctor.sh`. It fails on broken skill links and on plugins that are loaded twice, and warns when Claude
+   Code, Copilot CLI or OpenCode isn't linked. Ignore that warning for a client this machine doesn't have. It doesn't check
+   Goose.
 2. Restart the client and see what it loads:
 
    | Client | Command |
