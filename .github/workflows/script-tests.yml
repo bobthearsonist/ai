@@ -1,16 +1,16 @@
 name: Script tests
 
-# Runs the node tests that sit beside the scripts in scripts/ whenever a script,
-# its test or this workflow changes. sync.sh's test runs it in a throwaway
+# Runs the node tests in scripts/ whenever a script, a plugin, a test or this
+# workflow changes. sync.sh's test runs it in a throwaway
 # repository and home, so nothing outside the runner's temp folder changes.
 
 on:
   pull_request:
     branches: [main]
-    paths: ['scripts/**', '.github/workflows/script-tests.yml']
+    paths: ['scripts/**', 'plugins/**', '.github/workflows/script-tests.yml']
   push:
     branches: [main]
-    paths: ['scripts/**', '.github/workflows/script-tests.yml']
+    paths: ['scripts/**', 'plugins/**', '.github/workflows/script-tests.yml']
 
 permissions:
   contents: read

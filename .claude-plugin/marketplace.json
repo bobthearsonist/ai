@@ -59,6 +59,15 @@
         "url": "https://github.com/bobthearsonist/ai.git",
         "path": "skills/ai-repo-management"
       }
+    },
+    {
+      "name": "session-names",
+      "description": "Sends a reply back once when it mentions another agent session without naming it",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bobthearsonist/ai.git",
+        "path": "plugins/session-names"
+      }
     }
   ]
 }

@@ -1,0 +1,10 @@
+{
+  "name": "session-names",
+  "description": "Sends a reply back once when it mentions another agent session without naming it.",
+  "author": {
+    "name": "bobthearsonist",
+    "url": "https://github.com/bobthearsonist"
+  },
+  "repository": "https://github.com/bobthearsonist/ai",
+  "keywords": ["hooks", "sessions"]
+}

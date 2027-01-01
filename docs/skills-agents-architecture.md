@@ -97,6 +97,8 @@ For skill design and quality guidance, use the `skill-creator`, `skill-design`, 
 
 Hooks ship only inside plugins, not through `sync.sh`; Claude Code and Copilot CLI both run them. On a machine where `local.yaml` sets the plugin to `mode: dev`, hooks load from the working copy, so a change needs only a new session. Elsewhere a hook change needs that plugin repo's release loop (for `ai-private`, `docs/PLUGIN.md`), including the version bump. See [Plugins](plugins.md). The `hooks:` key in `local.yaml` still links files into `~/AI/hooks/`, but no client reads that folder.
 
+A plugin in `plugins/` defines its hooks once, in `plugins/<name>/.rulesync/hooks.jsonc`. `scripts/plugin-hooks.sh` writes the `hooks/hooks.json` that both clients load, with the rulesync version that [Permissions](permissions.md) pins. `session-names` is built this way. It reads each finished reply and sends it back once if it mentions another agent session without naming it. OpenCode has no such check, because rulesync gives its stop hook the session ID but not the reply.
+
 ## Agent Format
 
 Top-level agents use a small frontmatter surface for broad client compatibility:

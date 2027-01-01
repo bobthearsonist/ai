@@ -1,0 +1,13 @@
+{
+  // Source for ../hooks/hooks.json. Run scripts/plugin-hooks.sh after a change.
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "type": "command",
+        "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-names.sh\"",
+        "timeout": 10,
+      },
+    ],
+  },
+}
