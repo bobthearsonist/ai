@@ -123,22 +123,6 @@ collections:
 
 `sync.sh` will not replace an existing real directory at the target; move it aside first. After linking, restart Copilot CLI or run `/extensions` to confirm `mcp-status` is loaded.
 
-## Graphify
-
-The shared `AGENTS.md` says how every client uses graphify.
-
-`graphify copilot install` is **skill-only**. It copies:
-
-```text
-graphify/skill-copilot.md -> ~/.copilot/skills/graphify/SKILL.md
-graphify references       -> ~/.copilot/skills/graphify/references/
-.graphify_version         -> ~/.copilot/skills/graphify/.graphify_version
-```
-
-It does not install Copilot hooks, edit `AGENTS.md`, edit `~/.copilot/copilot-instructions.md`, edit VS Code settings, or install git hooks.
-
-If Copilot starts ignoring the ancestor-walk rule in practice, prefer a lightweight `sessionStart` hook that finds the nearest ancestor graph and injects that path into context. Use git hooks, not Copilot hooks, for graph freshness/rebuild automation.
-
 ## MCP
 
 Copilot CLI uses:
@@ -179,5 +163,4 @@ copilot help environment
 | Instructions not followed | Run `/instructions` and verify `~/.copilot/copilot-instructions.md` or `~/AI/AGENTS.md` is loaded. Restart Copilot after changing symlinks. |
 | Skills not visible | Run `/skills`; verify `~/.copilot/skills` points at `~/AI/skills-without-plugins` and `SKILL.md` files have valid frontmatter. |
 | Hooks not firing | Run `/env` to inspect loaded hooks; validate JSON; restart Copilot after changes. |
-| Graphify not prioritized | Confirm `AGENTS.md` graphify section is loaded and that an ancestor `graphify-out/graph.json` exists. |
 | MCP missing | Run `/mcp`; inspect `~/.copilot/mcp-config.json`. |

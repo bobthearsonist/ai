@@ -10,11 +10,7 @@ Thanks for improving the AI toolkit. Keep contributions focused on source files 
 
 ## Where Contributions Belong
 
-- **Skill that anyone could use:** [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue).
-- **Skill that operates this toolkit:** `skills/<name>/SKILL.md`, registered in `external-skills.yaml` as `type: internal`.
-- **Third-party git-backed skill:** `external-skills.yaml` as `type: git`.
-- **Personal/work skill:** your own repo, exposed through `local.yaml`.
-- **Project-specific skill:** the project repo under `.github/skills/` or `.claude/skills/`.
+- **Skills:** most belong in [ai-catalogue](https://github.com/bobthearsonist/ai-catalogue) or in a repository of your own. [Where a skill belongs](docs/skills-agents-architecture.md#where-a-skill-belongs) decides. Here, they go in `skills/<name>/` and in `external-skills.yaml` as `type: internal`.
 - **Short rule:** `rules/`.
 - **Reusable prompt text:** `prompts/`.
 - **Setup or sync behavior:** `scripts/`, `setup.sh`, or docs.

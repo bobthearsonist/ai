@@ -157,19 +157,9 @@ collections:
 
 Don't name a `plugin` for an agent that opens its own MCP connections: Claude Code ignores those in a plugin's agent file.
 
-## Layout Examples
+## Other Layouts
 
-Default `skills/` directory:
-
-```yaml
-collections:
-  personal:
-    path: ~/Repositories/my-ai-skills
-    skills:
-      - code-review
-```
-
-Flat skill repo:
+Skills at the root of the repository instead of in `skills/`:
 
 ```yaml
 collections:
@@ -180,22 +170,7 @@ collections:
       - code-review
 ```
 
-Work repo with renamed public skills:
-
-```yaml
-collections:
-  work:
-    path: ~/Repositories/company-ai
-    skills:
-      - source: dotnet
-        name: company-dotnet
-      - source: incident-response
-        name: company-incident-response
-    agents:
-      - company-agent.md
-```
-
-Expose a whole config directory:
+A whole folder that is neither skills nor agents, linked into `~/AI`:
 
 ```yaml
 collections:
@@ -205,4 +180,5 @@ collections:
       - claude
 ```
 
-Prefer directory links for application-written config. File symlinks can be replaced by apps that write through an atomic temp-file rename. The sign is a file link that turns back into a regular file after the application saves; `ls -la` on the path shows a regular file instead of a link.
+Link a folder rather than a file when an application writes to it. Many applications save by replacing the file, which
+turns a link to it into a regular file.

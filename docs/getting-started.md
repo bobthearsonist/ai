@@ -1,34 +1,10 @@
 # Set up or update a machine
 
-`local.yaml` names what this machine uses, and three scripts bring it to the clients. Every machine gets the skills in
-`external-skills.yaml`, which belong to this repo. Everything else is off until `local.yaml` lists it.
+`local.yaml` names what a machine uses. Three scripts bring it to the clients: `sync.sh` the skills and agents,
+`plugins.sh` the plugins, and `permissions.sh` the permission rules.
+[Skills and agents architecture](skills-agents-architecture.md#the-parts) shows how the parts fit together.
 
-```mermaid
-%%{init: {"theme": "neutral"}}%%
-graph TB
-  sources["Skill repositories<br/>ai-catalogue, and your own"]:::outside
-  markets["Plugin marketplaces"]:::outside
-  local["local.yaml<br/>what this machine uses"]:::ours
-  rules["Permission rules<br/>in this repo"]:::ours
-  sync["sync.sh"]:::ours
-  plugins["plugins.sh"]:::ours
-  perms["permissions.sh"]:::ours
-  folders["~/AI/skills and agents"]:::ours
-  clients["AI clients"]:::outside
-  local -->|"which skills"| sync
-  local -->|"which plugins"| plugins
-  sources -->|"skills and agents"| sync
-  sync -->|"links them"| folders
-  folders -->|"read through one link<br/>for each client"| clients
-  markets -->|"plugins"| plugins
-  plugins -->|"installs and turns on"| clients
-  rules -->|"allow, ask, deny"| perms
-  perms -->|"writes client settings"| clients
-  classDef ours fill:#dcebfb,stroke:#1f5fa8,stroke-width:2px,color:#0d2743
-  classDef outside fill:#f3f5f7,stroke:#8a949e,color:#22272c
-```
-
-*D1. How skills, plugins and rules reach the clients on a machine. Blue is this repo, grey is outside it.*
+Every machine gets the skills in `external-skills.yaml`. Everything else is off until `local.yaml` lists it.
 
 Run every command in Bash or Zsh; on Windows, in Git Bash with Developer Mode on. The examples keep repositories in
 `~/Repositories`; use the folder this machine has them in.
@@ -158,9 +134,32 @@ A skill that is merged into the catalogue, or into your own skill repository, st
    ~/AI/scripts/sync.sh
    ```
 
-A skill from `external-skills.yaml` comes back with every sync, because it belongs to this repo. To remove everything
-from one repository, or a plugin, see
-[Drop a plugin from a machine](claude-code-settings.md#drop-a-plugin-from-a-machine).
+A skill from `external-skills.yaml` comes back with every sync, because that file is the same on every machine.
+
+## Remove a plugin or a whole repository
+
+Uninstalling a plugin isn't enough when its repository is also a collection. `sync.sh` goes on linking its skills, and
+without the plugin Claude Code loads them from there.
+
+1. In `local.yaml`, take the plugin out of `plugins:` and the repository out of `collections:`.
+2. Uninstall the plugin from each client that has it:
+
+   ```bash
+   claude plugin uninstall <name>@<marketplace>
+   copilot plugin uninstall <name>
+   ```
+
+3. Delete the links into the repository, then sync:
+
+   ```bash
+   cd ~/AI
+   find skills agents hooks -type l -lname '*/<repo-folder>/*' -print -delete
+   ./scripts/sync.sh
+   ```
+
+4. If nothing else comes from the marketplace, remove it: `claude plugin marketplace remove <marketplace>`.
+
+Files that the collection linked elsewhere through `links:`, such as a status line, stay until you delete them.
 
 ## When a skill doesn't show up
 
