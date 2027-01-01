@@ -20,6 +20,27 @@ const flagged = {
   'The second wave is in session `5d2c7e14`.': ['5d2c7e14'],
   'Run `claude attach 5d2c7e14` to answer.': ['5d2c7e14'],
   [`Claude Code session one (${ID}) and Copilot CLI session two (${OTHER}) differ; the other session is ahead.`]: ['the other session'],
+  'The migration session (still running) owns it.': ['The migration session'],
+  'The migration session is **blocked**.': ['The migration session'],
+  'The other session ran `npm test`.': ['The other session'],
+  '- **The migration session** is done': ['The migration session'],
+  [`Build ${ID} failed; the migration session owns the fix.`]: ['the migration session'],
+  [`Claude Code session one (${ID}) is done. The migration session has it and another session waits.`]: ['The migration session', 'another session'],
+  'Resume with `claude --resume 5d2c7e14`.': ['5d2c7e14'],
+  'Claude Code session catalogue move (5d2c7e14) has it.': ['5d2c7e14'],
+  'It is in session ID 5d2c7e14.': ['5d2c7e14'],
+  'Another background session owns it.': ['Another background session'],
+  'The parent session asked.': ['The parent session'],
+  'The previous session did that.': ['The previous session'],
+  'The migration session files the PR.': ['The migration session'],
+  'The migration session logs every step.': ['The migration session'],
+  'A different session owns that file.': ['different session'],
+  'My migration session owns it.': ['My migration session'],
+  'Waiting for the billing API migration session.': ['the billing API migration session'],
+  'I asked the **migration** session.': ['the migration session'],
+  'It waits on the other\nsession.': ['the other session'],
+  'In the current session the migration session said no.': ['the migration session'],
+  'The new session is running.': ['The new session'],
 };
 const allowed = [
   `Waiting for Claude Code session catalogue move (${ID}). The other session has my notes.`,
@@ -36,6 +57,17 @@ const allowed = [
   '```\nthe migration session\n```',
   'Fixed in commit 1932f4c5 during this session.',
   'Run `claude attach "checkout smoke test"`.',
+  `Run \`claude --resume ${ID}\`.`,
+  `I started Claude Code session catalogue move (${ID}). The new session is running.`,
+  'Another session called "checkout smoke test" has it.',
+  'You can start another session for that, or open a separate session.',
+  'The Redis session expired, and the SSO session is refreshed.',
+  'The brainstorming session went well.',
+  '1. Run:\n   ```\n   the migration session\n   ```',
+  'Commits from this session: `1932f4c5`.',
+  'In the last session 1932f4c5 was pushed.',
+  'It is just the name the session gave the project.',
+  'Only 37 of the 244 session logs have it.',
 ];
 
 for (const [text, problems] of Object.entries(flagged)) {
@@ -72,6 +104,11 @@ test('reads the last reply from a Copilot transcript', () => {
     assert.equal(run({ transcript_path: transcript }).decision, 'block');
     write(VAGUE, 'All done.');
     assert.equal(run({ transcript_path: transcript }), '');
+    const event = (type, content, extra) => JSON.stringify({ type, data: { content }, ...extra });
+    writeFileSync(transcript, [event('assistant.message', VAGUE), event('user.message', 'Next'), event('assistant.message', '')].join('\n'));
+    assert.equal(run({ transcript_path: transcript }), '', 'an earlier turn is not checked');
+    writeFileSync(transcript, [event('assistant.message', VAGUE), event('assistant.message', 'All done.', { agentId: 'a1' })].join('\n'));
+    assert.equal(run({ transcript_path: transcript }).decision, 'block', 'a subagent message is skipped');
   } finally {
     rmSync(dir, { recursive: true });
   }
