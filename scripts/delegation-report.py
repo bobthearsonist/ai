@@ -19,15 +19,15 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-AGENTS = r"(?:agents?|sub-? ?agents?|teams?|teammates)"
-COUNT = r"(?:an?|the|some|more|multiple|several|parallel|background|separate|\d+|two|three|four|five)"
+AGENTS = r"(?:agents?|sub-? ?agents?|teams?|teammates)(?![-.]\w| (?:SDK|service|app|city)\b)"
+COUNT = r"(?:an?|the|some|more|multiple|several|few|couple|of|another|parallel|background|separate|\d+|two|three|four|five)"
 ASKED = re.compile(
     r"\bthread(?:ed|ing)?\b.{0,12}\bout\b|\bfan(?:ning)?[ -]?out\b|\bparalleli[sz]e\b|\bdelegate (?:this|that|it|them|these|the)\b"
     r"|\b(?:do|run|work|build|review|them|this|it|these|those|all|both)\b[^.?!\n]{0,20}\bin parallel\b"
     rf"|\b(?:use|using|with|spin up|spawn|launch|start)\s+(?:{COUNT}\s+){{0,3}}{AGENTS}\b",
     re.I,
 )
-NEGATED = re.compile(r"\b(?:don'?t|do not|no need to|without|not|never|stop|instead of)\s+(?:\w+\s+){0,2}$", re.I)
+NEGATED = re.compile(r"\b(?:don'?t|do not|no need to|without|(?<!why )not|never|stop|instead of)\s+(?:\w+\s+){0,2}$", re.I)
 # Text the client adds under the user role; none of it was typed by the user.
 NOT_TYPED = ("<", "Another Claude session", "[Request", "This session is being continued", "Base directory", "Caveat")
 

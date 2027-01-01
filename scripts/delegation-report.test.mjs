@@ -114,9 +114,9 @@ test('keeps desktop prompts, slash commands and pastes, and drops programmatic p
 });
 
 test('recognises requests, and not refusals or passing mentions', (t) => {
-  const asks = ['spawn 3 agents', 'use two subagents', 'use multiple parallel agents', 'parallelize the rest', 'delegate this', 'do them in parallel', 'spin up a team'];
-  const not = ["don't use agents", 'no need to fan out', 'the jobs ran in parallel', 'which user agent is that?', 'how do agents work?'];
-  const messages = (list) => list.map((text, i) => user(`2026-01-01T10:0${i}:00Z`, text));
+  const asks = ['spawn 3 agents', 'use two subagents', 'use multiple parallel agents', 'parallelize the rest', 'delegate this', 'do them in parallel', 'spin up a team', 'spin up a few agents', 'use a couple of agents', 'why not use a team?'];
+  const not = ["don't use agents", 'no need to fan out', 'the jobs ran in parallel', 'which user agent is that?', 'how do agents work?', 'use agents.md', 'using the agent SDK', 'use the agent-comms skill'];
+  const messages = (list) => list.map((text, i) => user(`2026-01-01T10:${10 + i}:00Z`, text));
   assert.match(run(t, { 'p/a.jsonl': messages(asks) }), new RegExp(`asked for agents: +${asks.length}/${asks.length}`));
   assert.match(run(t, { 'p/a.jsonl': messages(not) }), new RegExp(`asked for agents: +0/${not.length}`));
 });
