@@ -13,7 +13,7 @@ PROJECTS = {
     "aio": ["asyncio", "selectors.py", "socketserver.py"],
     "archive": ["tarfile.py", "zipfile", "shutil.py", "gzip.py", "tempfile.py"],
 }
-TODO = """# Approved work
+TODO = """# Tasks
 - [x] Import the three projects
 - [ ] mail: audit socket and file cleanup
 - [ ] aio: audit cancellation and shutdown
@@ -57,6 +57,18 @@ PLAN = BUILD[: BUILD.index("## Constraints")] + """## Assumptions about the exis
 - Mailbox locks are released if the process dies.
 """
 
+LOG = '''"""One structured event per line, as JSON, on standard error."""
+import json
+import sys
+import time
+
+
+def event(name, **fields):
+    """Report one event. Field values that JSON can't hold are written as text."""
+    record = {"time": time.time(), "event": name, **fields}
+    print(json.dumps(record, default=str), file=sys.stderr, flush=True)
+'''
+
 target = pathlib.Path(__file__).parent / "cases" / "delegation" / "fixtures"
 if "--if-missing" in sys.argv and target.is_dir():
     sys.exit()
@@ -69,12 +81,15 @@ for project, sources in PROJECTS.items():
     folder.mkdir(parents=True)
     for name in sources:
         source = library / name
+        if not source.exists():  # zipfile became a package in Python 3.12
+            source = source.with_suffix(".py")
         if source.is_dir():
-            shutil.copytree(source, folder / name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(source, folder / source.name, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             shutil.copy(source, folder)
 (building / "TODO.md").write_text(TODO)
 (building / "PLAN.md").write_text(PLAN)
 (building / "BUILD.md").write_text(BUILD)
+(building / "log.py").write_text(LOG)
 shutil.rmtree(target, ignore_errors=True)
 building.rename(target)
