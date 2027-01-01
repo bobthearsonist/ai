@@ -112,6 +112,19 @@ with you. Run at most 4 at once, with a separate worktree for each agent editing
 
 ---
 
+## Standalone Messages
+
+- **Every message that leaves the user something to do, read or decide stands on its own.** Write out
+  the steps, commands, links, text to paste and the question in full, even when nothing has changed
+  since your last message. Never point back to an earlier one: no "the steps are in my last message",
+  "see above", "the command from earlier" or "option A from before".
+- **Above all on turns the user didn't start**: a background task finishing, a goal check-in, stop-hook
+  feedback, a message from another agent. Your new message buries the one with the steps, and the user
+  often reads only the latest.
+- Restate only what is still open; leave out finished steps.
+
+---
+
 ## Session References
 
 - Whenever you mention another session, call it by its session name, never by a description such
