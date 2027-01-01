@@ -190,18 +190,42 @@ manifest has no `version` count each commit as a new one.
 
 ## Automatic updates
 
-A client can also update published plugins by itself. **A release that removes a skill or a hook then reaches a machine before
-anyone has prepared it.**
+A client can also update published plugins by itself. **A release that removes a skill or a hook can then reach a
+machine before anyone has prepared it.**
+
+```mermaid
+%%{init: {"theme": "neutral"}}%%
+sequenceDiagram
+  autonumber
+  participant A as Author
+  participant M as Marketplace
+  participant O as Other machines
+  rect rgb(255, 240, 217)
+    Note over A,O: Release first
+    A->>M: publish without the skill
+    M-->>O: updates by itself
+    Note over O: The skill is gone
+  end
+  rect rgb(227, 244, 231)
+    Note over A,O: Set up first
+    A->>O: a plan with what to do
+    O-->>A: every machine has the replacement
+    A->>M: publish without the skill
+    M-->>O: updates by itself
+    Note over O: Only the unused copy goes
+  end
+```
+
+*D1. Removing something from a plugin in the wrong order, in amber, and in the right one, in green.*
 
 | Client | Updates by itself when | Change it in |
 |---|---|---|
 | Claude Code | the marketplace has auto-update on; off for `bobthearsonist` unless you turned it on | `/plugin`, **Marketplaces** |
 | Copilot CLI | the marketplace has `"autoUpdate": true` under `extraKnownMarketplaces` | `~/.copilot/settings.json` |
 
-Leave it off on a machine that you update by hand, and read the
-[plans](getting-started.md#update-a-machine) before you update a plugin. Where it is on,
-set the machine up for a removal before the release is published. Before you publish one,
-open a plan that says what the other machines have to do first.
+Look for [plans](getting-started.md#update-a-machine) before you update a plugin by hand. Where auto-update is on, set the
+machine up as soon as a plan asks for it. The [`machine-rollout`](https://github.com/bobthearsonist/ai-catalogue/blob/main/skills/machine-rollout/SKILL.md)
+skill helps to write such a plan.
 
 ## Gotchas
 
